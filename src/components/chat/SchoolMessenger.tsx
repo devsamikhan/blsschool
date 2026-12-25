@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { 
-  MessageSquare, Send, Lock, Check, CheckCheck, Clock, 
+  MessageSquare, Send, Check, CheckCheck, Clock, 
   X, Megaphone, Mic, Square, Trash2, Paperclip, Volume2,
   ChevronLeft, Play, Pause
 } from 'lucide-react';
@@ -283,9 +283,8 @@ export const SchoolMessenger: React.FC<SchoolMessengerProps> = ({
                   <h2 className="font-semibold text-sm text-slate-900 dark:text-white flex items-center gap-2 min-w-0">
                     <span className="truncate">School Messenger</span>
                   </h2>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 truncate">
-                    <Lock className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                    <span className="truncate">Direct encrypted sync</span>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    Direct campus sync
                   </p>
                 </div>
               </div>

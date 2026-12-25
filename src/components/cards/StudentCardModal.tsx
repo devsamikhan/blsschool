@@ -235,11 +235,6 @@ export function StudentIdCardFront({
   const resolvedValidity =
     validityLabel?.trim() || card.validityLabel?.trim() || DEFAULT_CARD_VALIDITY_LABEL;
   const cleanSubtitle = (schoolSubtitle || '').trim();
-  const showSubtitle =
-    !compact &&
-    Boolean(cleanSubtitle) &&
-    cleanSubtitle.length <= 42 &&
-    cleanSubtitle.toLowerCase() !== schoolName.trim().toLowerCase();
   const isCopied = copiedRegNo === regNo;
 
   return (
@@ -249,24 +244,42 @@ export function StudentIdCardFront({
         compact ? 'text-[10.5px]' : 'text-xs'
       )}
     >
-      {/* Slim Top Header */}
+      {/* Prominent Branded Top Header (Logo + Full Bold School Name + Role Pill) */}
       <header
         className={cn(
           'flex items-center justify-between gap-2 shrink-0 text-white',
-          compact ? 'px-2.5 py-1.5' : 'px-3 sm:px-3.5 py-1.5 sm:py-2'
+          compact ? 'px-2.5 py-1.5 min-h-[36px]' : 'px-3 sm:px-3.5 py-1.5 sm:py-2 min-h-[44px] sm:min-h-[50px]'
         )}
         style={{ backgroundColor: theme.accent }}
       >
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <SchoolBrandLogo
+            src={schoolLogoUrl}
+            schoolName={schoolName}
+            className={compact ? 'h-6 w-6 sm:h-7 sm:w-7' : 'h-8 w-8 sm:h-9 sm:w-9'}
+          />
+          <div className="min-w-0 flex-1">
+            <div
+              className={cn(
+                'font-black uppercase tracking-tight text-white leading-[1.12] break-words line-clamp-2',
+                compact ? 'text-[9.5px] sm:text-[10px]' : 'text-[11px] sm:text-[12px]'
+              )}
+              title={schoolName}
+            >
+              {schoolName}
+            </div>
+            {!compact &&
+              Boolean(cleanSubtitle) &&
+              cleanSubtitle.length <= 36 &&
+              cleanSubtitle.toLowerCase() !== schoolName.trim().toLowerCase() && (
+                <div className="text-[8px] sm:text-[8.5px] font-semibold text-white/85 truncate leading-tight">
+                  {cleanSubtitle}
+                </div>
+              )}
+          </div>
+        </div>
         <span
-          className={cn(
-            'font-extrabold tracking-wide text-white truncate',
-            compact ? 'text-[10.5px]' : 'text-[11px] sm:text-xs'
-          )}
-        >
-          {classOrDesig}
-        </span>
-        <span
-          className="shrink-0 rounded-full bg-white px-2 sm:px-2.5 py-0.5 text-[9px] sm:text-[10px] font-extrabold tracking-wider shadow-sm"
+          className="shrink-0 rounded-full bg-white px-2 sm:px-2.5 py-0.5 text-[8.5px] sm:text-[9.5px] font-extrabold tracking-wider shadow-sm"
           style={{ color: theme.accent }}
         >
           {theme.label}
@@ -286,8 +299,8 @@ export function StudentIdCardFront({
           className={cn(
             'rounded-xl border-2 shadow-sm',
             compact
-              ? 'w-11 h-[56px] text-xs'
-              : 'w-[52px] h-[64px] sm:w-[66px] sm:h-[82px] text-sm sm:text-base'
+              ? 'w-11 h-[54px] text-xs'
+              : 'w-[54px] h-[66px] sm:w-[66px] sm:h-[82px] text-sm sm:text-base'
           )}
           style={{ borderColor: theme.accent }}
           fallbackStyle={{
@@ -310,7 +323,7 @@ export function StudentIdCardFront({
             </h4>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1">
             {onCopyRegNo ? (
               <button
                 type="button"
@@ -321,7 +334,7 @@ export function StudentIdCardFront({
                 }}
                 title={`Copy ${regNo}`}
                 aria-label={`Copy registration number ${regNo}`}
-                className="relative z-20 pointer-events-auto inline-flex items-center gap-1 rounded-md border border-slate-200 px-1.5 py-0.5 font-mono text-[10px] sm:text-[11px] font-extrabold tracking-tight hover:opacity-85 transition-opacity max-w-full after:absolute after:-inset-y-2 after:-inset-x-1 after:content-['']"
+                className="relative z-20 pointer-events-auto inline-flex items-center gap-1 rounded-md border border-slate-200 px-1.5 py-0.5 font-mono text-[9.5px] sm:text-[10.5px] font-extrabold tracking-tight hover:opacity-85 transition-opacity max-w-full after:absolute after:-inset-y-2 after:-inset-x-1 after:content-['']"
                 style={{ backgroundColor: theme.soft, color: theme.accent }}
               >
                 <span className="truncate">{regNo}</span>
@@ -333,15 +346,24 @@ export function StudentIdCardFront({
               </button>
             ) : (
               <span
-                className="inline-flex items-center rounded-md border border-slate-200 px-1.5 py-0.5 font-mono text-[10px] sm:text-[11px] font-extrabold tracking-tight max-w-full truncate"
+                className="inline-flex items-center rounded-md border border-slate-200 px-1.5 py-0.5 font-mono text-[9.5px] sm:text-[10.5px] font-extrabold tracking-tight max-w-full truncate"
                 style={{ backgroundColor: theme.soft, color: theme.accent }}
               >
                 {regNo}
               </span>
             )}
+            <span
+              className={cn(
+                'inline-flex items-center rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-bold text-slate-700 max-w-full truncate',
+                compact ? 'text-[9px]' : 'text-[9.5px] sm:text-[10px]'
+              )}
+              title={classOrDesig}
+            >
+              {classOrDesig}
+            </span>
           </div>
 
-          <div className="text-[10.5px] sm:text-xs text-slate-700 truncate leading-tight">
+          <div className="text-[10px] sm:text-[11.5px] text-slate-700 truncate leading-tight">
             <span className="font-semibold text-slate-600">{secondaryLabel}: </span>
             <span className="font-bold text-slate-800">{secondaryValue}</span>
           </div>
@@ -350,52 +372,33 @@ export function StudentIdCardFront({
             <Phone className="h-3 w-3 shrink-0 text-emerald-700" />
             <span className="truncate">{contact}</span>
           </div>
-
-          <div>
-            <span
-              className="inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-[9px] sm:text-[10px] font-bold"
-              style={{ backgroundColor: theme.soft, color: theme.accent }}
-            >
-              <CalendarCheck2 className="h-2.5 w-2.5 sm:h-3 sm:w-3 shrink-0" />
-              <span className="truncate">{resolvedValidity}</span>
-            </span>
-          </div>
         </div>
       </div>
 
-      {/* Prominent Bottom Brand Footer */}
+      {/* Slim Bottom Validity Footer */}
       <footer
         className={cn(
           'border-t border-slate-200 flex items-center justify-between gap-2 shrink-0',
-          compact ? 'px-2.5 py-1' : 'px-3 sm:px-3.5 py-1.5 sm:py-2'
+          compact ? 'px-2.5 py-1' : 'px-3 sm:px-3.5 py-1.5'
         )}
         style={{ backgroundColor: theme.soft }}
       >
-        <div className="flex items-center gap-2 min-w-0 flex-1">
-          <SchoolBrandLogo
-            src={schoolLogoUrl}
-            schoolName={schoolName}
-            className={compact ? 'h-6 w-6 sm:h-7 sm:w-7' : 'h-7 w-7 sm:h-9 sm:w-9'}
-          />
-          <div className="min-w-0 flex-1">
-            <div
-              className={cn(
-                'font-black uppercase tracking-tight text-slate-900 truncate leading-tight',
-                compact ? 'text-[10.5px]' : 'text-[11.5px] sm:text-[13.5px]'
-              )}
-            >
-              {schoolName}
-            </div>
-            {showSubtitle && (
-              <div className="text-[8.5px] sm:text-[9px] font-semibold text-slate-600 truncate leading-tight">
-                {cleanSubtitle}
-              </div>
-            )}
-          </div>
-        </div>
+        <span
+          className={cn(
+            'inline-flex max-w-full items-center gap-1 font-extrabold min-w-0',
+            compact ? 'text-[9px]' : 'text-[9.5px] sm:text-[10.5px]'
+          )}
+          style={{ color: theme.accent }}
+        >
+          <CalendarCheck2 className="h-3 w-3 shrink-0" />
+          <span className="truncate">{resolvedValidity}</span>
+        </span>
 
         <span
-          className="inline-flex items-center gap-1 text-[9px] sm:text-[10px] font-extrabold shrink-0"
+          className={cn(
+            'inline-flex items-center gap-1 font-extrabold shrink-0',
+            compact ? 'text-[8.5px]' : 'text-[9px] sm:text-[10px]'
+          )}
           style={{ color: theme.accent }}
         >
           <ShieldCheck className="h-3 w-3 shrink-0" />
@@ -614,51 +617,20 @@ async function renderIdCardPairPngAsync(
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(frontX, cardY, cardW, cardH);
 
-  // Header bar
-  const headerH = 106;
+  // Header bar (Prominent Logo + Full Bold Wrapped School Name + Role Badge)
+  const headerH = 148;
   ctx.fillStyle = theme.accent;
   ctx.fillRect(frontX, cardY, cardW, headerH);
 
-  // Role badge pill
-  ctx.font = `800 22px ${sansFont}`;
-  const badgeTextW = ctx.measureText(theme.label).width;
-  const badgePadX = 24;
-  const badgeW = badgeTextW + badgePadX * 2;
-  const badgeH = 44;
-  const badgeX = frontX + cardW - 34 - badgeW;
-  const badgeY = cardY + (headerH - badgeH) / 2;
-  drawRoundedRectPath(ctx, badgeX, badgeY, badgeW, badgeH, badgeH / 2);
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fill();
-  ctx.fillStyle = theme.accent;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(theme.label, badgeX + badgeW / 2, badgeY + badgeH / 2 + 1);
-
-  // Header class/designation
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = `800 28px ${sansFont}`;
-  const maxHeaderTextW = badgeX - (frontX + 34) - 20;
-  ctx.fillText(truncateCanvasText(ctx, classOrDesig, maxHeaderTextW), frontX + 34, cardY + headerH / 2 + 1);
-
-  // Footer bar
-  const footerH = 148;
-  const footerY = cardY + cardH - footerH;
-  ctx.fillStyle = theme.soft;
-  ctx.fillRect(frontX, footerY, cardW, footerH);
-  ctx.fillStyle = '#CBD5E1';
-  ctx.fillRect(frontX, footerY, cardW, 2);
-
-  // Footer logo box
+  // Header logo box
   const logoSize = 98;
   const logoX = frontX + 34;
-  const logoY = footerY + (footerH - logoSize) / 2;
+  const logoY = cardY + (headerH - logoSize) / 2;
   drawRoundedRectPath(ctx, logoX, logoY, logoSize, logoSize, 18);
   ctx.fillStyle = '#FFFFFF';
   ctx.fill();
   ctx.lineWidth = 2;
-  ctx.strokeStyle = '#E2E8F0';
+  ctx.strokeStyle = 'rgba(255,255,255,0.45)';
   ctx.stroke();
 
   if (logoImg) {
@@ -684,36 +656,98 @@ async function renderIdCardPairPngAsync(
     ctx.fillText('BLS', logoX + logoSize / 2, logoY + logoSize / 2);
   }
 
-  // Official ID tag
-  ctx.font = `800 22px ${sansFont}`;
-  const officialText = 'Official ID';
-  const officialW = ctx.measureText(officialText).width;
-  const officialX = frontX + cardW - 34;
-  ctx.textAlign = 'right';
-  ctx.textBaseline = 'middle';
+  // Role badge pill
+  ctx.font = `800 21px ${sansFont}`;
+  const badgeTextW = ctx.measureText(theme.label).width;
+  const badgePadX = 22;
+  const badgeW = badgeTextW + badgePadX * 2;
+  const badgeH = 42;
+  const badgeX = frontX + cardW - 34 - badgeW;
+  const badgeY = cardY + (headerH - badgeH) / 2;
+  drawRoundedRectPath(ctx, badgeX, badgeY, badgeW, badgeH, badgeH / 2);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
   ctx.fillStyle = theme.accent;
-  ctx.fillText(officialText, officialX, footerY + footerH / 2);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(theme.label, badgeX + badgeW / 2, badgeY + badgeH / 2 + 1);
 
-  // School name + optional subtitle
+  // Wrapped full bold school name in header (up to 2 lines, zero ugly early ellipsis)
   const schoolTextX = logoX + logoSize + 22;
-  const maxSchoolW = officialX - officialW - schoolTextX - 20;
+  const maxSchoolW = badgeX - schoolTextX - 20;
   ctx.textAlign = 'left';
-  ctx.fillStyle = '#0F172A';
-  ctx.font = `900 28px ${sansFont}`;
-  ctx.fillText(
-    truncateCanvasText(ctx, opts.schoolName.toUpperCase(), maxSchoolW),
-    schoolTextX,
-    showSubtitle ? footerY + footerH / 2 - 14 : footerY + footerH / 2
-  );
-  if (showSubtitle) {
-    ctx.fillStyle = '#475569';
-    ctx.font = `600 19px ${sansFont}`;
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#FFFFFF';
+  const upperSchool = opts.schoolName.trim().toUpperCase();
+  ctx.font = `900 29px ${sansFont}`;
+  const wrapSchoolLines = (text: string, maxW: number): string[] => {
+    if (ctx.measureText(text).width <= maxW) return [text];
+    const words = text.split(/\s+/).filter(Boolean);
+    const lines: string[] = [];
+    let current = '';
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (!current || ctx.measureText(candidate).width <= maxW) {
+        current = candidate;
+      } else {
+        lines.push(current);
+        current = word;
+      }
+    }
+    if (current) lines.push(current);
+    if (lines.length <= 2) return lines;
+    return [lines[0], truncateCanvasText(ctx, lines.slice(1).join(' '), maxW)];
+  };
+  let schoolLines = wrapSchoolLines(upperSchool, maxSchoolW);
+  if (schoolLines.length > 1) {
+    ctx.font = `900 26px ${sansFont}`;
+    schoolLines = wrapSchoolLines(upperSchool, maxSchoolW);
+  }
+  const schoolLineH = 31;
+  const schoolBlockTop =
+    cardY +
+    headerH / 2 -
+    ((schoolLines.length - 1) * schoolLineH) / 2 -
+    (showSubtitle && schoolLines.length === 1 ? 12 : 0);
+  schoolLines.forEach((line, idx) => {
+    ctx.fillText(line, schoolTextX, schoolBlockTop + idx * schoolLineH);
+  });
+  if (showSubtitle && schoolLines.length === 1) {
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.font = `600 18px ${sansFont}`;
     ctx.fillText(
       truncateCanvasText(ctx, cleanSubtitle, maxSchoolW),
       schoolTextX,
-      footerY + footerH / 2 + 18
+      schoolBlockTop + 26
     );
   }
+
+  // Slim Validity Footer bar
+  const footerH = 88;
+  const footerY = cardY + cardH - footerH;
+  ctx.fillStyle = theme.soft;
+  ctx.fillRect(frontX, footerY, cardW, footerH);
+  ctx.fillStyle = '#CBD5E1';
+  ctx.fillRect(frontX, footerY, cardW, 2);
+
+  // Validity text on left of footer
+  ctx.font = `800 22px ${sansFont}`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = theme.accent;
+  const officialText = 'Official ID';
+  const officialW = ctx.measureText(officialText).width;
+  const maxFooterValW = cardW - 68 - officialW - 24;
+  ctx.fillText(
+    truncateCanvasText(ctx, resolvedValidity, maxFooterValW),
+    frontX + 34,
+    footerY + footerH / 2 + 1
+  );
+
+  // Official ID tag on right of footer
+  ctx.textAlign = 'right';
+  ctx.fillStyle = theme.accent;
+  ctx.fillText(officialText, frontX + cardW - 34, footerY + footerH / 2 + 1);
 
   // Body area
   const bodyY = cardY + headerH;
@@ -758,37 +792,53 @@ async function renderIdCardPairPngAsync(
   // Details column
   const detailsX = avatarX + avatarW + 34;
   const maxDetailsW = frontX + cardW - 34 - detailsX;
-  let curY = bodyY + 58;
+  let curY = bodyY + 86;
 
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#0F172A';
-  ctx.font = `800 36px ${sansFont}`;
+  ctx.font = `800 38px ${sansFont}`;
   ctx.fillText(truncateCanvasText(ctx, activeCard.name, maxDetailsW), detailsX, curY);
 
-  // Reg chip
-  curY += 54;
-  ctx.font = `800 24px ${monoFont}`;
-  const regText = truncateCanvasText(ctx, regNo, maxDetailsW - 28);
-  const regChipW = ctx.measureText(regText).width + 28;
-  const regChipH = 42;
-  drawRoundedRectPath(ctx, detailsX, curY - regChipH / 2, regChipW, regChipH, 10);
+  // Reg chip + Class badge side-by-side
+  curY += 62;
+  ctx.font = `800 23px ${monoFont}`;
+  const regText = truncateCanvasText(ctx, regNo, maxDetailsW * 0.62 - 24);
+  const regChipW = ctx.measureText(regText).width + 26;
+  const chipH = 42;
+  drawRoundedRectPath(ctx, detailsX, curY - chipH / 2, regChipW, chipH, 10);
   ctx.fillStyle = theme.soft;
   ctx.fill();
   ctx.lineWidth = 1.5;
   ctx.strokeStyle = '#E2E8F0';
   ctx.stroke();
   ctx.fillStyle = theme.accent;
-  ctx.fillText(regText, detailsX + 14, curY + 1);
+  ctx.fillText(regText, detailsX + 13, curY + 1);
+
+  const classX = detailsX + regChipW + 12;
+  const availClassW = frontX + cardW - 34 - classX;
+  if (availClassW > 90) {
+    ctx.font = `700 21px ${sansFont}`;
+    const clsText = truncateCanvasText(ctx, classOrDesig, availClassW - 24);
+    const clsW = ctx.measureText(clsText).width + 24;
+    drawRoundedRectPath(ctx, classX, curY - chipH / 2, clsW, chipH, 10);
+    ctx.fillStyle = '#F1F5F9';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#E2E8F0';
+    ctx.stroke();
+    ctx.fillStyle = '#334155';
+    ctx.fillText(clsText, classX + 12, curY + 1);
+  }
 
   // Secondary row (Father Name / Designation)
-  curY += 54;
-  ctx.font = `600 22px ${sansFont}`;
+  curY += 62;
+  ctx.font = `600 23px ${sansFont}`;
   const secLbl = `${secondaryLabel} `;
   const secLblW = ctx.measureText(secLbl).width;
   ctx.fillStyle = '#475569';
   ctx.fillText(secLbl, detailsX, curY);
-  ctx.font = `700 23px ${sansFont}`;
+  ctx.font = `700 24px ${sansFont}`;
   ctx.fillStyle = '#1E293B';
   ctx.fillText(
     truncateCanvasText(ctx, secondaryValue, Math.max(60, maxDetailsW - secLblW)),
@@ -797,8 +847,8 @@ async function renderIdCardPairPngAsync(
   );
 
   // Contact row
-  curY += 46;
-  ctx.font = `700 23px ${monoFont}`;
+  curY += 54;
+  ctx.font = `700 24px ${monoFont}`;
   ctx.fillStyle = '#047857';
   ctx.fillText('TEL', detailsX, curY);
   const telW = ctx.measureText('TEL ').width;
@@ -808,18 +858,6 @@ async function renderIdCardPairPngAsync(
     detailsX + telW,
     curY
   );
-
-  // Validity pill
-  curY += 52;
-  ctx.font = `800 21px ${sansFont}`;
-  const valText = truncateCanvasText(ctx, resolvedValidity, maxDetailsW - 28);
-  const valW = ctx.measureText(valText).width + 28;
-  const valH = 38;
-  drawRoundedRectPath(ctx, detailsX, curY - valH / 2, valW, valH, 10);
-  ctx.fillStyle = theme.soft;
-  ctx.fill();
-  ctx.fillStyle = theme.accent;
-  ctx.fillText(valText, detailsX + 14, curY + 1);
 
   ctx.restore();
 

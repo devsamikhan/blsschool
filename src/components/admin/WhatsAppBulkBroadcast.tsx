@@ -134,6 +134,8 @@ export function WhatsAppBulkBroadcast({
         : students.filter((s) => !s.isArchived && s.classId === selectedClassId);
 
     let invalidCount = 0;
+    const skippedStudentIds = new Set<string>();
+    const skippedLinkedParentIds = new Set<string>();
 
     for (const stu of filteredStudents) {
       const linkedParent = activeParentByStudentId.get(stu.id);
@@ -144,7 +146,13 @@ export function WhatsAppBulkBroadcast({
         linkedParent?.phone,
       ]);
       if (!validPhone) {
-        invalidCount += 1;
+        if (!skippedStudentIds.has(stu.id)) {
+          skippedStudentIds.add(stu.id);
+          invalidCount += 1;
+        }
+        if (linkedParent?.id) {
+          skippedLinkedParentIds.add(linkedParent.id);
+        }
         continue;
       }
 
@@ -179,7 +187,14 @@ export function WhatsAppBulkBroadcast({
         if (u.role !== 'parent' || u.status !== 'active' || u.isArchived) continue;
         const validPhone = pickFirstValidPhone([u.whatsappPhone, u.phone]);
         if (!validPhone) {
-          invalidCount += 1;
+          const isLinkedToSkippedStudent =
+            skippedLinkedParentIds.has(u.id) ||
+            (Array.isArray(u.studentIds) &&
+              u.studentIds.some((sid) => skippedStudentIds.has(sid)));
+          if (!isLinkedToSkippedStudent) {
+            skippedLinkedParentIds.add(u.id);
+            invalidCount += 1;
+          }
           continue;
         }
         if (byPhone.has(validPhone.waDigits)) continue;
@@ -453,7 +468,7 @@ export function WhatsAppBulkBroadcast({
         <div className="flex items-start gap-2 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 p-3 text-xs text-amber-900 dark:text-amber-200">
           <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
           <span>
-            <strong>{skippedInvalidCount}</strong> student/parent record(s) skipped because no valid 10–15 digit WhatsApp/mobile number was found. Update their phone numbers in Users to include them.
+            <strong>{skippedInvalidCount}</strong> unique family/record{skippedInvalidCount === 1 ? '' : 's'} skipped because no valid 10–15 digit WhatsApp/mobile number was found. Update their phone numbers in Users to include them.
           </span>
         </div>
       )}
@@ -477,7 +492,7 @@ export function WhatsAppBulkBroadcast({
                   key={tpl.label}
                   type="button"
                   onClick={() => setMessageText(tpl.text)}
-                  className="min-h-[36px] sm:min-h-[32px] px-3 py-1 rounded-lg text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors"
+                  className="min-h-[44px] sm:min-h-[34px] px-3 py-1 rounded-lg text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors"
                 >
                   {tpl.label}
                 </button>
@@ -615,7 +630,7 @@ export function WhatsAppBulkBroadcast({
                 value={recipientQuery}
                 onChange={(e) => setRecipientQuery(e.target.value)}
                 placeholder="Search parent, child, phone..."
-                className="w-full h-9 pl-8 pr-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500"
+                className="w-full min-h-[44px] sm:min-h-0 sm:h-9 pl-8 pr-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500"
               />
             </div>
           </div>
@@ -649,7 +664,7 @@ export function WhatsAppBulkBroadcast({
                       variant={isSent ? 'secondary' : isFailed ? 'destructive' : 'outline'}
                       onClick={() => void handleSingleSend(rec)}
                       title={getWhatsAppActionLabel('Send via')}
-                      className="min-h-[40px] h-auto py-1.5 px-3 text-[11px] font-semibold shrink-0 gap-1"
+                      className="min-h-[44px] sm:min-h-[38px] h-auto py-1.5 px-3 text-[11px] font-semibold shrink-0 gap-1"
                     >
                       {isSent ? (
                         <>

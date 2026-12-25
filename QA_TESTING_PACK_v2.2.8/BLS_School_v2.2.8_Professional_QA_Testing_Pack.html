@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BLS School Management System v2.2.8 — Professional QA Testing Pack</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --ink: #0f172a;
+      --muted: #64748b;
+      --line: #e2e8f0;
+      --accent: #059669;
+      --accent-soft: #ecfdf5;
+      --warn: #d97706;
+      --warn-soft: #fffbeb;
+      --danger: #dc2626;
+      --danger-soft: #fef2f2;
+      --p0: #fee2e2; --p0t: #991b1b;
+      --p1: #fef3c7; --p1t: #92400e;
+      --p2: #e0e7ff; --p2t: #3730a3;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Segoe UI', Inter, system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.45;
+      font-size: 13px;
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 20px 16px 60px; }
+    .hero {
+      background: #0b1120;
+      color: #fff;
+      border-radius: 16px;
+      padding: 22px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+    .hero h1 { margin: 0; font-size: 22px; font-weight: 800; letter-spacing: -0.02em; }
+    .hero .sub { margin: 4px 0 0; font-size: 12.5px; color: #94a3b8; }
+    .badge {
+      display: inline-block;
+      background: rgba(16, 185, 129, 0.16);
+      color: #6ee7b7;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      border-radius: 999px;
+      padding: 3px 10px;
+      font-size: 11px;
+      font-weight: 700;
+      margin-bottom: 6px;
+    }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    button {
+      font: inherit;
+      font-weight: 600;
+      font-size: 12px;
+      border-radius: 10px;
+      border: 1px solid rgba(255,255,255,0.2);
+      padding: 9px 14px;
+      cursor: pointer;
+      background: #1e293b;
+      color: #fff;
+    }
+    button.primary { background: var(--accent); border-color: var(--accent); }
+    button.light { background: #fff; color: var(--ink); border-color: var(--line); }
+    button:hover { opacity: 0.92; }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .stat {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 12px 14px;
+    }
+    .stat .label { font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--muted); }
+    .stat .val { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; margin-top: 2px; }
+    .val.pass { color: var(--accent); }
+    .val.fail { color: var(--danger); }
+    .val.blocked { color: var(--warn); }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+    .card h2 {
+      margin: 0 0 10px;
+      font-size: 15px;
+      font-weight: 800;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .grid-info {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+    }
+    .field label { display: block; font-size: 11px; font-weight: 700; color: var(--muted); margin-bottom: 3px; text-transform: uppercase; }
+    .field input, .field select, .field textarea {
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      font: inherit;
+      background: #f8fafc;
+      color: var(--ink);
+    }
+    .rules {
+      margin: 0;
+      padding-left: 18px;
+      color: #334155;
+      font-size: 12.5px;
+    }
+    .rules li { margin-bottom: 4px; }
+    .tbl-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; min-width: 720px; }
+    th, td {
+      border-bottom: 1px solid var(--line);
+      padding: 8px 8px;
+      text-align: left;
+      vertical-align: top;
+      font-size: 12.2px;
+    }
+    th {
+      background: #f1f5f9;
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #475569;
+      font-weight: 700;
+    }
+    .id { font-family: ui-monospace, Consolas, monospace; font-weight: 700; white-space: nowrap; font-size: 11.5px; }
+    .pri { display: inline-block; padding: 2px 6px; border-radius: 6px; font-size: 10px; font-weight: 800; }
+    .P0 { background: var(--p0); color: var(--p0t); }
+    .P1 { background: var(--p1); color: var(--p1t); }
+    .P2 { background: var(--p2); color: var(--p2t); }
+    select.status {
+      padding: 5px 6px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      font: inherit;
+      font-weight: 700;
+      font-size: 11.5px;
+      background: #fff;
+      min-width: 96px;
+    }
+    select.status[data-val="PASS"] { background: var(--accent-soft); color: var(--accent); border-color: #a7f3d0; }
+    select.status[data-val="FAIL"] { background: var(--danger-soft); color: var(--danger); border-color: #fecaca; }
+    select.status[data-val="BLOCKED"] { background: var(--warn-soft); color: var(--warn); border-color: #fde68a; }
+    input.note {
+      width: 100%;
+      min-width: 130px;
+      padding: 5px 7px;
+      border-radius: 6px;
+      border: 1px solid var(--line);
+      font: inherit;
+      font-size: 11.5px;
+    }
+    .bar {
+      height: 8px;
+      background: #e2e8f0;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 8px;
+    }
+    .bar > div { height: 100%; background: var(--accent); width: 0%; transition: width 0.2s; }
+    .bug-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-bottom: 10px; }
+    .sign-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+    .sign-box { border: 1px dashed #cbd5e1; border-radius: 10px; padding: 10px 12px; background: #f8fafc; }
+    .sign-box strong { display: block; font-size: 12px; margin-bottom: 6px; }
+    .sign-line { border-bottom: 1px solid #94a3b8; height: 22px; margin-bottom: 4px; }
+    .no-print {}
+    @media print {
+      body { background: #fff; font-size: 10.5px; }
+      .wrap { padding: 0; max-width: none; }
+      .no-print { display: none !important; }
+      .hero { background: #0f172a !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; padding: 14px 16px; }
+      .card { break-inside: avoid-page; page-break-inside: avoid; border-color: #cbd5e1; padding: 10px 12px; }
+      table { min-width: 0; }
+      th, td { padding: 5px 5px; font-size: 10px; }
+      tr { break-inside: avoid; }
+      input.note, select.status, .field input, .field textarea { border: 1px solid #cbd5e1; background: #fff !important; }
+    }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header class="hero">
+    <div>
+      <span class="badge">PRE-LAUNCH QA PACK • JAN 1, 2027</span>
+      <h1>BLS School Management System — v2.2.8 Testing Pack</h1>
+      <p class="sub">Build 20208 • Campus: bls-esakhel-main • Release: github.com/devsamikhan/blsschool/releases/tag/v2.2.8</p>
+    </div>
+    <div class="actions no-print">
+      <button class="primary" onclick="window.print()">Print / Save PDF</button>
+      <button onclick="exportCsv()">Export Results (CSV)</button>
+      <button onclick="resetAll()">Reset Form</button>
+    </div>
+  </header>
+
+  <section class="stats">
+    <div class="stat"><div class="label">Total Cases</div><div class="val" id="st-total">0</div></div>
+    <div class="stat"><div class="label">Passed</div><div class="val pass" id="st-pass">0</div></div>
+    <div class="stat"><div class="label">Failed</div><div class="val fail" id="st-fail">0</div></div>
+    <div class="stat"><div class="label">Blocked</div><div class="val blocked" id="st-blocked">0</div></div>
+    <div class="stat"><div class="label">Pending</div><div class="val" id="st-pending">0</div></div>
+    <div class="stat"><div class="label">Completion</div><div class="val" id="st-pct">0%</div><div class="bar"><div id="st-bar"></div></div></div>
+  </section>
+
+  <section class="card">
+    <h2>1. Tester Session Info &amp; Ground Rules</h2>
+    <div class="grid-info" style="margin-bottom:12px;">
+      <div class="field"><label>Tester Name</label><input id="meta-name" placeholder="Full name" /></div>
+      <div class="field"><label>Assigned Role</label>
+        <select id="meta-role"><option>Admin</option><option>Principal</option><option>Vice Principal</option><option>Accountant</option><option>Teacher</option><option>Parent</option><option>QA Coordinator</option></select>
+      </div>
+      <div class="field"><label>Platform</label>
+        <select id="meta-platform"><option>Windows EXE (v2.2.8)</option><option>Android APK (v2.2.8)</option><option>Web / PWA (Desktop)</option><option>Web / PWA (Mobile 360px)</option></select>
+      </div>
+      <div class="field"><label>Test Date</label><input id="meta-date" type="date" /></div>
+    </div>
+    <ul class="rules">
+      <li><strong>Never delete real student or parent accounts.</strong> Prefix any temporary test record with <code>[QA-TEST]</code>.</li>
+      <li>Test on both <strong>Desktop (1366px+)</strong> and <strong>Mobile (360px)</strong> where applicable.</li>
+      <li>For every <strong>FAIL</strong> or <strong>BLOCKED</strong>, attach a screenshot/video and record details in the Bug Report Log below.</li>
+      <li><strong>Priority:</strong> <span class="pri P0">P0</span> Launch Blocker · <span class="pri P1">P1</span> High (before Jan 1) · <span class="pri P2">P2</span> Medium / Polish.</li>
+      <li>Progress auto-saves in this browser. Click <strong>Export Results (CSV)</strong> or <strong>Print / Save PDF</strong> when finished and send back.</li>
+    </ul>
+  </section>
+
+  <div id="sections"></div>
+
+  <section class="card">
+    <h2>4. Bug Report Log (Copy for Each Fail / Blocked)</h2>
+    <div id="bugs"></div>
+    <div class="no-print"><button class="light" onclick="addBugRow()">+ Add Bug Entry</button></div>
+  </section>
+
+  <section class="card">
+    <h2>5. January 1, 2027 Go / No-Go Sign-Off</h2>
+    <ul class="rules" style="margin-bottom:12px;">
+      <li>☐ <strong>0</strong> open Critical (P0) bugs remaining.</li>
+      <li>☐ <strong>100% pass</strong> across Pre-Test, Auth, Registration/Atomic IDs, Photos, Finance/Challans, QR Attendance &amp; Security.</li>
+      <li>☐ All <code>[QA-TEST]</code> records cleaned or archived; all 4–5 admin testers updated to <strong>v2.2.8</strong>.</li>
+      <li>☐ Physical ID cards printed <strong>after</strong> final student roster upload.</li>
+    </ul>
+    <div class="sign-grid">
+      <div class="sign-box"><strong>QA Coordinator</strong><div class="sign-line"></div><small>Name / Decision (GO / NO-GO) / Date</small></div>
+      <div class="sign-box"><strong>Accountant Lead</strong><div class="sign-line"></div><small>Name / Decision (GO / NO-GO) / Date</small></div>
+      <div class="sign-box"><strong>Principal</strong><div class="sign-line"></div><small>Name / Decision (GO / NO-GO) / Date</small></div>
+      <div class="sign-box"><strong>School Admin / Owner</strong><div class="sign-line"></div><small>Name / Decision (GO / NO-GO) / Date</small></div>
+    </div>
+  </section>
+</div>
+
+<script>
+const STORAGE_KEY = 'bls_qa_pack_v228';
+const SUITES = [
+  { title: 'Pre-Test Environment Checklist', cases: [
+    ['PRE-01','P0','All','Confirm app version shows v2.2.8 on all test devices.','All devices report v2.2.8 (Build 20208).'],
+    ['PRE-02','P0','All','Check top navbar status badge while online.','Shows minimal "Online" pill with no sync errors.'],
+    ['PRE-03','P0','Admin','Open Admin -> Settings -> Finance Launch.','Start date is 2027-01-01 (January 2027).'],
+    ['PRE-04','P0','Admin','Inspect Annual & Other Charges status in Settings.','Both are INACTIVE by default for January 2027.'],
+    ['PRE-05','P1','All','Disconnect Wi-Fi briefly, then reconnect.','Clean Offline badge appears; reconnect resumes smoothly.'],
+  ]},
+  { title: 'Module A — Authentication, Easy Login & Passwords', cases: [
+    ['AUTH-01','P0','Admin','Staff login with ADM001 + password.','Opens /admin/dashboard cleanly with zero errors.'],
+    ['AUTH-02','P0','Admin','Staff login with admin@blsschool.edu.pk.','Opens /admin/dashboard cleanly.'],
+    ['AUTH-03','P0','Parent','Type 03001234567 on Parent tab.','Auto-formats 0300-1234567 and auto-focuses Reg No / PIN input.'],
+    ['AUTH-04','P0','Parent','Login with bls270144, BLS 27 0144, and BLS-27-0144.','All normalize identically and open Parent Dashboard.'],
+    ['AUTH-05','P0','Security','Try Parent/Student login with internal STUxxx ID.','Blocked cleanly (student portal disabled).'],
+    ['AUTH-06','P0','Admin','Try setting staff password < 8 chars or "12345678".','Rejected cleanly; placeholder says "Min 8 characters".'],
+    ['AUTH-07','P1','Staff','Login with temp password (mustChangePassword=true).','ForcePasswordChangeModal blocks app until updated.'],
+    ['AUTH-08','P0','Admin','Click Revoke All Active Sessions in User Security modal.','Device 2 logs out automatically.'],
+    ['AUTH-09','P1','Legacy','Login with legacy plaintext account.','Succeeds and auto-upgrades silently to PBKDF2 hash.'],
+  ]},
+  { title: 'Module B — Registration, Atomic Multi-Device IDs & Lifecycle', cases: [
+    ['REG-01','P0','Admin','Admit [QA-TEST] student using Auto Reg No.','Assigns class-free immutable BLS-27-XXXX.'],
+    ['REG-02','P0','Admin','Admit 2 students simultaneously on 2 online devices.','Both get distinct BLS-27-XXXX, STUxxx & PARxxx — zero duplicates!'],
+    ['REG-03','P0','Admin','Try admitting student with an already-used custom Reg No.','Blocked with clear duplicate error.'],
+    ['REG-04','P0','Admin','Admit sibling with same father phone + name (no CNIC).','Sibling detected; 20%/40% Sibling Discount & household link work.'],
+    ['REG-05','P1','Admin','Bulk CSV import with 3 valid + 1 duplicate row + B-Form.','Duplicate flagged; valid rows receive atomic IDs & householdId.'],
+    ['REG-06','P0','Admin','Create new staff/student in /admin/users.','QR-free Access Pass opens instantly — NO provisioning token error.'],
+    ['REG-07','P0','Admin','Edit existing student name/phone/photo and save.','Saves cleanly without forcing password/PIN recreate.'],
+    ['REG-08','P1','Principal','Approve user_archive request in Approval Queue.','Requires double-confirm ("Confirm Approval") and logs in History.'],
+    ['REG-09','P1','Admin','Open QuickAccountGeneratorModal on 360px & desktop.','Balanced 2x2 role grid; copy/share works cleanly.'],
+  ]},
+  { title: 'Module C — Compressed Profile Photos & Supabase Storage', cases: [
+    ['IMG-01','P0','Admin','Upload 2-4 MB JPEG/PNG in Student Admission & submit.','Fast save; DB holds short profile-photos HTTPS URL (~25 KB file).'],
+    ['IMG-02','P0','Admin','Try uploading an .svg file.','Rejected with raster-only security error.'],
+    ['IMG-03','P0','Admin','Edit student photo (add/replace/remove) in /admin/users.','Persists across refresh without altering password/PIN.'],
+    ['IMG-04','P1','Admin','Admit student with photo while offline.','Saves cleanly using compressed fallback data URL.'],
+    ['IMG-05','P1','Admin','Preview & print ID card for student with Storage URL photo.','Photo renders crisply on card preview and printed PDF.'],
+  ]},
+  { title: 'Module D — Jan 2027 Finance, Fees, 2×A5 Challans & ERP', cases: [
+    ['FIN-01','P0','Accountant','Check Dashboard, Reports & ERP Hub totals.','Clean fresh state (no pre-2027 dummy totals).'],
+    ['FIN-02','P0','Accountant','Check default cycle & wallets on /accountant/fees.','January 2027 default; ONLY Cash Box & Bank Deposit.'],
+    ['FIN-03','P0','Admin','Check Annual & Other Charges checkboxes in /admin/bulk.','Inactive in Jan 2027; activate cleanly once scheduled in Settings.'],
+    ['FIN-04','P0','Accountant','Collect Jan 2027 tuition fee for [QA-TEST] student.','Single row; Invoiced = Collected + Pending reconciles exactly.'],
+    ['FIN-05','P0','Accountant','Attempt duplicate same-month collection.','Blocked cleanly with duplicate protection error.'],
+    ['FIN-06','P0','Accountant','Overpay challan (e.g. Rs 3,000 on Rs 2,500 due).','Rs 500 credited cleanly to Advance Credit / Balance (+/-).'],
+    ['FIN-07','P0','Accountant','Inspect 2×A5 Challan in FeeVoucherModal.','BLS Essakhel logo, no Received By, Balance +/-, fine note inside box, helpline left, last 5 payments.'],
+    ['FIN-08','P0','Accountant','Click WhatsApp / SMS Share on FeeVoucherModal.','Official message opens cleanly — NO fatherNameLabel error!'],
+    ['FIN-09','P0','Accountant','Open /accountant/students/<id>/ledger from Search & ERP.','Loads fast (no loop/freeze); shows ONLY that student history.'],
+    ['FIN-10','P1','Accountant','Toggle Defaulters Master List & batch push reminder.','Collapsible dropdown smooth; clear feedback on reminders.'],
+    ['FIN-11','P1','Admin','On /admin/bulk -> Challans, toggle Skip Paid & export PDF.','Paid skipped; PDF opens on desktop / downloads on mobile.'],
+    ['FIN-12','P1','Accountant','Test Advance Fee, Previous Dues & Payment Date picker.','Exact dates saved; GL journals remain balanced.'],
+  ]},
+  { title: 'Module E — ID Cards, QR Attendance & Vice Principal', cases: [
+    ['ATT-01','P0','Admin','Preview & flip Student ID Card (front & back).','Front: large school name + logo. Back: pure white + large QR. Print matches preview.'],
+    ['ATT-02','P0','Admin','Scan valid Student QR between 5:00 AM – 9:30 AM.','Marks Present instantly and speaks ONLY "welcome".'],
+    ['ATT-03','P0','Teacher','Open scanner outside 5:00 AM – 9:30 AM.','Shows AttendanceClosedDialog enforcing 5:00 AM – 9:30 AM rule.'],
+    ['ATT-04','P1','Principal','Inspect post-9:30 AM A4 daily attendance report.','Class-wise A/P, clickable history, WhatsApp/SMS absent actions.'],
+    ['ATT-05','P0','Accountant','Scan Teacher QR & generate Teacher Pay Slip.','1 leave free; >=2 leaves deduct pay/30; Gross/Allowance/Deductions/Balance exact.'],
+    ['ATT-06','P0','Vice Principal','Login as newly created vice_principal user.','Access limited strictly to Attendance & Fees only.'],
+    ['ATT-07','P1','Admin','Create custom class via "Other" dropdown option.','Appears cleanly across admissions, cards, fees & attendance.'],
+  ]},
+  { title: 'Module F — WhatsApp Bulk Broadcast (/admin/bulk)', cases: [
+    ['WA-01','P0','Admin','Click Send for 1 parent on Chrome/Edge desktop.','Opens WhatsApp Web with NO false "Pop-up blocked" warning.'],
+    ['WA-02','P0','Admin','Click Open Next with unedited default placeholder text.','Blocked with warning toast.'],
+    ['WA-03','P0','Admin','Pick PTM Notice, check Preview & click Open Next.','Shows BLS Essakhel + parent/child names; button marks Opened.'],
+    ['WA-04','P1','Admin','Student with invalid whatsappPhone ("123") + valid phone.','Uses valid phone; junk-only records counted in yellow warning.'],
+    ['WA-05','P1','Admin','Check sibling deduplication & search input.','Siblings grouped under 1 family row; search filters smoothly.'],
+    ['WA-06','P1','Admin','Run Auto Queue with browser popup blocker ON.','Auto-pauses and marks failed item as Retry/Blocked (not Opened).'],
+    ['WA-07','P0','Mobile/EXE','Test WhatsApp links on Windows EXE & Android APK.','EXE opens WhatsApp Web in default browser; APK opens WhatsApp App.'],
+  ]},
+  { title: 'Module G — Real-Time Sync, Scrolling & Responsive UI', cases: [
+    ['UX-01','P0','Admin','Add [QA-TEST] student on Device 1 with Device 2 open.','Appears on Device 2 live without full page refresh.'],
+    ['UX-02','P1','Admin','Collapse & expand Sidebar across pages.','Smooth animation; seam collapse button always visible above content.'],
+    ['UX-03','P1','All','Inspect Header navbar on desktop & mobile.','Clean page title (no duplicate logo/slogan), Online pill, crisp alignment.'],
+    ['UX-04','P0','All','Test all roles & modals at 360px mobile width.','Zero horizontal overflow; modals scroll smoothly; 44px touch targets.'],
+    ['UX-05','P1','All','Switch Dark Mode across pages, tables, modals & messengers.','High contrast; zero unreadable text.'],
+    ['UX-06','P1','All','Use SearchBar (Ctrl+K) as Admin vs Accountant.','Admin opens Student Profile; Accountant opens isolated Fee Ledger.'],
+    ['UX-07','P2','All','Open SchoolMessenger & InstitutionalMessenger drawers.','Minimalist UI, smooth scroll, no marketing jargon.'],
+  ]},
+  { title: 'Module H — Security & Role Isolation', cases: [
+    ['SEC-01','P0','Parent','Navigate directly to /admin/users or /accountant/fees.','Blocked / redirected to /parent/dashboard.'],
+    ['SEC-02','P0','Teacher','Navigate directly to /accountant/dashboard or /admin/settings.','Blocked / redirected to /teacher/dashboard.'],
+    ['SEC-03','P0','Accountant','Check Search & Student Ledger for school-wide profit.','Strictly isolated to single student financial history.'],
+    ['SEC-04','P0','Admin','Verify campus isolation (bls-esakhel-main vs bls-hassan-campus).','No cross-campus data leakage anywhere.'],
+    ['SEC-05','P1','Admin','Open Access Pass for already-encrypted account.','Shows Protected & Encrypted (Set) — never leaks hash or plaintext.'],
+  ]},
+];
+
+let state = loadState();
+function loadState() {
+  try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'); } catch { return {}; }
+}
+function saveState() {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch {}
+  updateStats();
+}
+function renderSuites() {
+  const host = document.getElementById('sections');
+  host.innerHTML = '';
+  SUITES.forEach((suite) => {
+    const sec = document.createElement('section');
+    sec.className = 'card';
+    const rows = suite.cases.map(([id, pri, role, steps, exp]) => {
+      const val = (state.cases && state.cases[id]?.status) || '';
+      const note = (state.cases && state.cases[id]?.note) || '';
+      return `<tr>
+        <td class="id">${id}</td>
+        <td><span class="pri ${pri}">${pri}</span></td>
+        <td>${role}</td>
+        <td>${steps}</td>
+        <td>${exp}</td>
+        <td>
+          <select class="status" data-id="${id}" data-val="${val}">
+            <option value="" ${val===''?'selected':''}>Pending</option>
+            <option value="PASS" ${val==='PASS'?'selected':''}>PASS</option>
+            <option value="FAIL" ${val==='FAIL'?'selected':''}>FAIL</option>
+            <option value="BLOCKED" ${val==='BLOCKED'?'selected':''}>BLOCKED</option>
+          </select>
+        </td>
+        <td><input class="note" data-note="${id}" value="${escapeAttr(note)}" placeholder="Bug ID / notes" /></td>
+      </tr>`;
+    }).join('');
+    sec.innerHTML = `<h2>${suite.title} <span style="font-size:11.5px;color:#64748b;font-weight:600">${suite.cases.length} tests</span></h2>
+      <div class="tbl-wrap"><table>
+        <thead><tr><th>ID</th><th>Pri</th><th>Role</th><th>Steps</th><th>Expected Result</th><th>Status</th><th>Notes / Bug ID</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>`;
+    host.appendChild(sec);
+  });
+
+  host.querySelectorAll('select.status').forEach((sel) => {
+    sel.addEventListener('change', (e) => {
+      const id = e.target.dataset.id;
+      const val = e.target.value;
+      e.target.dataset.val = val;
+      state.cases = state.cases || {};
+      state.cases[id] = { ...(state.cases[id] || {}), status: val };
+      saveState();
+    });
+  });
+  host.querySelectorAll('input.note').forEach((inp) => {
+    inp.addEventListener('input', (e) => {
+      const id = e.target.dataset.note;
+      state.cases = state.cases || {};
+      state.cases[id] = { ...(state.cases[id] || {}), note: e.target.value };
+      saveState();
+    });
+  });
+}
+
+function escapeAttr(s) {
+  return String(s || '').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+function renderBugs() {
+  const bugs = state.bugs && state.bugs.length ? state.bugs : [{ id:'BUG-001', tc:'', sev:'High', steps:'', expected:'', actual:'' }];
+  state.bugs = bugs;
+  const host = document.getElementById('bugs');
+  host.innerHTML = bugs.map((b, i) => `
+    <div style="border:1px solid #e2e8f0;border-radius:10px;padding:12px;margin-bottom:10px;background:#f8fafc;">
+      <div class="bug-row">
+        <div class="field"><label>Bug ID</label><input data-b="${i}" data-f="id" value="${escapeAttr(b.id)}" /></div>
+        <div class="field"><label>Test Case ID</label><input data-b="${i}" data-f="tc" value="${escapeAttr(b.tc)}" placeholder="e.g. FIN-08" /></div>
+        <div class="field"><label>Severity</label>
+          <select data-b="${i}" data-f="sev">
+            ${['Critical (P0)','High (P1)','Medium (P2)','Low (P3)'].map(o => `<option ${b.sev===o?'selected':''}>${o}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+      <div class="bug-row" style="margin-bottom:0;">
+        <div class="field"><label>Steps to Reproduce</label><textarea rows="2" data-b="${i}" data-f="steps">${escapeAttr(b.steps)}</textarea></div>
+        <div class="field"><label>Expected vs Actual</label><textarea rows="2" data-b="${i}" data-f="actual" placeholder="Expected: ... / Actual: ...">${escapeAttr(b.actual)}</textarea></div>
+      </div>
+    </div>`).join('');
+  host.querySelectorAll('[data-b]').forEach((el) => {
+    el.addEventListener('input', (e) => {
+      const idx = Number(e.target.dataset.b);
+      state.bugs[idx][e.target.dataset.f] = e.target.value;
+      saveState();
+    });
+  });
+}
+
+function addBugRow() {
+  state.bugs = state.bugs || [];
+  state.bugs.push({ id: `BUG-${String(state.bugs.length + 1).padStart(3,'0')}`, tc:'', sev:'High (P1)', steps:'', actual:'' });
+  saveState();
+  renderBugs();
+}
+
+function updateStats() {
+  let total = 0, pass = 0, fail = 0, blocked = 0;
+  SUITES.forEach(s => s.cases.forEach(([id]) => {
+    total++;
+    const st = state.cases?.[id]?.status || '';
+    if (st === 'PASS') pass++;
+    else if (st === 'FAIL') fail++;
+    else if (st === 'BLOCKED') blocked++;
+  }));
+  const done = pass + fail + blocked;
+  const pct = total ? Math.round((done / total) * 100) : 0;
+  document.getElementById('st-total').textContent = total;
+  document.getElementById('st-pass').textContent = pass;
+  document.getElementById('st-fail').textContent = fail;
+  document.getElementById('st-blocked').textContent = blocked;
+  document.getElementById('st-pending').textContent = total - done;
+  document.getElementById('st-pct').textContent = pct + '%';
+  document.getElementById('st-bar').style.width = pct + '%';
+}
+
+function bindMeta() {
+  ['name','role','platform','date'].forEach(k => {
+    const el = document.getElementById('meta-' + k);
+    state.meta = state.meta || {};
+    if (state.meta[k]) el.value = state.meta[k];
+    el.addEventListener('input', () => { state.meta[k] = el.value; saveState(); });
+  });
+}
+
+function exportCsv() {
+  const esc = v => `"${String(v ?? '').replace(/"/g,'""')}"`;
+  const lines = [['Tester','Role','Platform','Date','ID','Priority','Module','Status','Notes'].map(esc).join(',')];
+  const m = state.meta || {};
+  SUITES.forEach(s => s.cases.forEach(([id, pri]) => {
+    const c = state.cases?.[id] || {};
+    lines.push([m.name||'', m.role||'', m.platform||'', m.date||'', id, pri, s.title, c.status||'PENDING', c.note||''].map(esc).join(','));
+  }));
+  const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `BLS_School_v2.2.8_QA_Results_${(m.name||'tester').replace(/[^a-z0-9_-]/gi,'_')}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+function resetAll() {
+  if (!confirm('Clear all saved QA results and bug entries in this browser?')) return;
+  localStorage.removeItem(STORAGE_KEY);
+  state = {};
+  renderSuites(); renderBugs(); updateStats();
+}
+
+bindMeta();
+renderSuites();
+renderBugs();
+updateStats();
+</script>
+</body>
+</html>

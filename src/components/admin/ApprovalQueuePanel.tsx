@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type { User, UserApprovalRequest, UserRole } from '@/types';
 import { Button } from '@/components/ui/button';
 import { EVENTS, useEventListener } from '@/lib/events';
+import { reactiveStore } from '@/lib/reactiveStore';
 import {
   executeApprovedRequestAction,
   listApprovalRequests,
@@ -165,13 +166,21 @@ export function ApprovalQueuePanel({
 
   const handleCreateDemoRequest = () => {
     if (!import.meta.env.DEV) return;
+    const tenantUsers = reactiveStore.getCollection<User>('users', effectiveTenantId);
+    const activeStudent = tenantUsers.find(
+      (u) => u.role === 'student' && !u.isArchived && u.status !== 'inactive'
+    );
+    if (!activeStudent) {
+      toast.info('Add a student/fee first to create a live demo request');
+      return;
+    }
     submitApprovalRequest({
       actionType: 'fee_concession_change',
-      targetUserId: 'demo-student-1',
-      targetUserName: 'Sample Student (Class 5)',
-      requestedBy: currentUser?.name || 'Accountant Desk',
-      requestedById: currentUser?.id,
-      requestedByRole: currentUser?.role || 'accountant',
+      targetUserId: activeStudent.id,
+      targetUserName: activeStudent.name,
+      requestedBy: 'Accountant Desk (Demo)',
+      requestedById: 'demo-accountant-maker',
+      requestedByRole: 'accountant',
       reason: 'Sibling 20% discount verification request',
       payload: { requestedDiscount: 'Sibling 20%' },
       tenantId: effectiveTenantId,

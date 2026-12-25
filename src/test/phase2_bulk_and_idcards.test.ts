@@ -237,6 +237,54 @@ describe('Phase 2: Bulk User Import, Smart Directory Filters & A4 ID Cards', () 
       );
       expect(logs.some((l) => l.action.includes('Bulk User Import'))).toBe(true);
     });
+
+    it('preserves bFormNumber and assigns deterministic householdId for student-only CSV imports (BUG-010)', async () => {
+      const csv = [
+        'name,role,class,phone,father_name,father_cnic,b_form_number',
+        'Hamza Raza,student,Class 5 (A),03001112233,Raza Khan,38302-1122334-5,38302-1000001-1',
+        'Ayesha Raza,student,Class 4 (B),03001112233,Raza Khan,38302-1122334-5,38302-1000002-3',
+        'Usman Ali,student,Class 5 (A),03005556677,Ali Nawaz,,38302-2000003-5',
+      ].join('\n');
+
+      const parsed = parseUsersCsvText(csv);
+      const validated = validateBulkUserRows({
+        rows: parsed.rows,
+        existingUsers: [],
+        classes: SAMPLE_CLASSES,
+      });
+
+      expect(validated.rows[0].normalized.bFormNumber).toBe('38302-1000001-1');
+      expect(validated.rows[1].normalized.bFormNumber).toBe('38302-1000002-3');
+      expect(validated.rows[2].normalized.bFormNumber).toBe('38302-2000003-5');
+
+      const execResult = await executeBulkUserImport({
+        validRows: validated.rows,
+        existingUsers: [],
+        classes: SAMPLE_CLASSES,
+        actorName: 'Principal Imran',
+        actorRole: 'principal',
+      });
+
+      expect(execResult.created).toHaveLength(3);
+      expect(execResult.failed).toHaveLength(0);
+
+      const [hamza, ayesha, usman] = execResult.created;
+      expect(hamza.bFormNumber).toBe('38302-1000001-1');
+      expect(ayesha.bFormNumber).toBe('38302-1000002-3');
+      expect(usman.bFormNumber).toBe('38302-2000003-5');
+
+      expect(hamza.householdId).toBe('hh-3830211223345');
+      expect(ayesha.householdId).toBe('hh-3830211223345');
+      expect(usman.householdId).toBe('hh-3005556677');
+
+      const storedUsers = reactiveStore.getCollection<User>('users', DEFAULT_TENANT_ID);
+      const storedHamza = storedUsers.find((u) => u.id === hamza.id);
+      const storedUsman = storedUsers.find((u) => u.id === usman.id);
+      expect(storedHamza?.bFormNumber).toBe('38302-1000001-1');
+      expect(storedHamza?.householdId).toBe('hh-3830211223345');
+      expect(storedUsman?.bFormNumber).toBe('38302-2000003-5');
+      expect(storedUsman?.householdId).toBe('hh-3005556677');
+    });
   });
 
   describe('filterDirectoryUsers & computeDirectoryCounts', () => {

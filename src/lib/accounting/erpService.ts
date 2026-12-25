@@ -1,6 +1,13 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { roundMoney, sanitizeMoney, todayLocalYmd } from '@/lib/financeEngine';
-import { getFinanceLaunchConfig, isDateOnOrAfterLaunch } from '@/lib/finance/launchConfig';
+import {
+  getFinanceLaunchConfig,
+  isAdvanceRecordLike,
+  isDateOnOrAfterLaunch,
+  isFeeRecordOnOrAfterLaunch,
+  resolveMonthNumber,
+  type FinanceLaunchConfig,
+} from '@/lib/finance/launchConfig';
 import { getSupabaseClient } from '@/lib/supabase/client';
 import {
   getEffectiveTenantStatus,
@@ -13,7 +20,7 @@ import {
   assertActiveRoleOrHeadless,
   hasUserPermission,
 } from '@/lib/security/rbacEngine';
-import type { Expense, User } from '@/types';
+import type { Expense, FeeRecord, User } from '@/types';
 import {
   hasAccountingPermission,
   type AccountingAuditLog,
@@ -350,23 +357,136 @@ function writeCachedBundle(tenantId: string, bundle: ErpAccountingBundle): void 
   }
 }
 
+const ERP_MONTH_YEAR_RE =
+  /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{4})\b/gi;
+const ERP_ISO_YM_RE = /\b(20\d{2})-(0[1-9]|1[0-2])\b/g;
+const ERP_ADVANCE_YEAR_RE = /\bAdvance(?:\s+Credit|\s+Fee)?\s+(\d{4})\b/gi;
+
+function textHasCycleOnOrAfterLaunch(
+  text: string | null | undefined,
+  config: FinanceLaunchConfig
+): boolean {
+  const raw = String(text || '').trim();
+  if (!raw) return false;
+  const launchKey = config.startYear * 100 + config.startMonth;
+
+  for (const match of raw.matchAll(ERP_MONTH_YEAR_RE)) {
+    const m = resolveMonthNumber(match[1]);
+    const y = Number(match[2]);
+    if (m !== null && Number.isFinite(y) && y * 100 + m >= launchKey) {
+      return true;
+    }
+  }
+  for (const match of raw.matchAll(ERP_ISO_YM_RE)) {
+    const y = Number(match[1]);
+    const m = Number(match[2]);
+    if (Number.isFinite(y) && Number.isFinite(m) && y * 100 + m >= launchKey) {
+      return true;
+    }
+  }
+  for (const match of raw.matchAll(ERP_ADVANCE_YEAR_RE)) {
+    const y = Number(match[1]);
+    if (Number.isFinite(y) && y >= 2000 && y <= 2100) {
+      if (y > config.startYear) return true;
+      if (y === config.startYear && config.startMonth === 1) return true;
+    }
+  }
+  return false;
+}
+
 export function filterBundleByLaunch(
   tenantId: string,
   bundle: ErpAccountingBundle
 ): ErpAccountingBundle {
   const launchConfig = getFinanceLaunchConfig(getTenantRecordById(tenantId));
-  const keptJournalEntries = bundle.journalEntries.filter((je) =>
-    isDateOnOrAfterLaunch(je.entry_date || je.created_at, launchConfig)
+
+  // Index operational advance records whose target billing cycle is on or after launch
+  const operationalFees = reactiveStore.getCollection<FeeRecord>('feeRecords', tenantId);
+  const keptOpAdvanceFeeIds = new Set<string>();
+  const keptOpAdvanceVouchers = new Set<string>();
+  for (const f of operationalFees) {
+    if (!f || f.isDeleted) continue;
+    const isAdv = isAdvanceRecordLike(f) || Boolean(f.targetMonth && f.targetYear);
+    if (!isAdv) continue;
+    if (isFeeRecordOnOrAfterLaunch(f, launchConfig)) {
+      if (f.id) keptOpAdvanceFeeIds.add(f.id);
+      if (f.voucherNo) keptOpAdvanceVouchers.add(String(f.voucherNo).trim().toUpperCase());
+    }
+  }
+
+  const advanceCoaIds = new Set(
+    bundle.accounts.filter((a) => a.code === '2120').map((a) => a.id)
   );
-  const keptJeIds = new Set(keptJournalEntries.map((je) => je.id));
-  const keptPayments = bundle.payments.filter((p) =>
-    isDateOnOrAfterLaunch(p.payment_date || p.created_at, launchConfig)
-  );
-  const keptPaymentIds = new Set(keptPayments.map((p) => p.id));
+  const linesByJeId = new Map<string, JournalLine[]>();
+  for (const jl of bundle.journalLines) {
+    const bucket = linesByJeId.get(jl.journal_entry_id);
+    if (bucket) bucket.push(jl);
+    else linesByJeId.set(jl.journal_entry_id, [jl]);
+  }
+
   const keptInvoices = bundle.feeInvoices.filter((inv) =>
     isDateOnOrAfterLaunch(inv.issue_date || inv.created_at, launchConfig)
   );
   const keptInvoiceIds = new Set(keptInvoices.map((inv) => inv.id));
+  const paymentIdsLinkedToKeptInvoices = new Set(
+    (bundle.paymentAllocations ?? [])
+      .filter((a) => keptInvoiceIds.has(a.invoice_id))
+      .map((a) => a.payment_id)
+  );
+
+  const isKeptAdvanceJournalEntry = (je: JournalEntry): boolean => {
+    if (je.source_id && keptOpAdvanceFeeIds.has(je.source_id)) return true;
+    const refUpper = String(je.reference || '').trim().toUpperCase();
+    if (refUpper && keptOpAdvanceVouchers.has(refUpper)) return true;
+
+    const jeLines = linesByJeId.get(je.id) ?? [];
+    const isAdvanceJe =
+      je.source_type === 'fee_advance' ||
+      je.source_type === 'fee_advance_applied' ||
+      refUpper.startsWith('BLS-ADV') ||
+      String(je.description || '').toLowerCase().includes('advance') ||
+      jeLines.some((jl) => advanceCoaIds.has(jl.account_id));
+
+    if (!isAdvanceJe) return false;
+    return (
+      textHasCycleOnOrAfterLaunch(je.description, launchConfig) ||
+      textHasCycleOnOrAfterLaunch(je.reference, launchConfig) ||
+      jeLines.some((jl) => textHasCycleOnOrAfterLaunch(jl.description, launchConfig))
+    );
+  };
+
+  const keptJeIds = new Set<string>();
+  for (const je of bundle.journalEntries) {
+    if (
+      isDateOnOrAfterLaunch(je.entry_date || je.created_at, launchConfig) ||
+      isKeptAdvanceJournalEntry(je)
+    ) {
+      keptJeIds.add(je.id);
+    }
+  }
+
+  const keptPayments = bundle.payments.filter((p) => {
+    if (isDateOnOrAfterLaunch(p.payment_date || p.created_at, launchConfig)) return true;
+    if (p.journal_entry_id && keptJeIds.has(p.journal_entry_id)) return true;
+    if (paymentIdsLinkedToKeptInvoices.has(p.id)) return true;
+    const refUpper = String(p.reference || '').trim().toUpperCase();
+    if (refUpper && keptOpAdvanceVouchers.has(refUpper)) return true;
+    if (p.unallocated_amount > 0) {
+      return (
+        textHasCycleOnOrAfterLaunch(p.reference, launchConfig) ||
+        textHasCycleOnOrAfterLaunch(p.notes, launchConfig)
+      );
+    }
+    return false;
+  });
+
+  // Ensure any JE referenced by a kept payment is also retained
+  for (const p of keptPayments) {
+    if (p.journal_entry_id) keptJeIds.add(p.journal_entry_id);
+  }
+
+  const keptJournalEntries = bundle.journalEntries.filter((je) => keptJeIds.has(je.id));
+  const keptPaymentIds = new Set(keptPayments.map((p) => p.id));
   const keptPayrollRuns = bundle.payrollRuns.filter((run) =>
     isDateOnOrAfterLaunch(run.run_date || run.created_at, launchConfig)
   );
@@ -377,9 +497,13 @@ export function filterBundleByLaunch(
     journalEntries: keptJournalEntries,
     journalLines: bundle.journalLines.filter((jl) => keptJeIds.has(jl.journal_entry_id)),
     feeInvoices: keptInvoices,
-    feeInvoiceItems: bundle.feeInvoiceItems.filter((item) => keptInvoiceIds.has(item.invoice_id)),
+    feeInvoiceItems: (bundle.feeInvoiceItems ?? []).filter((item) =>
+      keptInvoiceIds.has(item.invoice_id)
+    ),
     payments: keptPayments,
-    paymentAllocations: bundle.paymentAllocations.filter((a) => keptPaymentIds.has(a.payment_id)),
+    paymentAllocations: (bundle.paymentAllocations ?? []).filter((a) =>
+      keptPaymentIds.has(a.payment_id)
+    ),
     refunds: bundle.refunds.filter((r) =>
       isDateOnOrAfterLaunch(r.refund_date || r.created_at, launchConfig)
     ),
@@ -395,8 +519,10 @@ export function filterBundleByLaunch(
     expenseEntries: bundle.expenseEntries.filter((exp) =>
       isDateOnOrAfterLaunch(exp.expense_date || exp.created_at, launchConfig)
     ),
-    bankTransactions: bundle.bankTransactions.filter((tx) =>
-      isDateOnOrAfterLaunch(tx.tx_date || tx.created_at, launchConfig)
+    bankTransactions: bundle.bankTransactions.filter(
+      (tx) =>
+        isDateOnOrAfterLaunch(tx.tx_date || tx.created_at, launchConfig) ||
+        Boolean(tx.journal_entry_id && keptJeIds.has(tx.journal_entry_id))
     ),
     bankReconciliations: bundle.bankReconciliations.filter((rec) =>
       isDateOnOrAfterLaunch(rec.statement_date || rec.created_at, launchConfig)

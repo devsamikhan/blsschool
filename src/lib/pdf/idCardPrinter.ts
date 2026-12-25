@@ -282,20 +282,26 @@ function renderCardFrontHtml(
 
   const safeLogoSrc = sanitizeCardAssetUri(logoSrc);
   const logoHtml = safeLogoSrc
-    ? `<img src="${escapeHtml(safeLogoSrc)}" alt="${escapeHtml(schoolName)} logo" class="footer-logo-img" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='inline-flex';" /><span class="footer-logo-fallback" style="display:none;color:${theme.accent};">${escapeHtml(tenantInitials)}</span>`
-    : `<span class="footer-logo-fallback" style="color:${theme.accent};">${escapeHtml(tenantInitials)}</span>`;
+    ? `<img src="${escapeHtml(safeLogoSrc)}" alt="${escapeHtml(schoolName)} logo" class="header-logo-img" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='inline-flex';" /><span class="header-logo-fallback" style="display:none;color:${theme.accent};">${escapeHtml(tenantInitials)}</span>`
+    : `<span class="header-logo-fallback" style="color:${theme.accent};">${escapeHtml(tenantInitials)}</span>`;
 
   return `
     <article class="id-card id-card-front ${extraClass}">
       <header class="card-header" style="background:${theme.accent};">
-        <div class="header-class">${escapeHtml(classOrDesigVal)}</div>
+        <div class="header-brand">
+          <div class="header-logo-badge">${logoHtml}</div>
+          <span class="header-school">${escapeHtml(schoolName)}</span>
+        </div>
         <span class="role-badge" style="color:${theme.accent};">${escapeHtml(theme.label)}</span>
       </header>
       <div class="card-body">
         <div class="avatar-col">${avatarHtml}</div>
         <div class="details-col">
           <div class="person-name">${escapeHtml(card.name)}</div>
-          <div class="reg-chip mono" style="background:${theme.soft};color:${theme.accent};">${escapeHtml(primaryRegNo)}</div>
+          <div class="chip-row">
+            <span class="reg-chip mono" style="background:${theme.soft};color:${theme.accent};">${escapeHtml(primaryRegNo)}</span>
+            <span class="class-chip">${escapeHtml(classOrDesigVal)}</span>
+          </div>
           <div class="meta-row">
             <span class="meta-label">${secondaryLineLabel}</span>
             <span class="meta-value">${escapeHtml(secondaryLineVal)}</span>
@@ -304,16 +310,10 @@ function renderCardFrontHtml(
             <span class="meta-label">CONTACT</span>
             <span class="meta-value mono">${escapeHtml(emergency)}</span>
           </div>
-          <div class="validity-pill" style="background:${theme.soft};color:${theme.accent};">
-            ${escapeHtml(validityText)}
-          </div>
         </div>
       </div>
       <footer class="card-footer" style="background:${theme.soft};">
-        <div class="footer-brand">
-          <div class="footer-logo-badge">${logoHtml}</div>
-          <span class="footer-school">${escapeHtml(schoolName)}</span>
-        </div>
+        <span class="footer-validity" style="color:${theme.accent};">${escapeHtml(validityText)}</span>
         <span class="footer-tag" style="color:${theme.accent};">Official ID</span>
       </footer>
     </article>
@@ -638,8 +638,8 @@ export function buildIdCardPrintHtml(
       height: ${CARD_DIMENSIONS_MM.height}mm;
     }
     .card-header {
-      height: 9.0mm;
-      padding: 0 3mm;
+      min-height: 11.8mm;
+      padding: 1.2mm 2.8mm;
       color: #ffffff;
       display: flex;
       justify-content: space-between;
@@ -647,20 +647,56 @@ export function buildIdCardPrintHtml(
       gap: 2mm;
       flex-shrink: 0;
     }
-    .header-class {
-      font-size: 8.2pt;
-      font-weight: 800;
-      letter-spacing: 0.02em;
-      white-space: nowrap;
+    .header-brand {
+      display: flex;
+      align-items: center;
+      gap: 2mm;
+      min-width: 0;
+      flex: 1;
+    }
+    .header-logo-badge {
+      width: 8.8mm;
+      height: 8.8mm;
+      border-radius: 1.6mm;
+      background: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.45);
+      padding: 0.5mm;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
       overflow: hidden;
-      text-overflow: ellipsis;
+    }
+    .header-logo-img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+    .header-logo-fallback {
+      font-size: 6.5pt;
+      font-weight: 900;
+      letter-spacing: 0.02em;
+    }
+    .header-school {
+      font-size: 7.4pt;
+      font-weight: 900;
+      line-height: 1.14;
+      text-transform: uppercase;
+      color: #ffffff;
+      letter-spacing: -0.01em;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      word-break: break-word;
     }
     .role-badge {
       background: #ffffff;
-      font-size: 6.2pt;
+      font-size: 5.8pt;
       font-weight: 800;
       letter-spacing: 0.05em;
-      padding: 0.8mm 2.2mm;
+      padding: 0.8mm 2mm;
       border-radius: 999px;
       white-space: nowrap;
       flex-shrink: 0;
@@ -678,8 +714,8 @@ export function buildIdCardPrintHtml(
       flex-shrink: 0;
     }
     .avatar-img, .avatar-monogram {
-      width: 17mm;
-      height: 21mm;
+      width: 16.5mm;
+      height: 20.5mm;
       border-radius: 1.8mm;
       object-fit: cover;
       border: 1.5px solid #0d47a1;
@@ -697,10 +733,10 @@ export function buildIdCardPrintHtml(
       min-width: 0;
       display: flex;
       flex-direction: column;
-      gap: 0.8mm;
+      gap: 0.9mm;
     }
     .person-name {
-      font-size: 9.5pt;
+      font-size: 9.6pt;
       font-weight: 800;
       line-height: 1.15;
       color: #0f172a;
@@ -708,14 +744,33 @@ export function buildIdCardPrintHtml(
       overflow: hidden;
       text-overflow: ellipsis;
     }
+    .chip-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 1.1mm;
+    }
     .reg-chip {
       display: inline-block;
-      align-self: flex-start;
-      padding: 0.4mm 1.6mm;
+      padding: 0.45mm 1.5mm;
       border-radius: 1mm;
-      font-size: 7pt;
+      font-size: 6.6pt;
       font-weight: 800;
-      letter-spacing: 0.03em;
+      letter-spacing: 0.02em;
+      max-width: 100%;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .class-chip {
+      display: inline-block;
+      padding: 0.45mm 1.5mm;
+      border-radius: 1mm;
+      background: #f1f5f9;
+      border: 0.6px solid #cbd5e1;
+      color: #334155;
+      font-size: 6.3pt;
+      font-weight: 700;
       max-width: 100%;
       white-space: nowrap;
       overflow: hidden;
@@ -724,7 +779,7 @@ export function buildIdCardPrintHtml(
     .meta-row {
       display: flex;
       flex-direction: column;
-      line-height: 1.1;
+      line-height: 1.12;
     }
     .meta-label {
       font-size: 5pt;
@@ -740,22 +795,9 @@ export function buildIdCardPrintHtml(
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    .validity-pill {
-      display: inline-block;
-      align-self: flex-start;
-      margin-top: 0.4mm;
-      padding: 0.45mm 1.8mm;
-      border-radius: 1mm;
-      font-size: 6.5pt;
-      font-weight: 800;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      max-width: 100%;
-    }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
     .card-footer {
-      height: 12.5mm;
+      height: 7.2mm;
       padding: 0 2.8mm;
       border-top: 1px solid #cbd5e1;
       display: flex;
@@ -764,48 +806,16 @@ export function buildIdCardPrintHtml(
       gap: 2mm;
       flex-shrink: 0;
     }
-    .footer-brand {
-      display: flex;
-      align-items: center;
-      gap: 2mm;
-      min-width: 0;
-      flex: 1;
-    }
-    .footer-logo-badge {
-      width: 8.5mm;
-      height: 8.5mm;
-      border-radius: 1.6mm;
-      background: #ffffff;
-      border: 1px solid #e2e8f0;
-      padding: 0.6mm;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-      overflow: hidden;
-    }
-    .footer-logo-img {
-      width: 100%;
-      height: 100%;
-      object-fit: contain;
-      display: block;
-    }
-    .footer-logo-fallback {
+    .footer-validity {
       font-size: 6.5pt;
-      font-weight: 900;
-      letter-spacing: 0.02em;
-    }
-    .footer-school {
-      font-size: 8pt;
       font-weight: 800;
-      text-transform: uppercase;
-      color: #0f172a;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+      min-width: 0;
     }
     .footer-tag {
-      font-size: 6.2pt;
+      font-size: 6.1pt;
       font-weight: 800;
       white-space: nowrap;
       flex-shrink: 0;

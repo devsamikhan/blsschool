@@ -327,6 +327,7 @@ function AppContent() {
           <Route path="attendance" element={<RequireModule module="attendance"><PrincipalAttendance /></RequireModule>} />
           <Route path="fees" element={<RequireModule module="fees"><AccountantFees /></RequireModule>} />
           <Route path="student-ledger/:studentId" element={<RequireModule module="fees"><AccountantStudentLedger /></RequireModule>} />
+          <Route path="students/:studentId/ledger" element={<RequireModule module="fees"><AccountantStudentLedger /></RequireModule>} />
           <Route path="settings" element={<Navigate to="/settings" replace />} />
           <Route path="*" element={<Navigate to="/vice_principal/dashboard" replace />} />
         </Route>
@@ -337,6 +338,7 @@ function AppContent() {
           <Route path="dashboard" element={<AccountantDashboard />} />
           <Route path="fees" element={<RequireModule module="fees"><AccountantFees /></RequireModule>} />
           <Route path="student-ledger/:studentId" element={<RequireModule module="fees"><AccountantStudentLedger /></RequireModule>} />
+          <Route path="students/:studentId/ledger" element={<RequireModule module="fees"><AccountantStudentLedger /></RequireModule>} />
           <Route path="expenses" element={<RequireModule module="fees"><AccountantExpenses /></RequireModule>} />
           <Route path="reports" element={<RequireModule module="fees"><AccountantReports /></RequireModule>} />
           <Route path="teacher-attendance" element={<RequireModule module="attendance"><TeacherAttendancePage /></RequireModule>} />

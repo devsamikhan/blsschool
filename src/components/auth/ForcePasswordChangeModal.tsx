@@ -6,7 +6,7 @@ import { changeOwnPassword, recordActivityLog } from '@/lib/api';
 import { createSealedSessionToken } from '@/contexts/AuthContext';
 import { Cookies } from '@/lib/CookieManager';
 import { dispatchCustomEvent, EVENTS } from '@/lib/events';
-import { validatePasswordStrength } from '@/lib/security/credentialCrypto';
+import { MIN_PASSWORD_LENGTH, validatePasswordStrength } from '@/lib/security/credentialCrypto';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { CheckCircle2, Eye, EyeOff, KeyRound, Lock, LogOut, ShieldAlert } from 'lucide-react';
@@ -50,7 +50,7 @@ export function ForcePasswordChangeModal({
   const strength = validatePasswordStrength(newPassword, 'password');
   const trimmedNew = newPassword.trim();
   const trimmedConfirm = confirmPassword.trim();
-  const hasMinLength = trimmedNew.length >= 6;
+  const hasMinLength = trimmedNew.length >= MIN_PASSWORD_LENGTH;
   const notDefault = trimmedNew.length > 0 && trimmedNew.toLowerCase() !== 'welcome123';
   const passwordsMatch = trimmedNew.length > 0 && trimmedNew === trimmedConfirm;
   const canSubmit = strength.valid && passwordsMatch && !isSubmitting;
@@ -151,7 +151,7 @@ export function ForcePasswordChangeModal({
                 autoComplete="new-password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="At least 6 characters"
+                placeholder={`At least ${MIN_PASSWORD_LENGTH} characters`}
                 required
                 className="w-full min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 pr-12 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
@@ -194,7 +194,7 @@ export function ForcePasswordChangeModal({
               )}
             >
               <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-              <span>At least 6 characters</span>
+              <span>At least {MIN_PASSWORD_LENGTH} characters</span>
             </div>
             <div
               className={cn(

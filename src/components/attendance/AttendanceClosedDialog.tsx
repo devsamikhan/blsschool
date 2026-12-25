@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Clock, Lock } from 'lucide-react';
+import { Clock, FileText, Lock } from 'lucide-react';
 import { AppModal } from '@/components/common/AppModal';
 import { Button } from '@/components/ui/button';
 import {
@@ -12,6 +12,8 @@ export interface AttendanceClosedDialogProps {
   isOpen: boolean;
   onClose: () => void;
   windowState?: AttendanceWindowState;
+  onViewReport?: () => void;
+  reportPath?: string;
 }
 
 function formatCurrentLocalTime(date: Date): string {
@@ -26,6 +28,8 @@ export function AttendanceClosedDialog({
   isOpen,
   onClose,
   windowState,
+  onViewReport,
+  reportPath,
 }: AttendanceClosedDialogProps) {
   const [now, setNow] = useState<Date>(() => new Date());
 
@@ -39,6 +43,7 @@ export function AttendanceClosedDialog({
   const effectiveState = windowState ?? getAttendanceWindowState(now);
   const notice = getAttendanceClosedNotice(effectiveState);
   const isBeforeOpen = effectiveState.phase === 'before_open';
+  const hasReportAction = Boolean(onViewReport || reportPath);
 
   return (
     <AppModal
@@ -48,13 +53,50 @@ export function AttendanceClosedDialog({
       subtitle="Automatic Daily Lock"
       maxWidth="sm"
       footer={
-        <Button
-          type="button"
-          onClick={onClose}
-          className="w-full h-11 min-h-[44px] rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-950 dark:hover:bg-slate-200 font-semibold shadow-sm"
-        >
-          Got It
-        </Button>
+        hasReportAction ? (
+          <div className="flex flex-col sm:flex-row gap-2 w-full">
+            {onViewReport ? (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  onClose();
+                  onViewReport();
+                }}
+                className="flex-1 h-11 min-h-[44px] rounded-xl border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 font-semibold gap-1.5"
+              >
+                <FileText className="h-4 w-4 shrink-0" />
+                <span>View Daily A4 Report</span>
+              </Button>
+            ) : (
+              <Button
+                asChild
+                variant="outline"
+                className="flex-1 h-11 min-h-[44px] rounded-xl border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 font-semibold gap-1.5"
+              >
+                <a href={reportPath} onClick={onClose}>
+                  <FileText className="h-4 w-4 shrink-0" />
+                  <span>View Daily A4 Report</span>
+                </a>
+              </Button>
+            )}
+            <Button
+              type="button"
+              onClick={onClose}
+              className="flex-1 sm:flex-initial sm:min-w-[110px] h-11 min-h-[44px] rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-950 dark:hover:bg-slate-200 font-semibold shadow-sm"
+            >
+              Got It
+            </Button>
+          </div>
+        ) : (
+          <Button
+            type="button"
+            onClick={onClose}
+            className="w-full h-11 min-h-[44px] rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-950 dark:hover:bg-slate-200 font-semibold shadow-sm"
+          >
+            Got It
+          </Button>
+        )
       }
     >
       <div className="flex flex-col items-center text-center space-y-4 py-1 min-w-0">

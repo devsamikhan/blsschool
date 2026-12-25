@@ -192,13 +192,14 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
             </button>
           )}
 
-          {/* Mobile/Tablet brand mark (hidden on lg+ to avoid duplicating Sidebar crest) */}
+          {/* Mobile/Tablet compact icon-only school crest (hidden on lg+ to avoid duplicating Sidebar crest) */}
           <button
             type="button"
             data-compact="true"
             onClick={() => navigate(homePath)}
-            aria-label="Go to dashboard"
-            className="lg:hidden flex items-center gap-2.5 min-w-0 min-h-[44px] rounded-lg text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70"
+            title={schoolTitle}
+            aria-label={`${schoolTitle} — Go to dashboard`}
+            className="lg:hidden flex items-center justify-center min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] rounded-lg shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70"
           >
             <span className="flex h-9 w-9 rounded-lg bg-white border border-slate-200 dark:border-slate-700 shadow-sm items-center justify-center p-[2px] shrink-0 overflow-hidden">
               {resolvedLogoSrc ? (
@@ -218,16 +219,10 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
                 <Building2 className="h-4 w-4 text-emerald-700" aria-hidden="true" />
               )}
             </span>
-            <span
-              className="font-bold text-slate-900 dark:text-white text-sm tracking-tight truncate"
-              title={schoolTitle}
-            >
-              {schoolTitle}
-            </span>
           </button>
 
-          {/* Desktop clean page title (zero duplicate logo or slogan filler) */}
-          <h2 className="hidden lg:block text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white truncate min-w-0">
+          {/* Concise current page title (all viewports; zero desktop logo or slogan filler) */}
+          <h2 className="text-sm lg:text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white truncate min-w-0">
             {pageTitle}
           </h2>
         </div>
@@ -293,7 +288,7 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
             ) : (
               <CloudOff className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
             )}
-            <span className="hidden xl:inline">{isCloudLive ? (isSyncing ? 'Syncing' : 'Online') : 'Offline'}</span>
+            <span className="hidden sm:inline">{isCloudLive ? (isSyncing ? 'Syncing' : 'Online') : 'Offline'}</span>
           </button>
 
           {/* Updates */}

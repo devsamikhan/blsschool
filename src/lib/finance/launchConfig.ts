@@ -263,9 +263,92 @@ export function isDateOnOrAfterLaunch(
   return formatted >= config.launchStartDate;
 }
 
+const DESCRIPTION_MONTH_YEAR_RE =
+  /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{4})\b/i;
+
+const ADVANCE_DESCRIPTION_CYCLE_RE =
+  /\bAdvance\s+(?:Fee|Wallet\s+Credit|Credit)\s+for\s+([A-Za-z]+|\d{1,2})\s+(\d{4})\b/i;
+
+/**
+ * Checks whether a fee record looks like an advance deposit / Advance Credit entry.
+ */
+export function isAdvanceRecordLike(record: Partial<FeeRecord> | null | undefined): boolean {
+  if (!record) return false;
+  const monthLower = String(record.month || '').trim().toLowerCase();
+  const voucherUpper = String(record.voucherNo || '').trim().toUpperCase();
+  const descLower = String(record.description || '').trim().toLowerCase();
+  return (
+    monthLower.includes('advance') ||
+    voucherUpper.startsWith('BLS-ADV') ||
+    descLower.includes('advance wallet credit') ||
+    descLower.includes('advance fee for ') ||
+    descLower.includes('advance credit')
+  );
+}
+
+/**
+ * Resolves the target billing cycle (`{ month, year }`) for advance / Advance Credit records
+ * using `targetMonth`/`targetYear`, description cycle tags, or `year` fallback.
+ */
+export function resolveAdvanceTargetCycle(
+  record: Partial<FeeRecord> | null | undefined
+): { month: number | null; year: number } | null {
+  if (!record) return null;
+
+  const rawTargetYear = (record as { targetYear?: string | number | null }).targetYear;
+  const rawTargetMonth = (record as { targetMonth?: string | number | null }).targetMonth;
+  const directTargetYear = Number(rawTargetYear);
+  if (Number.isFinite(directTargetYear) && directTargetYear >= 2000 && directTargetYear <= 2100) {
+    return {
+      month: resolveMonthNumber(rawTargetMonth),
+      year: Math.round(directTargetYear),
+    };
+  }
+
+  const desc = String(record.description || '').trim();
+  const explicitMatch = desc.match(ADVANCE_DESCRIPTION_CYCLE_RE);
+  if (explicitMatch && explicitMatch[1] && explicitMatch[2]) {
+    const parsedYear = Number(explicitMatch[2]);
+    if (Number.isFinite(parsedYear) && parsedYear >= 2000 && parsedYear <= 2100) {
+      return {
+        month: resolveMonthNumber(explicitMatch[1]),
+        year: Math.round(parsedYear),
+      };
+    }
+  }
+
+  if (isAdvanceRecordLike(record)) {
+    const descCycleMatch = desc.match(DESCRIPTION_MONTH_YEAR_RE);
+    if (descCycleMatch && descCycleMatch[1] && descCycleMatch[2]) {
+      const parsedMonth = resolveMonthNumber(descCycleMatch[1]);
+      const parsedYear = Number(descCycleMatch[2]);
+      if (parsedMonth !== null && Number.isFinite(parsedYear) && parsedYear >= 2000 && parsedYear <= 2100) {
+        return {
+          month: parsedMonth,
+          year: Math.round(parsedYear),
+        };
+      }
+    }
+
+    const yearNum = Number(record.year);
+    if (Number.isFinite(yearNum) && yearNum >= 2000 && yearNum <= 2100) {
+      return {
+        month: resolveMonthNumber(rawTargetMonth),
+        year: Math.round(yearNum),
+      };
+    }
+  }
+
+  return null;
+}
+
 /**
  * Returns true strictly for fee records belonging to the official launch cycle or later
  * (e.g., January 2027 onward). Pre-2027 dummy/historical records return false.
+ *
+ * Advance / Advance Credit records whose target billing cycle (`targetMonth`/`targetYear`
+ * or description scope or year >= launch) is on or after the launch cycle stay visible
+ * even when collected (`createdAt`) before `launchStartDate` (e.g., Dec 2026 for Jan/Feb 2027).
  */
 export function isFeeRecordOnOrAfterLaunch(
   record: Partial<FeeRecord> | null | undefined,
@@ -274,6 +357,19 @@ export function isFeeRecordOnOrAfterLaunch(
   if (!record) return false;
   const launchKey = config.startYear * 100 + config.startMonth;
 
+  const advanceTarget = resolveAdvanceTargetCycle(record);
+  if (advanceTarget) {
+    if (advanceTarget.month !== null) {
+      return advanceTarget.year * 100 + advanceTarget.month >= launchKey;
+    }
+    if (advanceTarget.year < config.startYear) return false;
+    if (advanceTarget.year > config.startYear) return true;
+    // Same year as launch with no explicit month: keep for Jan launch, else fall back to createdAt
+    if (config.startMonth === 1) return true;
+    if (record.createdAt) return isDateOnOrAfterLaunch(record.createdAt, config);
+    return true;
+  }
+
   const yearNum = Number(record.year);
   if (Number.isFinite(yearNum) && yearNum >= 2000 && yearNum <= 2100) {
     if (yearNum < config.startYear) return false;
@@ -281,7 +377,7 @@ export function isFeeRecordOnOrAfterLaunch(
     if (monthNum !== null) {
       return yearNum * 100 + monthNum >= launchKey;
     }
-    // Special records like "Advance Credit" or "Exit Settlement": check year + date
+    // Special non-advance records (e.g. "Exit Settlement"): check year + date
     if (record.createdAt) {
       return isDateOnOrAfterLaunch(record.createdAt, config);
     }

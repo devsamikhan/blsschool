@@ -159,4 +159,70 @@ describe('WhatsAppBulkBroadcast', () => {
     expect(openSpy.mock.calls[0][0].message).toContain('BLS Essakhel');
     expect(openSpy.mock.calls[0][0].message).toContain('Sara');
   });
+
+  it('does not double-count a junk-number student and their linked junk-number parent (BUG-012)', () => {
+    const junkStudent = makeUser({
+      id: 's-junk',
+      name: 'Junk Child',
+      fatherName: 'Junk Parent',
+      whatsappPhone: 'abc',
+      phone: '123',
+    });
+    const linkedJunkParent = makeUser({
+      id: 'p-junk',
+      name: 'Junk Parent',
+      role: 'parent',
+      schoolId: 'PAR001',
+      studentIds: ['s-junk'],
+      whatsappPhone: 'xyz',
+      phone: '45',
+    });
+
+    const { rerender } = render(
+      <WhatsAppBulkBroadcast
+        students={[junkStudent]}
+        allUsers={[junkStudent, linkedJunkParent]}
+        classes={classes}
+      />
+    );
+
+    const warning = screen.getByText(/skipped because no valid 10–15 digit/i);
+    expect(warning.textContent).toMatch(/^1\s+unique family\/record skipped/i);
+    expect(warning.textContent).not.toMatch(/^2\s+/);
+
+    // An independent unlinked junk parent should still be counted separately
+    const unlinkedJunkParent = makeUser({
+      id: 'p-unlinked',
+      name: 'Other Parent',
+      role: 'parent',
+      schoolId: 'PAR002',
+      studentIds: [],
+      whatsappPhone: '000',
+      phone: '',
+    });
+    rerender(
+      <WhatsAppBulkBroadcast
+        students={[junkStudent]}
+        allUsers={[junkStudent, linkedJunkParent, unlinkedJunkParent]}
+        classes={classes}
+      />
+    );
+    expect(
+      screen.getByText(/skipped because no valid 10–15 digit/i).textContent
+    ).toMatch(/^2\s+unique family\/records skipped/i);
+  });
+
+  it('uses >=44px mobile touch targets for template chips, search input, and recipient action buttons (BUG-014)', () => {
+    const students: User[] = [
+      makeUser({ id: 's1', name: 'Sara', fatherName: 'Imran', phone: '03001112233' }),
+    ];
+
+    render(
+      <WhatsAppBulkBroadcast students={students} allUsers={students} classes={classes} />
+    );
+
+    expect(screen.getByRole('button', { name: /PTM Notice/i }).className).toContain('min-h-[44px]');
+    expect(screen.getByPlaceholderText(/Search parent, child, phone/i).className).toContain('min-h-[44px]');
+    expect(screen.getByRole('button', { name: /^Send$/i }).className).toContain('min-h-[44px]');
+  });
 });

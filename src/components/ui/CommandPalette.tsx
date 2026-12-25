@@ -481,11 +481,24 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
         if (entry.kind === 'user' && resolvedHref && entry.id.startsWith('entity-user-')) {
           const cachedUserId = entry.id.slice('entity-user-'.length);
           if (cachedUserId) {
-            if (effectiveRole === 'accountant' && resolvedHref.includes('/accountant/erp')) {
+            if (
+              effectiveRole === 'accountant' &&
+              (resolvedHref.includes('/accountant/erp') ||
+                (entry.category.toLowerCase() !== 'parent' &&
+                  (resolvedHref.includes('/accountant/fees') ||
+                    resolvedHref.includes('/accountant/students/'))))
+            ) {
               // Accountant student searches go straight to the isolated Student Fee Ledger (no school profit/surplus)
               resolvedHref = `/accountant/student-ledger/${encodeURIComponent(cachedUserId)}`;
             } else if (effectiveRole === 'accountant' && resolvedHref.includes('/accountant/student-ledger/')) {
               // Already on isolated Student Fee Ledger route
+            } else if (
+              effectiveRole === 'vice_principal' &&
+              entry.category.toLowerCase() !== 'parent' &&
+              (resolvedHref.includes('/vice_principal/fees') ||
+                resolvedHref.includes('/vice_principal/students/'))
+            ) {
+              resolvedHref = `/vice_principal/student-ledger/${encodeURIComponent(cachedUserId)}`;
             } else if (effectiveRole === 'vice_principal' && resolvedHref.includes('/vice_principal/student-ledger/')) {
               // Already on isolated Student Fee Ledger route for Vice Principal
             } else if (!resolvedHref.includes('profile=')) {

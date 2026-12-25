@@ -101,6 +101,7 @@ import {
   isAnnualChargeActiveForCycle,
   isOtherChargeActiveForCycle,
   formatScheduledChargeStatus,
+  resolveMonthNumber,
 } from '@/lib/finance/launchConfig';
 import { FeeVoucherModal } from '../../components/FeeVoucherModal';
 import { DataTable, Column } from '@/components/common/DataTable';
@@ -474,6 +475,23 @@ export function AccountantFees() {
   const defaultAdvanceCycle = useMemo(
     () => getNextCalendarMonth(effectiveCycle.month, effectiveCycle.year),
     [effectiveCycle.month, effectiveCycle.year]
+  );
+  const resolveAdvanceTargetFromChallan = useCallback(
+    (challanMonth?: string, challanYear?: string | number): { month: string; year: string } => {
+      const next = getNextCalendarMonth(
+        challanMonth || effectiveCycle.month,
+        challanYear || effectiveCycle.year
+      );
+      const nextMonthNum = resolveMonthNumber(next.month) ?? 1;
+      const nextYearNum = Number.parseInt(next.year, 10) || launchConfig.startYear;
+      const nextKey = nextYearNum * 100 + nextMonthNum;
+      const launchKey = launchConfig.startYear * 100 + launchConfig.startMonth;
+      if (nextKey < launchKey) {
+        return { month: effectiveCycle.month, year: effectiveCycle.year };
+      }
+      return next;
+    },
+    [effectiveCycle.month, effectiveCycle.year, launchConfig.startMonth, launchConfig.startYear]
   );
   const lastLaunchKeyRef = useRef<string>(
     `${launchConfig.startYear}-${launchConfig.startMonth}`
@@ -1428,6 +1446,7 @@ export function AccountantFees() {
         let createdAdvReceipt = '';
         if (advanceExcess > 0) {
           createdAdvReceipt = generateAtomicVoucherNo('BLS-ADV', allFeesRaw.length + 2);
+          const advCycle = resolveAdvanceTargetFromChallan(createdFee.month, createdFee.year);
           createdAdvFee = await createFeeRecord({
             studentId: selectedFee.studentId,
             studentName: selectedFee.studentName,
@@ -1441,7 +1460,9 @@ export function AccountantFees() {
             dueDate: chosenPaymentDate,
             status: 'paid',
             month: 'Advance Credit',
-            year: String(new Date().getFullYear()),
+            year: advCycle.year,
+            targetMonth: advCycle.month,
+            targetYear: advCycle.year,
             payments: [
               {
                 id: `pay_adv_${Date.now() + 1}`,
@@ -1455,7 +1476,7 @@ export function AccountantFees() {
             voucherNo: createdAdvReceipt,
             paymentMode: paymentMethod === 'cash' ? 'cash' : 'bank',
             recordedBy: user?.name || 'Accountant',
-            description: `Advance Wallet Credit from overpayment on ${receiptNo}`,
+            description: `Advance Wallet Credit from overpayment on ${receiptNo} (${advCycle.month} ${advCycle.year})`,
             createdAt: paymentDateIso,
           });
         }
@@ -1715,6 +1736,7 @@ export function AccountantFees() {
       });
 
       if (waiverOverpaymentCredit > 0.005 && waiverCreditReceipt) {
+        const advCycle = resolveAdvanceTargetFromChallan(selectedFee.month, selectedFee.year);
         await createFeeRecord({
           studentId: selectedFee.studentId,
           studentName: selectedFee.studentName,
@@ -1728,7 +1750,9 @@ export function AccountantFees() {
           dueDate: chosenPaymentDate,
           status: 'paid',
           month: 'Advance Credit',
-          year: String(new Date().getFullYear()),
+          year: advCycle.year,
+          targetMonth: advCycle.month,
+          targetYear: advCycle.year,
           payments: [
             {
               id: `pay_waiver_adv_${Date.now() + 3}`,
@@ -1742,7 +1766,7 @@ export function AccountantFees() {
           voucherNo: waiverCreditReceipt,
           paymentMode: selectedFee.paymentMode || 'cash',
           recordedBy: user?.name || 'Accountant',
-          description: `Advance Wallet Credit from post-payment waiver on ${selectedFee.voucherNo || selectedFee.id} (Fine: Rs ${baselineFine} -> Rs ${fineNum})`,
+          description: `Advance Wallet Credit from post-payment waiver on ${selectedFee.voucherNo || selectedFee.id} (${advCycle.month} ${advCycle.year}) (Fine: Rs ${baselineFine} -> Rs ${fineNum})`,
           createdAt: nowIso,
         });
       }
@@ -1751,6 +1775,7 @@ export function AccountantFees() {
       let createdAdvReceipt = '';
       if (advanceExcess > 0) {
         const advReceipt = generateAtomicVoucherNo('BLS-ADV', allFeesRaw.length + 1);
+        const advCycle = resolveAdvanceTargetFromChallan(selectedFee.month, selectedFee.year);
         createdAdvReceipt = advReceipt;
         createdAdvFee = await createFeeRecord({
           studentId: selectedFee.studentId,
@@ -1765,7 +1790,9 @@ export function AccountantFees() {
           dueDate: todayLocalYmd(),
           status: 'paid',
           month: 'Advance Credit',
-          year: String(new Date().getFullYear()),
+          year: advCycle.year,
+          targetMonth: advCycle.month,
+          targetYear: advCycle.year,
           payments: [
             {
               id: `pay_adv_${Date.now() + 2}`,
@@ -1779,7 +1806,7 @@ export function AccountantFees() {
           voucherNo: advReceipt,
           paymentMode: paymentMethod === 'cash' ? 'cash' : 'bank',
           recordedBy: user?.name || 'Accountant',
-          description: `Advance Wallet Credit from overpayment on ${receiptNo}`,
+          description: `Advance Wallet Credit from overpayment on ${receiptNo} (${advCycle.month} ${advCycle.year})`,
           createdAt: nowIso,
         });
       }
@@ -1806,6 +1833,10 @@ export function AccountantFees() {
             'BLS-ADV',
             allFeesRaw.length + (advanceExcess > 0 ? 2 : 1)
           );
+          const firstScoped = advWallet.advanceRecords.find((a) => a.targetMonth && a.targetYear);
+          const remCycle = firstScoped?.targetMonth && firstScoped?.targetYear
+            ? { month: firstScoped.targetMonth, year: String(firstScoped.targetYear) }
+            : resolveAdvanceTargetFromChallan(selectedFee.month, selectedFee.year);
           await createFeeRecord({
             studentId: selectedFee.studentId,
             studentName: selectedFee.studentName,
@@ -1819,7 +1850,9 @@ export function AccountantFees() {
             dueDate: todayLocalYmd(),
             status: 'paid',
             month: 'Advance Credit',
-            year: String(new Date().getFullYear()),
+            year: remCycle.year,
+            targetMonth: remCycle.month,
+            targetYear: remCycle.year,
             payments: [
               {
                 id: `pay_adv_rem_${Date.now() + 3}`,
@@ -1833,7 +1866,7 @@ export function AccountantFees() {
             voucherNo: remReceipt,
             paymentMode: selectedFee.paymentMode || 'cash',
             recordedBy: user?.name || 'Accountant',
-            description: `Advance Wallet Credit remainder after ${receiptNo}`,
+            description: `Advance Wallet Credit remainder after ${receiptNo} (${remCycle.month} ${remCycle.year})`,
             createdAt: nowIso,
           });
         }
@@ -1986,8 +2019,12 @@ export function AccountantFees() {
     if (!selectedFee) return;
     const todayYmd = todayLocalYmd();
     const chosenPaymentDate = (paymentDate || todayYmd).trim().slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(chosenPaymentDate) || chosenPaymentDate > todayYmd) {
-      toast.error('Please select a valid payment date (not in the future).');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(chosenPaymentDate)) {
+      toast.error('Please select a valid payment date.');
+      return;
+    }
+    if (chosenPaymentDate > todayYmd) {
+      toast.error('Payment date cannot be in the future.');
       return;
     }
     const amtCheck = validateFeeAmount(advanceAmount, {
@@ -2115,8 +2152,12 @@ export function AccountantFees() {
     if (!selectedFee) return;
     const todayYmd = todayLocalYmd();
     const chosenPaymentDate = (paymentDate || todayYmd).trim().slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(chosenPaymentDate) || chosenPaymentDate > todayYmd) {
-      toast.error('Please select a valid payment date (not in the future).');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(chosenPaymentDate)) {
+      toast.error('Please select a valid payment date.');
+      return;
+    }
+    if (chosenPaymentDate > todayYmd) {
+      toast.error('Payment date cannot be in the future.');
       return;
     }
     const stuFeesAll = fees.filter((f) => f.studentId === selectedFee.studentId && !f.isDeleted);
@@ -2225,6 +2266,7 @@ export function AccountantFees() {
       if (remainingCash > 0) {
         advanceExcess = remainingCash;
         const advReceipt = generateAtomicVoucherNo('BLS-ADV', allFeesRaw.length + allocations.length + 1);
+        const advCycle = resolveAdvanceTargetFromChallan(selectedFee.month, selectedFee.year);
         const advPayId = `pay_adv_arr_${Date.now()}`;
         const advFee = await createFeeRecord({
           studentId: selectedFee.studentId,
@@ -2239,7 +2281,9 @@ export function AccountantFees() {
           dueDate: chosenPaymentDate,
           status: 'paid',
           month: 'Advance Credit',
-          year: String(new Date().getFullYear()),
+          year: advCycle.year,
+          targetMonth: advCycle.month,
+          targetYear: advCycle.year,
           payments: [
             {
               id: advPayId,
@@ -2253,7 +2297,7 @@ export function AccountantFees() {
           voucherNo: advReceipt,
           paymentMode: paymentMethod === 'cash' ? 'cash' : 'bank',
           recordedBy: user?.name || 'Accountant',
-          description: `Advance Wallet Credit from overpayment on arrears ${receiptNo}`,
+          description: `Advance Wallet Credit from overpayment on arrears ${receiptNo} (${advCycle.month} ${advCycle.year})`,
           createdAt: paymentDateIso,
         });
         await postFeeGlSafely(
@@ -2577,6 +2621,9 @@ export function AccountantFees() {
                   allFeesRaw.length + createdCount + annualCreatedCount + otherCreatedCount + 1
                 );
                 const firstScoped = advWallet.advanceRecords.find((a) => a.targetMonth && a.targetYear);
+                const remCycle = firstScoped?.targetMonth && firstScoped?.targetYear
+                  ? { month: firstScoped.targetMonth, year: String(firstScoped.targetYear) }
+                  : resolveAdvanceTargetFromChallan(bulkMonth, bulkYear);
                 const remRec = await createFeeRecord({
                   studentId: stu.id,
                   studentName: stu.name,
@@ -2590,10 +2637,9 @@ export function AccountantFees() {
                   dueDate: todayLocalYmd(),
                   status: 'paid',
                   month: 'Advance Credit',
-                  year: firstScoped?.targetYear || String(new Date().getFullYear()),
-                  ...(firstScoped?.targetMonth && firstScoped?.targetYear
-                    ? { targetMonth: firstScoped.targetMonth, targetYear: firstScoped.targetYear }
-                    : {}),
+                  year: remCycle.year,
+                  targetMonth: remCycle.month,
+                  targetYear: remCycle.year,
                   payments: [
                     {
                       id: `pay_bulk_adv_rem_${Date.now()}_${createdCount}`,
@@ -2607,7 +2653,7 @@ export function AccountantFees() {
                   voucherNo: remReceipt,
                   paymentMode: 'cash',
                   recordedBy: user?.name || 'Accountant',
-                  description: `Advance Wallet Credit remainder after ${voucherNo}`,
+                  description: `Advance Wallet Credit remainder after ${voucherNo} (${remCycle.month} ${remCycle.year})`,
                   createdAt: nowIso,
                 });
                 allActiveFeesByStudentId.set(stu.id, [...untouchedAdvances, remRec]);
@@ -2692,6 +2738,9 @@ export function AccountantFees() {
                       allFeesRaw.length + createdCount + annualCreatedCount + otherCreatedCount + advanceAppliedCount + 1
                     );
                     const firstScoped = advWallet.advanceRecords.find((a) => a.targetMonth && a.targetYear);
+                    const remCycle = firstScoped?.targetMonth && firstScoped?.targetYear
+                      ? { month: firstScoped.targetMonth, year: String(firstScoped.targetYear) }
+                      : resolveAdvanceTargetFromChallan(bulkMonth, bulkYear);
                     const remRec = await createFeeRecord({
                       studentId: stu.id,
                       studentName: stu.name,
@@ -2705,10 +2754,9 @@ export function AccountantFees() {
                       dueDate: todayLocalYmd(),
                       status: 'paid',
                       month: 'Advance Credit',
-                      year: firstScoped?.targetYear || String(new Date().getFullYear()),
-                      ...(firstScoped?.targetMonth && firstScoped?.targetYear
-                        ? { targetMonth: firstScoped.targetMonth, targetYear: firstScoped.targetYear }
-                        : {}),
+                      year: remCycle.year,
+                      targetMonth: remCycle.month,
+                      targetYear: remCycle.year,
                       payments: [
                         {
                           id: `pay_bulk_adv_ex_rem_${Date.now()}_${advanceAppliedCount}`,
@@ -2722,7 +2770,7 @@ export function AccountantFees() {
                       voucherNo: remReceipt,
                       paymentMode: 'cash',
                       recordedBy: user?.name || 'Accountant',
-                      description: `Advance Wallet Credit remainder after ${vNo}`,
+                      description: `Advance Wallet Credit remainder after ${vNo} (${remCycle.month} ${remCycle.year})`,
                       createdAt: nowIso,
                     });
                     allActiveFeesByStudentId.set(stu.id, [...untouchedAdvances, remRec]);
@@ -3097,6 +3145,7 @@ export function AccountantFees() {
 
         if (rowExcess > 0) {
           const advReceipt = generateAtomicVoucherNo('BLS-ADV', allFeesRaw.length + extraAdvanceSeq);
+          const advCycle = resolveAdvanceTargetFromChallan(row.fee.month, row.fee.year);
           extraAdvanceSeq += 1;
           const advFee = await createFeeRecord({
             studentId: row.fee.studentId,
@@ -3111,7 +3160,9 @@ export function AccountantFees() {
             dueDate: todayLocalYmd(),
             status: 'paid',
             month: 'Advance Credit',
-            year: String(new Date().getFullYear()),
+            year: advCycle.year,
+            targetMonth: advCycle.month,
+            targetYear: advCycle.year,
             payments: [
               {
                 id: `fam_adv_${baseTs}_${idx}_${row.fee.id}`,
@@ -3125,7 +3176,7 @@ export function AccountantFees() {
             voucherNo: advReceipt,
             paymentMode: familyPaymentMethod,
             recordedBy: user?.name || 'Accountant',
-            description: `Advance Wallet Credit from family overpayment on ${bundleVoucher}`,
+            description: `Advance Wallet Credit from family overpayment on ${bundleVoucher} (${advCycle.month} ${advCycle.year})`,
             createdAt: nowIso,
           });
           await postFeeGlSafely(
@@ -4632,7 +4683,7 @@ export function AccountantFees() {
         maxWidth="3xl"
       >
         {selectedFee && liveCollectBreakdown && (
-          <form onSubmit={handleProcessPayment} className="space-y-4">
+          <form onSubmit={handleProcessPayment} noValidate className="space-y-4">
             {(() => {
               const numericPay = paymentAmount === '' ? 0 : Math.max(0, Number(paymentAmount) || 0);
               const excessToAdvance = !isNewTypedCharge ? Math.max(0, numericPay - netDueAfterCredit) : 0;
@@ -4822,6 +4873,11 @@ export function AccountantFees() {
                             onChange={(e) => setPaymentDate(e.target.value)}
                             className="w-full min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                           />
+                          {paymentDate && paymentDate.trim().slice(0, 10) > todayLocalYmd() && (
+                            <p role="alert" className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                              Payment date cannot be in the future.
+                            </p>
+                          )}
                         </div>
                         <div className="grid grid-cols-2 gap-2">
                           {(['cash', 'bank'] as const).map((m) => (
@@ -4966,6 +5022,11 @@ export function AccountantFees() {
                             onChange={(e) => setPaymentDate(e.target.value)}
                             className="w-full min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                           />
+                          {paymentDate && paymentDate.trim().slice(0, 10) > todayLocalYmd() && (
+                            <p role="alert" className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                              Payment date cannot be in the future.
+                            </p>
+                          )}
                         </div>
                         <div className="grid grid-cols-2 gap-2">
                           {(['cash', 'bank'] as const).map((m) => (
@@ -5455,6 +5516,11 @@ export function AccountantFees() {
                           onChange={(e) => setPaymentDate(e.target.value)}
                           className="w-full min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
+                        {paymentDate && paymentDate.trim().slice(0, 10) > todayLocalYmd() && (
+                          <p role="alert" className="mt-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                            Payment date cannot be in the future.
+                          </p>
+                        )}
                       </div>
 
                       <div>

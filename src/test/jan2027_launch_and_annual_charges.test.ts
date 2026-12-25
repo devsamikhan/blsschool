@@ -11,6 +11,8 @@ import {
   isOtherChargeActiveForCycle,
   purgePreLaunchFinancialCachesOnce,
 } from '@/lib/finance/launchConfig';
+import { filterBundleByLaunch, type ErpAccountingBundle } from '@/lib/accounting/erpService';
+import { reactiveStore } from '@/lib/reactiveStore';
 
 describe('January 2027 Official Financial Launch & Optional Charge Scheduler', () => {
   it('defaults to January 1, 2027 with Annual & Other charges strictly INACTIVE', () => {
@@ -116,6 +118,128 @@ describe('January 2027 Official Financial Launch & Optional Charge Scheduler', (
     expect(formatScheduledChargeStatus(anyMonthConfig.annualCharges)).toBe('Active (2027)');
   });
 
+  it('keeps Dec 2026-created Advance Credit targeting 2027 visible while filtering out regular Dec 2026 fees (BUG-011)', () => {
+    // Explicit targetMonth/targetYear = Feb 2027 even when year=2026 & createdAt=Dec 2026
+    expect(
+      isFeeRecordOnOrAfterLaunch({
+        month: 'Advance Credit',
+        year: '2026',
+        targetMonth: 'February',
+        targetYear: '2027',
+        createdAt: '2026-12-25T09:00:00Z',
+        voucherNo: 'BLS-ADV-0001',
+      })
+    ).toBe(true);
+
+    // Advance Fee collected in Dec 2026 targeting Jan 2027 (year=2027, createdAt=Dec 2026)
+    expect(
+      isFeeRecordOnOrAfterLaunch({
+        month: 'Advance Credit',
+        year: '2027',
+        targetMonth: 'January',
+        targetYear: '2027',
+        createdAt: '2026-12-25T10:00:00Z',
+        description: 'Advance Fee for January 2027',
+      })
+    ).toBe(true);
+
+    // Legacy Advance Fee with cycle only in description (numeric or month name)
+    expect(
+      isFeeRecordOnOrAfterLaunch({
+        month: 'Advance Credit',
+        year: '2026',
+        description: 'Advance Wallet Credit from overpayment on BLS-REC-0001 (February 2027)',
+        createdAt: '2026-12-25T10:00:00Z',
+      })
+    ).toBe(true);
+
+    // Numeric targetMonth support
+    expect(
+      isFeeRecordOnOrAfterLaunch({
+        month: 'Advance Credit',
+        year: '2026',
+        targetMonth: '2' as unknown as string,
+        targetYear: '2027',
+        createdAt: '2026-12-25T10:00:00Z',
+      })
+    ).toBe(true);
+
+    // Advance Credit targeting Dec 2026 (pre-launch) MUST remain filtered out
+    expect(
+      isFeeRecordOnOrAfterLaunch({
+        month: 'Advance Credit',
+        year: '2026',
+        targetMonth: 'December',
+        targetYear: '2026',
+        createdAt: '2026-12-10T10:00:00Z',
+      })
+    ).toBe(false);
+
+    // Regular Dec 2026 tuition fee (no 2027 target) MUST remain filtered out
+    expect(
+      isFeeRecordOnOrAfterLaunch({
+        month: 'December',
+        year: '2026',
+        dueDate: '2026-12-08',
+        createdAt: '2026-12-01T10:00:00Z',
+      })
+    ).toBe(false);
+  });
+
+  it('purgePreLaunchFinancialCachesOnce preserves Dec 2026 Advance Credit targeting Feb 2027 and purges regular Dec 2026 fee (BUG-011)', () => {
+    const tid = 'bls-test-purge-advance-2027';
+    window.localStorage.clear();
+    const adv2027 = {
+      id: 'adv-dec26-for-feb27',
+      month: 'Advance Credit',
+      year: '2026',
+      targetMonth: 'February',
+      targetYear: '2027',
+      totalFee: 500,
+      paid: 500,
+      balance: 0,
+      status: 'paid',
+      voucherNo: 'BLS-ADV-0500',
+      createdAt: '2026-12-25T09:00:00Z',
+    };
+    const dec2026Regular = {
+      id: 'tuition-dec26',
+      month: 'December',
+      year: '2026',
+      totalFee: 2500,
+      paid: 0,
+      balance: 2500,
+      status: 'pending',
+      dueDate: '2026-12-08',
+      createdAt: '2026-12-01T09:00:00Z',
+    };
+    window.localStorage.setItem(
+      `bls_device_${tid}_feeRecords`,
+      JSON.stringify([dec2026Regular, adv2027])
+    );
+    window.localStorage.setItem(
+      `bls_supabase_outbox_v1_${tid}`,
+      JSON.stringify([
+        { resource: 'feeRecords', payload: dec2026Regular },
+        { resource: 'feeRecords', payload: adv2027 },
+      ])
+    );
+
+    const ran = purgePreLaunchFinancialCachesOnce(tid, DEFAULT_FINANCE_LAUNCH_CONFIG);
+    expect(ran).toBe(true);
+    expect(
+      JSON.parse(window.localStorage.getItem(`bls_device_${tid}_feeRecords`) || '[]').map(
+        (r: { id: string }) => r.id
+      )
+    ).toEqual(['adv-dec26-for-feb27']);
+    expect(
+      JSON.parse(window.localStorage.getItem(`bls_supabase_outbox_v1_${tid}`) || '[]').map(
+        (e: { payload: { id: string } }) => e.payload.id
+      )
+    ).toEqual(['adv-dec26-for-feb27']);
+    window.localStorage.clear();
+  });
+
   it('purgePreLaunchFinancialCachesOnce removes pre-2027 finance cache & outbox while keeping users/classes intact', () => {
     const tid = 'bls-test-purge-2027';
     window.localStorage.clear();
@@ -170,6 +294,130 @@ describe('January 2027 Official Financial Launch & Optional Charge Scheduler', (
 
     // Idempotent second run does nothing
     expect(purgePreLaunchFinancialCachesOnce(tid, DEFAULT_FINANCE_LAUNCH_CONFIG)).toBe(false);
+    window.localStorage.clear();
+  });
+
+  it('filterBundleByLaunch preserves Dec 2026 advance JEs/payments targeting 2027 while excluding regular Dec 2026 entries (BUG-011)', () => {
+    const tid = 'bls-test-erp-adv-2027';
+    window.localStorage.clear();
+    reactiveStore.setCollection(
+      'feeRecords',
+      [
+        {
+          id: 'op-adv-2027',
+          tenantId: tid,
+          studentId: 'stu-1',
+          studentName: 'Ali',
+          classId: 'c1',
+          className: 'Class 1',
+          feeType: 'monthly',
+          baseFee: 500,
+          totalFee: 500,
+          paid: 500,
+          balance: 0,
+          dueDate: '2026-12-25',
+          status: 'paid',
+          month: 'Advance Credit',
+          year: '2026',
+          targetMonth: 'February',
+          targetYear: '2027',
+          voucherNo: 'BLS-ADV-0500',
+          description: 'Advance Wallet Credit from overpayment on BLS-REC-0001 (February 2027)',
+          payments: [],
+          createdAt: '2026-12-25T10:00:00Z',
+        },
+      ],
+      tid
+    );
+
+    const bundle = {
+      settings: null,
+      fiscalYears: [],
+      periods: [],
+      accounts: [{ id: 'coa-2120', code: '2120', name: 'Student Advances', account_type: 'liability' }],
+      journalEntries: [
+        {
+          id: 'je-dec26-regular',
+          entry_date: '2026-12-10',
+          source_type: 'fee_payment',
+          source_id: 'op-dec26-reg',
+          description: 'Fee Collection BLS-REC-0099 - Ali (December 2026)',
+          reference: 'BLS-REC-0099',
+          created_at: '2026-12-10T10:00:00Z',
+        },
+        {
+          id: 'je-dec26-adv-linked',
+          entry_date: '2026-12-25',
+          source_type: 'fee_advance',
+          source_id: 'op-adv-2027',
+          description: 'Fee Collection BLS-ADV-0500 - Ali (Advance Credit 2026)',
+          reference: 'BLS-ADV-0500',
+          created_at: '2026-12-25T10:00:00Z',
+        },
+        {
+          id: 'je-dec26-adv-text',
+          entry_date: '2026-12-25',
+          source_type: 'fee_advance',
+          source_id: 'other-adv-id',
+          description: 'Fee Payment RCP-00001 - Ali (February 2027 Advance)',
+          reference: 'RCP-00001',
+          created_at: '2026-12-25T11:00:00Z',
+        },
+      ],
+      journalLines: [
+        { id: 'jl-1', journal_entry_id: 'je-dec26-regular', account_id: 'coa-1110', debit: 2500, credit: 0 },
+        { id: 'jl-2', journal_entry_id: 'je-dec26-adv-linked', account_id: 'coa-2120', debit: 0, credit: 500 },
+        { id: 'jl-3', journal_entry_id: 'je-dec26-adv-text', account_id: 'coa-2120', debit: 0, credit: 1000 },
+      ],
+      feeStructures: [],
+      feeInvoices: [],
+      feeInvoiceItems: [],
+      payments: [
+        {
+          id: 'pay-dec26-reg',
+          payment_date: '2026-12-10',
+          amount: 2500,
+          unallocated_amount: 0,
+          reference: 'BLS-REC-0099',
+          journal_entry_id: 'je-dec26-regular',
+          created_at: '2026-12-10T10:00:00Z',
+        },
+        {
+          id: 'pay-dec26-adv',
+          payment_date: '2026-12-25',
+          amount: 500,
+          unallocated_amount: 500,
+          reference: 'BLS-ADV-0500',
+          journal_entry_id: 'je-dec26-adv-linked',
+          created_at: '2026-12-25T10:00:00Z',
+        },
+      ],
+      paymentAllocations: [],
+      refunds: [],
+      vendors: [],
+      vendorBills: [],
+      vendorPayments: [],
+      incomeEntries: [],
+      expenseEntries: [],
+      bankAccounts: [],
+      bankTransactions: [],
+      bankReconciliations: [],
+      payrollRuns: [],
+      payrollItems: [],
+      assets: [],
+      depreciationEntries: [],
+      budgets: [],
+      budgetLines: [],
+      auditLogs: [],
+    } as unknown as ErpAccountingBundle;
+
+    const filtered = filterBundleByLaunch(tid, bundle);
+    expect(filtered.journalEntries.map((je) => je.id)).toEqual([
+      'je-dec26-adv-linked',
+      'je-dec26-adv-text',
+    ]);
+    expect(filtered.journalLines.map((jl) => jl.id)).toEqual(['jl-2', 'jl-3']);
+    expect(filtered.payments.map((p) => p.id)).toEqual(['pay-dec26-adv']);
     window.localStorage.clear();
   });
 });

@@ -27,7 +27,7 @@ import {
   handleWhatsAppLinkClick,
   openWhatsApp,
 } from '@/lib/whatsapp';
-import { validatePasswordStrength } from '@/lib/security/credentialCrypto';
+import { MIN_PASSWORD_LENGTH, validatePasswordStrength } from '@/lib/security/credentialCrypto';
 import { escapeCsvCell } from '@/lib/rustReports';
 import { EVENTS, useEventListener, useResourceDelta, applyDeltaToList, type ResourceDeltaPayload } from '@/lib/events';
 import { reactiveStore } from '@/lib/reactiveStore';
@@ -1090,7 +1090,7 @@ export function UserManagement() {
       if (enteredPassword) {
         const passCheck = validatePasswordStrength(enteredPassword, 'password');
         if (!passCheck.valid) {
-          toast.error(passCheck.reason || 'Password must be at least 6 characters long.');
+          toast.error(passCheck.reason || `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`);
           setIsSubmitting(false);
           return;
         }
@@ -1173,6 +1173,7 @@ export function UserManagement() {
         const resolvedParentPass = isFamilyRole
           ? enteredParentPass || generateParentAccessPassword()
           : undefined;
+        const usedDefaultPassword = !enteredPassword && targetRole !== 'parent';
         const customPass =
           enteredPassword ||
           (targetRole === 'parent'
@@ -1242,6 +1243,7 @@ export function UserManagement() {
           qualification: formData.qualification,
           monthlySalary: formData.monthlySalary,
           profilePic: resolvedCreatePhoto,
+          mustChangePassword: usedDefaultPassword,
         });
 
         setIsModalOpen(false);
@@ -3598,7 +3600,7 @@ export function UserManagement() {
                     ? 'Leave blank to keep'
                     : formData.role === 'parent'
                       ? 'Leave blank for Parent Key'
-                      : 'Default: welcome123'
+                      : 'Min 8 characters'
                 }
                 value={formData.password || ''}
                 onChange={(e) => setFormData({ ...formData, password: e.target.value })}

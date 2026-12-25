@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import jsQR from 'jsqr';
 import { AttendanceRecord, Class, StudentAttendance, User } from '@/types';
 import { AppModal } from '@/components/common/AppModal';
@@ -20,6 +21,7 @@ import {
   revertQrAttendanceScan,
 } from '@/lib/attendance/qrAttendanceEngine';
 import { AttendanceClosedDialog } from '@/components/attendance/AttendanceClosedDialog';
+import { printWholeSchoolDailyAttendanceReport } from '@/lib/pdf/schoolDailyAttendanceReport';
 import {
   getStoredScannerSoundMode,
   playDuplicateFeedback,
@@ -39,6 +41,7 @@ import {
   CameraOff,
   CheckCircle2,
   Clock,
+  FileText,
   Flashlight,
   FlashlightOff,
   Keyboard,
@@ -171,8 +174,63 @@ export function QrAttendanceScannerModal({
   title = 'QR Attendance Scanner',
   subtitle = 'Scan student ID via camera or USB scanner',
 }: QrAttendanceScannerModalProps) {
+  const navigate = useNavigate();
   const effectiveDate = date || todayLocalYmd();
   const isActivePanel = isOpen;
+
+  const normalizedActorRole = String(actor.role || '').trim().toLowerCase();
+  const canViewDailyReport =
+    normalizedActorRole === 'principal' ||
+    normalizedActorRole === 'vice_principal' ||
+    normalizedActorRole === 'admin';
+  const dailyReportPath =
+    normalizedActorRole === 'vice_principal'
+      ? '/vice_principal/attendance'
+      : normalizedActorRole === 'principal'
+        ? '/principal/attendance'
+        : undefined;
+
+  const handleViewDailyReport = useCallback(() => {
+    if (dailyReportPath) {
+      onClose?.();
+      navigate(dailyReportPath);
+      return;
+    }
+    if (normalizedActorRole === 'admin') {
+      // Admin has no /admin/attendance route in src/App.tsx (and /principal/attendance
+      // redirects admin to /admin/dashboard), so open the real A4 Daily Attendance Report directly.
+      const res = printWholeSchoolDailyAttendanceReport({
+        date: effectiveDate,
+        classes,
+        students,
+        attendanceRecords,
+        printedByName: actor.name,
+        printedByRole: actor.role,
+      });
+      if (res.method === 'download') {
+        toast.info(
+          'Downloaded Daily A4 Attendance Report HTML (open to print). Absent parent WhatsApp/SMS actions are on Principal / Vice Principal Attendance.'
+        );
+      } else if (res.ok) {
+        toast.success(
+          'Opened Daily A4 Attendance Report. For absent parent WhatsApp/SMS actions, open Principal or Vice Principal Attendance.'
+        );
+      } else {
+        toast.error('Unable to open Daily A4 Attendance Report on this device.');
+      }
+    }
+  }, [
+    dailyReportPath,
+    normalizedActorRole,
+    onClose,
+    navigate,
+    effectiveDate,
+    classes,
+    students,
+    attendanceRecords,
+    actor.name,
+    actor.role,
+  ]);
 
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [cameraActive, setCameraActive] = useState(true);
@@ -1275,7 +1333,17 @@ export function QrAttendanceScannerModal({
                 : 'Closed'}
           </span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {!windowState.isOpen && canViewDailyReport && (
+            <button
+              type="button"
+              onClick={handleViewDailyReport}
+              className="min-h-[36px] px-2.5 rounded-lg text-[11px] font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200/80 dark:border-indigo-800/70 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              <FileText className="h-3 w-3 shrink-0" />
+              <span>Daily A4 Report</span>
+            </button>
+          )}
           {!windowState.isOpen && (
             <button
               type="button"
@@ -1775,18 +1843,30 @@ export function QrAttendanceScannerModal({
             ) : (
               <div className="space-y-2">
                 {!windowState.isOpen && (
-                  <div className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[11px] font-semibold text-rose-800 dark:text-rose-200 flex items-center justify-between gap-2">
+                  <div className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[11px] font-semibold text-rose-800 dark:text-rose-200 flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5">
                       <Lock className="h-3.5 w-3.5 shrink-0" />
                       Attendance Closed ({ATTENDANCE_WINDOW_START_LABEL} – {ATTENDANCE_WINDOW_END_LABEL})
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setClosedDialogOpen(true)}
-                      className="min-h-[36px] px-2 rounded-lg underline font-bold shrink-0"
-                    >
-                      Hours
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {canViewDailyReport && (
+                        <button
+                          type="button"
+                          onClick={handleViewDailyReport}
+                          className="min-h-[36px] px-2 rounded-lg underline font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/40 inline-flex items-center gap-1 whitespace-nowrap"
+                        >
+                          <FileText className="h-3 w-3 shrink-0" />
+                          <span>Daily A4 Report</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setClosedDialogOpen(true)}
+                        className="min-h-[36px] px-2 rounded-lg underline font-bold shrink-0"
+                      >
+                        Hours
+                      </button>
+                    </div>
                   </div>
                 )}
                 <Button
@@ -1826,6 +1906,8 @@ export function QrAttendanceScannerModal({
           isOpen={closedDialogOpen}
           onClose={() => setClosedDialogOpen(false)}
           windowState={windowState}
+          onViewReport={canViewDailyReport ? handleViewDailyReport : undefined}
+          reportPath={dailyReportPath}
         />
       </div>
     );
@@ -1846,6 +1928,8 @@ export function QrAttendanceScannerModal({
         isOpen={closedDialogOpen}
         onClose={() => setClosedDialogOpen(false)}
         windowState={windowState}
+        onViewReport={canViewDailyReport ? handleViewDailyReport : undefined}
+        reportPath={dailyReportPath}
       />
     </>
   );

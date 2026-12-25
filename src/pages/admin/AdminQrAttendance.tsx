@@ -13,6 +13,7 @@ import {
 import { isTeacherAttendanceRecord } from '@/lib/attendance/teacherAttendanceEngine';
 import { QrAttendanceScannerModal } from '@/components/attendance/QrAttendanceScannerModal';
 import { AttendanceClosedDialog } from '@/components/attendance/AttendanceClosedDialog';
+import { printWholeSchoolDailyAttendanceReport } from '@/lib/pdf/schoolDailyAttendanceReport';
 import { Button } from '@/components/ui/button';
 import { SearchBar } from '@/components/common/SearchBar';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
@@ -833,6 +834,26 @@ export function AdminQrAttendance() {
         isOpen={isClosedDialogOpen}
         onClose={() => setIsClosedDialogOpen(false)}
         windowState={windowState}
+        onViewReport={() => {
+          setIsClosedDialogOpen(false);
+          const res = printWholeSchoolDailyAttendanceReport({
+            date: today,
+            classes,
+            students: users,
+            attendanceRecords: dateRecords,
+            printedByName: user?.name,
+            printedByRole: user?.role,
+          });
+          if (res.method === 'download') {
+            toast.info(
+              'Downloaded Daily A4 Attendance Report HTML (open to print). Absent parent WhatsApp/SMS actions are on Principal / Vice Principal Attendance.'
+            );
+          } else if (res.ok) {
+            toast.success(
+              'Opened Daily A4 Attendance Report. For absent parent WhatsApp/SMS actions, open Principal or Vice Principal Attendance.'
+            );
+          }
+        }}
       />
     </div>
   );

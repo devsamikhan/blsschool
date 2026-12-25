@@ -16,6 +16,7 @@ import {
 } from '@/lib/security/credentialCrypto';
 import { getActiveAuthenticatedUser, hasUserPermission } from '@/lib/security/rbacEngine';
 import { generateDefaultParentFourDigitPin, recordActivityLog, updateUser } from '@/lib/api';
+import { findFamilyMatches } from '@/lib/users/userLifecycleEngine';
 import {
   arePersonNamesPhoneticallyMatching,
   findDuplicateStudentMatches,
@@ -98,6 +99,7 @@ export interface ValidatedBulkUserRow {
     whatsappPhone: string;
     fatherName: string;
     fatherCnic: string;
+    bFormNumber?: string;
     cnic: string;
     email: string;
     regNo: string;
@@ -779,6 +781,7 @@ export function validateBulkUserRows({
         whatsappPhone: normalizedWhatsapp,
         fatherName: row.fatherName.trim(),
         fatherCnic: resolvedFatherCnic,
+        bFormNumber: resolvedBForm || undefined,
         cnic: row.cnic.trim(),
         email: row.email.trim(),
         regNo,
@@ -998,6 +1001,7 @@ export async function executeBulkUserImport({
     }
   }
   const userIndex = buildUserIdentifierIndex([...mergedMap.values(), ...extraUsers], targetTenantId);
+  const householdPool: User[] = [...mergedMap.values(), ...extraUsers];
   const classById = new Map<string, Class>(classes.map((c) => [c.id, c]));
 
   const studentQuota = checkTenantQuota('students', targetTenantId);
@@ -1149,6 +1153,7 @@ export async function executeBulkUserImport({
         regNo: resolvedRegNo,
         fatherName: normalized.fatherName || undefined,
         fatherCnic: normalized.fatherCnic || undefined,
+        bFormNumber: normalized.bFormNumber || undefined,
         cnic: normalized.cnic || undefined,
         discountType: normalized.discountType || undefined,
         monthlyFee: normalized.monthlyFee,
@@ -1159,14 +1164,50 @@ export async function executeBulkUserImport({
         tenantId: targetTenantId,
       });
 
-      created.push(saved);
+      let finalSaved = saved;
+      if (normalized.role === 'student') {
+        const familyMatch = findFamilyMatches({
+          fatherCnic: normalized.fatherCnic,
+          fatherName: normalized.fatherName,
+          phone: normalized.phone,
+          whatsappPhone: normalized.whatsappPhone || normalized.phone,
+          excludeUserId: saved.id,
+          users: householdPool,
+          tenantId: targetTenantId,
+        });
+        const cnicDigits = (normalized.fatherCnic || '').replace(/\D/g, '');
+        const phoneDigits = formatPkPhone(
+          normalized.phone || normalized.whatsappPhone
+        ).replace(/\D/g, '');
+        const phoneTail = phoneDigits.length >= 10 ? phoneDigits.slice(-10) : '';
+        const resolvedHouseholdId =
+          familyMatch.suggestedHouseholdId ||
+          (cnicDigits.length === 13
+            ? `hh-${cnicDigits}`
+            : phoneTail
+            ? `hh-${phoneTail}`
+            : `hh-${saved.id}`);
+
+        if (finalSaved.householdId !== resolvedHouseholdId) {
+          try {
+            finalSaved = await updateUser(saved.id, {
+              householdId: resolvedHouseholdId,
+            });
+          } catch {
+            // Non-blocking household link update failure
+          }
+        }
+      }
+      householdPool.push(finalSaved);
+
+      created.push(finalSaved);
       issuedCredentials.push({
-        id: saved.id,
-        name: saved.name,
-        role: saved.role,
-        schoolId: saved.schoolId,
-        regNo: saved.regNo || undefined,
-        phone: saved.phone || undefined,
+        id: finalSaved.id,
+        name: finalSaved.name,
+        role: finalSaved.role,
+        schoolId: finalSaved.schoolId,
+        regNo: finalSaved.regNo || undefined,
+        phone: finalSaved.phone || undefined,
         issuedPassword: plainPasswordByIndex.get(i),
         issuedPin: plainPinByIndex.get(i),
       });
