@@ -27,13 +27,17 @@ export function SyncStatus({ className }: { className?: string }) {
   return (
     <div className={cn('flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0 max-w-full', className)}>
       {/* Local Device Storage Indicator */}
-      <div className="flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-700 dark:text-slate-300 min-w-0 max-w-full">
-        <HardDrive className="h-3 w-3 text-indigo-500 shrink-0" />
-        <span className="hidden sm:inline truncate">Device Cache</span>
+      <div
+        title="Local device cache active"
+        className="flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-700 dark:text-slate-300 min-w-0 max-w-full"
+      >
+        <HardDrive className="h-3 w-3 text-indigo-500 dark:text-indigo-400 shrink-0" />
+        <span className="hidden sm:inline truncate">Cache</span>
       </div>
 
       {/* Live Supabase Online Cloud Indicator */}
       <div
+        title={isCloudLive ? 'Supabase cloud connected' : 'Working offline from local cache'}
         className={cn(
           'flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-full border text-[10px] font-semibold transition-colors min-w-0 max-w-full',
           isCloudLive
@@ -44,12 +48,12 @@ export function SyncStatus({ className }: { className?: string }) {
         {isCloudLive ? (
           <>
             <Cloud className="h-3 w-3 text-emerald-500 shrink-0" />
-            <span className="truncate">Supabase Online</span>
+            <span className="truncate">Online</span>
           </>
         ) : (
           <>
             <CloudOff className="h-3 w-3 text-amber-500 shrink-0" />
-            <span className="truncate">Local Offline</span>
+            <span className="truncate">Offline</span>
           </>
         )}
       </div>

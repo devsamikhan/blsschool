@@ -14,6 +14,39 @@ const MAX_PBKDF2_ITERATIONS = 2_000_000;
 const SALT_BYTES = 16;
 const DERIVED_BYTES = 32;
 
+export const MIN_PASSWORD_LENGTH = 8;
+
+export const COMMON_WEAK_PASSWORDS: ReadonlySet<string> = new Set([
+  '123456',
+  '1234567',
+  '12345678',
+  '123456789',
+  '1234567890',
+  '87654321',
+  '00000000',
+  '11111111',
+  'password',
+  'password1',
+  'password123',
+  'passw0rd',
+  'welcome',
+  'welcome123',
+  'qwerty',
+  'qwerty123',
+  'admin',
+  'admin123',
+  'abc12345',
+  'letmein',
+  'iloveyou',
+  'school123',
+  'bls12345',
+]);
+
+const TEMP_PASSWORD_UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+const TEMP_PASSWORD_LOWER = 'abcdefghijkmnopqrstuvwxyz';
+const TEMP_PASSWORD_DIGITS = '23456789';
+const TEMP_PASSWORD_ALPHABET = `${TEMP_PASSWORD_UPPER}${TEMP_PASSWORD_LOWER}${TEMP_PASSWORD_DIGITS}`;
+
 const WEAK_PIN_SEQUENCES = new Set([
   '0000',
   '0001',
@@ -41,7 +74,11 @@ const WEAK_PIN_SEQUENCES = new Set([
   '9999',
   '0123',
   '12345',
+  '54321',
   '123456',
+  '654321',
+  '012345',
+  '987654',
   '00000',
   '000000',
 ]);
@@ -430,6 +467,48 @@ export async function verifyCredentialSecret(
   return { matched: false, needsRehash: false };
 }
 
+function getRandomIndex(maxExclusive: number): number {
+  const limit = 256 - (256 % maxExclusive);
+  let byte = 0;
+  do {
+    byte = getRandomBytes(1)[0];
+  } while (byte >= limit);
+  return byte % maxExclusive;
+}
+
+/**
+ * Generates a cryptographically strong, human-readable temporary password
+ * excluding ambiguous characters (`0`, `O`, `1`, `I`, `l`).
+ */
+export function generateSecureTempPassword(length = 10): string {
+  const targetLength = Math.max(MIN_PASSWORD_LENGTH, Math.floor(length));
+  const chars: string[] = [
+    TEMP_PASSWORD_UPPER[getRandomIndex(TEMP_PASSWORD_UPPER.length)],
+    TEMP_PASSWORD_LOWER[getRandomIndex(TEMP_PASSWORD_LOWER.length)],
+    TEMP_PASSWORD_DIGITS[getRandomIndex(TEMP_PASSWORD_DIGITS.length)],
+  ];
+  while (chars.length < targetLength) {
+    chars.push(TEMP_PASSWORD_ALPHABET[getRandomIndex(TEMP_PASSWORD_ALPHABET.length)]);
+  }
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = getRandomIndex(i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join('');
+}
+
+function isSequentialDigits(pin: string): boolean {
+  if (pin.length < 4) return false;
+  let asc = true;
+  let desc = true;
+  for (let i = 1; i < pin.length; i++) {
+    const diff = pin.charCodeAt(i) - pin.charCodeAt(i - 1);
+    if (diff !== 1) asc = false;
+    if (diff !== -1) desc = false;
+  }
+  return asc || desc;
+}
+
 /**
  * Validates strength rules for user passwords and numeric 4-6 digit PINs.
  */
@@ -446,7 +525,11 @@ export function validatePasswordStrength(
     if (!/^\d{4,6}$/.test(trimmedPin)) {
       return { valid: false, reason: 'PIN must be 4 to 6 numeric digits.' };
     }
-    if (WEAK_PIN_SEQUENCES.has(trimmedPin) || /^(\d)\1+$/.test(trimmedPin)) {
+    if (
+      WEAK_PIN_SEQUENCES.has(trimmedPin) ||
+      /^(\d)\1+$/.test(trimmedPin) ||
+      isSequentialDigits(trimmedPin)
+    ) {
       return {
         valid: false,
         reason: 'Please choose a stronger PIN (sequences like 0000, 0001, 1111, or 1234 are not allowed).',
@@ -456,13 +539,29 @@ export function validatePasswordStrength(
   }
 
   const trimmedPassword = secret.trim();
-  if (trimmedPassword.length < 6) {
-    return { valid: false, reason: 'Password must be at least 6 characters long.' };
+  if (/^\d{4,6}$/.test(trimmedPassword)) {
+    return {
+      valid: false,
+      reason: `A 4–6 digit PIN cannot be used as your account password. Use at least ${MIN_PASSWORD_LENGTH} characters.`,
+    };
   }
-  if (trimmedPassword.toLowerCase() === 'welcome123') {
+  if (trimmedPassword.length < MIN_PASSWORD_LENGTH) {
+    return {
+      valid: false,
+      reason: `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`,
+    };
+  }
+  const lower = trimmedPassword.toLowerCase();
+  if (lower === 'welcome123') {
     return {
       valid: false,
       reason: 'Please choose a personal password instead of the default "welcome123".',
+    };
+  }
+  if (COMMON_WEAK_PASSWORDS.has(lower) || /^(.)\1+$/.test(trimmedPassword)) {
+    return {
+      valid: false,
+      reason: 'Password is too common or trivial. Choose a stronger password with mixed characters.',
     };
   }
   return { valid: true };

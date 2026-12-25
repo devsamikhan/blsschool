@@ -1,6 +1,7 @@
 import { Class, StudentLifecycleStatus, User, UserRole } from '@/types';
 import { formatPkPhone, isValidPkPhone } from '@/lib/phoneUtils';
 import {
+  ROLE_ID_PREFIXES,
   allocateNextRegNoFromIndex,
   allocateNextSchoolIdFromIndex,
   buildUserIdentifierIndex,
@@ -8,12 +9,18 @@ import {
 } from '@/lib/DataManager';
 import { reactiveStore } from '@/lib/reactiveStore';
 import { checkTenantQuota, getActiveTenantId, normalizeTenantId } from '@/lib/saas/tenantManager';
+import { allocateAtomicCampusIdentifier } from '@/lib/supabase/supabaseSync';
 import {
   hashCredentialSecretsBatch,
   validatePasswordStrength,
 } from '@/lib/security/credentialCrypto';
 import { getActiveAuthenticatedUser, hasUserPermission } from '@/lib/security/rbacEngine';
 import { generateDefaultParentFourDigitPin, recordActivityLog, updateUser } from '@/lib/api';
+import {
+  arePersonNamesPhoneticallyMatching,
+  findDuplicateStudentMatches,
+  formatDuplicateReasonLabel,
+} from '@/lib/studentIdentity';
 
 export type BulkImportTemplateMode = 'student' | 'staff';
 export type BulkRowStatus = 'valid' | 'warning' | 'error';
@@ -27,6 +34,7 @@ export type BulkCanonicalField =
   | 'whatsappPhone'
   | 'fatherName'
   | 'fatherCnic'
+  | 'bFormNumber'
   | 'cnic'
   | 'email'
   | 'regNo'
@@ -50,6 +58,7 @@ export interface ParsedBulkUserRow {
   whatsappPhone: string;
   fatherName: string;
   fatherCnic: string;
+  bFormNumber?: string;
   cnic: string;
   email: string;
   regNo: string;
@@ -216,6 +225,11 @@ const HEADER_ALIASES: Record<string, BulkCanonicalField> = {
 
   fathercnic: 'fatherCnic',
   guardiancnic: 'fatherCnic',
+
+  bform: 'bFormNumber',
+  bformno: 'bFormNumber',
+  bformnumber: 'bFormNumber',
+  studentbform: 'bFormNumber',
 
   cnic: 'cnic',
   nationalid: 'cnic',
@@ -396,6 +410,7 @@ export function parseUsersCsvText(rawText: string): ParsedUsersCsvResult {
       whatsappPhone: '',
       fatherName: '',
       fatherCnic: '',
+      bFormNumber: '',
       cnic: '',
       email: '',
       regNo: '',
@@ -435,6 +450,8 @@ export function parseUsersCsvText(rawText: string): ParsedUsersCsvResult {
       whatsappPhone: record.whatsappPhone,
       fatherName: record.fatherName,
       fatherCnic: record.fatherCnic || (record.role.toLowerCase() === 'student' ? record.cnic : ''),
+      bFormNumber:
+        record.bFormNumber || (record.role.toLowerCase() === 'student' ? record.cnic : ''),
       cnic: record.cnic,
       email: record.email,
       regNo: record.regNo,
@@ -702,6 +719,45 @@ export function validateBulkUserRows({
 
     const resolvedFatherCnic =
       row.fatherCnic.trim() || (resolvedRole === 'student' ? row.cnic.trim() : '');
+    const resolvedBForm =
+      (row.bFormNumber || '').trim() ||
+      (resolvedRole === 'student' && !row.fatherCnic.trim() ? row.cnic.trim() : '');
+
+    // Duplicate student detection (B-Form hard block + fuzzy name/father/class/phone warnings)
+    if (resolvedRole === 'student' && name) {
+      const dupMatches = findDuplicateStudentMatches(
+        {
+          name,
+          fatherName: row.fatherName.trim(),
+          classId: classMatch.classId,
+          phone: normalizedPhone,
+          whatsappPhone: normalizedWhatsapp,
+          bFormNumber: resolvedBForm,
+          regNo,
+        },
+        existingUsers
+      );
+      for (const match of dupMatches) {
+        const nonRedundantReasons = match.reasons.filter(
+          (reason) =>
+            !(
+              reason === 'reg_no' &&
+              errors.some((e) => e.toLowerCase().includes('duplicate reg no'))
+            )
+        );
+        if (nonRedundantReasons.length === 0) continue;
+        const reasonText = nonRedundantReasons.map(formatDuplicateReasonLabel).join(', ');
+        if (match.severity === 'hard' && nonRedundantReasons.includes('b_form')) {
+          errors.push(
+            `Duplicate student "${match.student.name}" (${reasonText}) already exists in the directory.`
+          );
+        } else {
+          warnings.push(
+            `Possible duplicate student "${match.student.name}" (${reasonText}) already exists — please verify before importing.`
+          );
+        }
+      }
+    }
 
     const status: BulkRowStatus =
       errors.length > 0 ? 'error' : warnings.length > 0 ? 'warning' : 'valid';
@@ -1046,11 +1102,34 @@ export async function executeBulkUserImport({
           resolvedRegNo = normalized.regNo;
           userIndex.usedIds.add(resolvedRegNo.toUpperCase());
         } else {
-          resolvedRegNo = allocateNextRegNoFromIndex(userIndex, classLabelForReg, refDate);
+          const yy = String(Math.max(27, refDate.getFullYear() % 100)).padStart(2, '0');
+          const atomicRegNo = await allocateAtomicCampusIdentifier({
+            tenantId: targetTenantId,
+            kind: 'student_reg',
+            prefix: `BLS-${yy}-`,
+            pad: 4,
+          });
+          if (atomicRegNo && !userIndex.usedIds.has(atomicRegNo.toUpperCase())) {
+            resolvedRegNo = atomicRegNo;
+            userIndex.usedIds.add(atomicRegNo.toUpperCase());
+          } else {
+            resolvedRegNo = allocateNextRegNoFromIndex(userIndex, classLabelForReg, refDate);
+          }
         }
       }
 
-      const allocatedSchoolId = allocateNextSchoolIdFromIndex(userIndex, normalized.role);
+      const rolePrefix = ROLE_ID_PREFIXES[normalized.role] || 'USR';
+      const atomicSchoolId = await allocateAtomicCampusIdentifier({
+        tenantId: targetTenantId,
+        kind: `school_id_${normalized.role}`,
+        prefix: rolePrefix,
+        pad: 3,
+      });
+      const allocatedSchoolId =
+        atomicSchoolId && !userIndex.usedIds.has(atomicSchoolId.toUpperCase())
+          ? atomicSchoolId
+          : allocateNextSchoolIdFromIndex(userIndex, normalized.role);
+      userIndex.usedIds.add(allocatedSchoolId.toUpperCase());
 
       const usedDefaultPassword = !normalized.password;
       const saved = await createUserWithRelations({
@@ -1136,29 +1215,70 @@ export async function executeBulkUserImport({
       );
       const pCnic = normalizeLinkCnic(parent.fatherCnic || parent.cnic);
 
-      const matchedStudentIds = activeStudents
-        .filter((stu) => {
-          const sCnic = normalizeLinkCnic(stu.fatherCnic);
-          if (pCnic && sCnic && pCnic === sCnic) return true;
-          const sPhones = [
-            normalizeLinkPhoneTail(stu.phone),
-            normalizeLinkPhoneTail(stu.whatsappPhone),
-          ].filter(Boolean);
-          const phoneMatches = sPhones.some((sp) => pPhones.has(sp));
-          if (!phoneMatches) return false;
-          const sFather = normalizeLinkName(stu.fatherName);
-          return Boolean(pName && sFather && pName === sFather);
-        })
-        .map((stu) => stu.id);
+      const matchedStudents = activeStudents.filter((stu) => {
+        const sCnic = normalizeLinkCnic(stu.fatherCnic);
+        if (pCnic && sCnic && pCnic === sCnic) return true;
+        const sPhones = [
+          normalizeLinkPhoneTail(stu.phone),
+          normalizeLinkPhoneTail(stu.whatsappPhone),
+        ].filter(Boolean);
+        const phoneMatches = sPhones.some((sp) => pPhones.has(sp));
+        if (!phoneMatches) return false;
+        const sFather = normalizeLinkName(stu.fatherName);
+        return Boolean(
+          pName && sFather && arePersonNamesPhoneticallyMatching(parent.name, stu.fatherName)
+        );
+      });
+      const matchedStudentIds = matchedStudents.map((stu) => stu.id);
 
       if (matchedStudentIds.length > 0) {
+        const existingHouseholdId =
+          parent.householdId?.trim() ||
+          matchedStudents.find((stu) => stu.householdId?.trim())?.householdId?.trim() ||
+          '';
+        const firstPhoneTail =
+          normalizeLinkPhoneTail(parent.phone) ||
+          normalizeLinkPhoneTail(parent.whatsappPhone) ||
+          matchedStudents
+            .map(
+              (stu) =>
+                normalizeLinkPhoneTail(stu.phone) ||
+                normalizeLinkPhoneTail(stu.whatsappPhone)
+            )
+            .find(Boolean) ||
+          '';
+        const resolvedHouseholdId =
+          existingHouseholdId ||
+          (pCnic
+            ? `hh-${pCnic}`
+            : firstPhoneTail
+            ? `hh-${firstPhoneTail}`
+            : `hh-${parent.id}`);
+
         const mergedIds = Array.from(new Set([...(parent.studentIds || []), ...matchedStudentIds]));
         try {
-          const updatedParent = await updateUser(parent.id, { studentIds: mergedIds });
+          const updatedParent = await updateUser(parent.id, {
+            studentIds: mergedIds,
+            householdId: resolvedHouseholdId,
+          });
           const createdIdx = created.findIndex((u) => u.id === parent.id);
           if (createdIdx >= 0) created[createdIdx] = updatedParent;
         } catch {
           // Non-blocking link update failure
+        }
+
+        for (const stu of matchedStudents) {
+          if (stu.householdId === resolvedHouseholdId) continue;
+          try {
+            const updatedStudent = await updateUser(stu.id, {
+              householdId: resolvedHouseholdId,
+            });
+            studentPool.set(updatedStudent.id, updatedStudent);
+            const stuCreatedIdx = created.findIndex((u) => u.id === updatedStudent.id);
+            if (stuCreatedIdx >= 0) created[stuCreatedIdx] = updatedStudent;
+          } catch {
+            // Non-blocking link update failure
+          }
         }
       }
     }

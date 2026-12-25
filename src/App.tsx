@@ -18,6 +18,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { UpdateManagerModal } from './components/updater/UpdateManagerModal';
 import { ForcePasswordChangeModal } from './components/auth/ForcePasswordChangeModal';
 import { hasModuleEnabled } from './lib/saas/tenantManager';
+import { UNIQUE_ID_CONFLICT_EVENT } from './lib/supabase/supabaseSync';
 import { SaaSModuleKey } from './types';
 
 // Fallback Loader for Suspense
@@ -196,6 +197,22 @@ function AppContent() {
       }
     }
   }, [user, isResumedSession, location.pathname, navigate]);
+
+  // Alert staff immediately if two offline devices collide on a Registration No / School ID
+  useEffect(() => {
+    const onUniqueConflict = (event: Event) => {
+      const detail = (event as CustomEvent<{ message?: string }>).detail;
+      toast.error(
+        detail?.message ||
+          'Duplicate Registration No or School ID detected during sync. Please refresh and reassign a unique ID.',
+        { duration: 9000 }
+      );
+    };
+    window.addEventListener(UNIQUE_ID_CONFLICT_EVENT, onUniqueConflict);
+    return () => {
+      window.removeEventListener(UNIQUE_ID_CONFLICT_EVENT, onUniqueConflict);
+    };
+  }, []);
 
   return (
     <>

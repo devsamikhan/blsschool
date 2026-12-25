@@ -228,6 +228,10 @@ export interface FeeRecord {
   description?: string;
   isDeleted?: boolean;
   isLeakage?: boolean;
+  targetMonth?: string;
+  targetYear?: string;
+  appliedToFeeIds?: string[];
+  isEstimatedUnbilled?: boolean;
   tenantId?: string;
   createdAt: string;
 }
@@ -404,6 +408,9 @@ export interface ExamResult {
   rank: string;
   standing: 'PROMOTED' | 'HELD' | 'PROBATION';
   remarks: string;
+  isPublished?: boolean;
+  publishedAt?: string;
+  publishedBy?: string;
   tenantId?: string;
   createdAt: string;
 }

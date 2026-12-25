@@ -158,7 +158,20 @@ const mockFees: FeeRecord[] = [
 ];
 
 vi.mock('@/contexts/AuthContext/AuthContext', () => ({
-  useAuth: () => ({ user: mockAccountant }),
+  useAuth: () => ({
+    user: mockAccountant,
+    activeTenant: {
+      id: TEST_TENANT,
+      schoolName: 'BLS Test Push Campus',
+      metadata: {
+        financeLaunch: {
+          launchStartDate: '2026-01-01',
+          startMonth: 1,
+          startYear: 2026,
+        },
+      },
+    },
+  }),
 }));
 
 vi.mock('@/lib/rustReports', () => ({

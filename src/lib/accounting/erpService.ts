@@ -1,5 +1,6 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { roundMoney, sanitizeMoney, todayLocalYmd } from '@/lib/financeEngine';
+import { getFinanceLaunchConfig, isDateOnOrAfterLaunch } from '@/lib/finance/launchConfig';
 import { getSupabaseClient } from '@/lib/supabase/client';
 import {
   getEffectiveTenantStatus,
@@ -347,6 +348,65 @@ function writeCachedBundle(tenantId: string, bundle: ErpAccountingBundle): void 
   } catch {
     // Ignore quota exceeded errors in browser storage
   }
+}
+
+export function filterBundleByLaunch(
+  tenantId: string,
+  bundle: ErpAccountingBundle
+): ErpAccountingBundle {
+  const launchConfig = getFinanceLaunchConfig(getTenantRecordById(tenantId));
+  const keptJournalEntries = bundle.journalEntries.filter((je) =>
+    isDateOnOrAfterLaunch(je.entry_date || je.created_at, launchConfig)
+  );
+  const keptJeIds = new Set(keptJournalEntries.map((je) => je.id));
+  const keptPayments = bundle.payments.filter((p) =>
+    isDateOnOrAfterLaunch(p.payment_date || p.created_at, launchConfig)
+  );
+  const keptPaymentIds = new Set(keptPayments.map((p) => p.id));
+  const keptInvoices = bundle.feeInvoices.filter((inv) =>
+    isDateOnOrAfterLaunch(inv.issue_date || inv.created_at, launchConfig)
+  );
+  const keptInvoiceIds = new Set(keptInvoices.map((inv) => inv.id));
+  const keptPayrollRuns = bundle.payrollRuns.filter((run) =>
+    isDateOnOrAfterLaunch(run.run_date || run.created_at, launchConfig)
+  );
+  const keptPayrollRunIds = new Set(keptPayrollRuns.map((run) => run.id));
+
+  return {
+    ...bundle,
+    journalEntries: keptJournalEntries,
+    journalLines: bundle.journalLines.filter((jl) => keptJeIds.has(jl.journal_entry_id)),
+    feeInvoices: keptInvoices,
+    feeInvoiceItems: bundle.feeInvoiceItems.filter((item) => keptInvoiceIds.has(item.invoice_id)),
+    payments: keptPayments,
+    paymentAllocations: bundle.paymentAllocations.filter((a) => keptPaymentIds.has(a.payment_id)),
+    refunds: bundle.refunds.filter((r) =>
+      isDateOnOrAfterLaunch(r.refund_date || r.created_at, launchConfig)
+    ),
+    vendorBills: bundle.vendorBills.filter((b) =>
+      isDateOnOrAfterLaunch(b.bill_date || b.created_at, launchConfig)
+    ),
+    vendorPayments: bundle.vendorPayments.filter((vp) =>
+      isDateOnOrAfterLaunch(vp.payment_date || vp.created_at, launchConfig)
+    ),
+    incomeEntries: bundle.incomeEntries.filter((inc) =>
+      isDateOnOrAfterLaunch(inc.income_date || inc.created_at, launchConfig)
+    ),
+    expenseEntries: bundle.expenseEntries.filter((exp) =>
+      isDateOnOrAfterLaunch(exp.expense_date || exp.created_at, launchConfig)
+    ),
+    bankTransactions: bundle.bankTransactions.filter((tx) =>
+      isDateOnOrAfterLaunch(tx.tx_date || tx.created_at, launchConfig)
+    ),
+    bankReconciliations: bundle.bankReconciliations.filter((rec) =>
+      isDateOnOrAfterLaunch(rec.statement_date || rec.created_at, launchConfig)
+    ),
+    payrollRuns: keptPayrollRuns,
+    payrollItems: bundle.payrollItems.filter((item) => keptPayrollRunIds.has(item.payroll_run_id)),
+    auditLogs: bundle.auditLogs.filter((log) =>
+      isDateOnOrAfterLaunch(log.created_at, launchConfig)
+    ),
+  };
 }
 
 function getOrInitLocalBundle(tenantId: string): ErpAccountingBundle {
@@ -1545,6 +1605,7 @@ export interface IssueFeeRefundParams {
   reason: string;
   approvedBy?: string | null;
   createdBy: string;
+  idempotencyKey?: string | null;
 }
 
 /**
@@ -1570,6 +1631,22 @@ export async function issueFeeRefund(
   if (amount <= 0) {
     throw new Error('Refund amount must be greater than zero.');
   }
+  const todayYmd = todayLocalYmd();
+  const normalizedRefundDate = String(params.refundDate || '').trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(normalizedRefundDate)) {
+    throw new Error('Refund rejected: Invalid refund date (expected YYYY-MM-DD).');
+  }
+  if (normalizedRefundDate > todayYmd) {
+    throw new Error('Refund rejected: Refund date cannot be in the future.');
+  }
+  const normalizedReason = String(params.reason || '').trim();
+  if (!normalizedReason) {
+    throw new Error('Refund rejected: A refund reason is required.');
+  }
+  const explicitKey = String(params.idempotencyKey || '').trim();
+  const deterministicKey = explicitKey
+    ? `fee-refund-${explicitKey}`
+    : `fee-refund-${tenantId}-${params.studentId}-${params.paymentId || 'unlinked'}-${normalizedRefundDate}-${amount.toFixed(2)}-${params.refundFromAdvance ? 'adv' : 'fee'}-${normalizedReason.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 48)}`;
 
   const debitCoaId = params.refundFromAdvance
     ? await resolveCoaAccountId(tenantId, '2120')
@@ -1581,6 +1658,27 @@ export async function issueFeeRefund(
   const supabase = getSupabaseClient();
 
   if (supabase) {
+    // Idempotency / duplicate refund guard via journal_entries.idempotency_key
+    const { data: existingJe } = await supabase
+      .from('journal_entries')
+      .select('id, source_id')
+      .eq('tenant_id', tenantId)
+      .eq('source_type', 'fee_refund')
+      .eq('idempotency_key', deterministicKey)
+      .maybeSingle();
+    if (existingJe?.source_id) {
+      if (explicitKey) {
+        const { data: existingRef } = await supabase
+          .from('refunds')
+          .select('*')
+          .eq('tenant_id', tenantId)
+          .eq('id', existingJe.source_id as string)
+          .maybeSingle();
+        if (existingRef) return existingRef as Refund;
+      }
+      throw new Error('Duplicate refund blocked: An identical refund has already been processed.');
+    }
+
     // Validate payment ownership & refundable balance
     let targetPaymentRow: Payment | null = null;
     const { data: priorRefundRows } = await supabase
@@ -1606,6 +1704,13 @@ export async function issueFeeRefund(
       }
       if (String(targetPaymentRow.status || '').toLowerCase() !== 'posted') {
         throw new Error('Refund rejected: Only posted payments can be refunded.');
+      }
+      const origMethod: 'cash' | 'bank' =
+        targetPaymentRow.payment_method === 'cash' ? 'cash' : 'bank';
+      if (params.paymentMethod !== origMethod) {
+        throw new Error(
+          `Refund rejected: Refund method (${params.paymentMethod}) must match original payment method (${origMethod}).`
+        );
       }
       const alreadyRefunded = roundMoney(
         priorRefunds
@@ -1638,6 +1743,32 @@ export async function issueFeeRefund(
           `Refund amount (${amount.toFixed(2)}) exceeds available advance credit (${totalAdvance.toFixed(2)}).`
         );
       }
+    } else {
+      // Unlinked non-advance refund: strictly cap against student's net paid non-refunded balance
+      const { data: stuPayments } = await supabase
+        .from('payments')
+        .select('amount, status')
+        .eq('tenant_id', tenantId)
+        .eq('student_id', params.studentId)
+        .eq('status', 'posted');
+      const totalPaid = roundMoney(
+        ((stuPayments ?? []) as Array<{ amount: number }>).reduce(
+          (s, p) => s + sanitizeMoney(p.amount),
+          0
+        )
+      );
+      const totalPriorRefunded = roundMoney(
+        priorRefunds.reduce((s, r) => s + sanitizeMoney(r.amount), 0)
+      );
+      const netRefundable = roundMoney(Math.max(0, totalPaid - totalPriorRefunded));
+      if (netRefundable <= 0.005) {
+        throw new Error('Refund rejected: Student has no net paid non-refunded balance.');
+      }
+      if (amount > netRefundable + 0.005) {
+        throw new Error(
+          `Refund amount (${amount.toFixed(2)}) exceeds student net paid non-refunded balance (${netRefundable.toFixed(2)}).`
+        );
+      }
     }
 
     const [{ count }, { data: recentRefundNos }] = await Promise.all([
@@ -1659,15 +1790,16 @@ export async function issueFeeRefund(
     );
 
     const je = await postJournalEntry(tenantId, {
-      entryDate: params.refundDate,
+      entryDate: normalizedRefundDate,
       sourceType: 'fee_refund',
       sourceId: refundId,
-      description: `Fee Refund ${refundNo}: ${params.reason}`,
+      description: `Fee Refund ${refundNo}: ${normalizedReason}`,
       reference: refundNo,
       createdBy: params.createdBy,
+      idempotencyKey: deterministicKey,
       lines: [
-        { account_id: debitCoaId, debit: amount, credit: 0, description: params.reason, student_id: params.studentId },
-        { account_id: creditCoaId, debit: 0, credit: amount, description: params.reason, student_id: params.studentId },
+        { account_id: debitCoaId, debit: amount, credit: 0, description: normalizedReason, student_id: params.studentId },
+        { account_id: creditCoaId, debit: 0, credit: amount, description: normalizedReason, student_id: params.studentId },
       ],
     });
 
@@ -1679,10 +1811,10 @@ export async function issueFeeRefund(
         student_id: params.studentId,
         payment_id: params.paymentId ?? null,
         refund_no: refundNo,
-        refund_date: params.refundDate,
+        refund_date: normalizedRefundDate,
         amount,
         payment_method: params.paymentMethod,
-        reason: params.reason,
+        reason: normalizedReason,
         journal_entry_id: je.id,
         approved_by: params.approvedBy ?? null,
         created_by: params.createdBy,
@@ -1730,6 +1862,20 @@ export async function issueFeeRefund(
   }
 
   const bundle = getOrInitLocalBundle(tenantId);
+  // Idempotency / duplicate refund guard via journalEntries.idempotency_key
+  const existingLocalJe = bundle.journalEntries.find(
+    (j) => j.source_type === 'fee_refund' && j.idempotency_key === deterministicKey
+  );
+  if (existingLocalJe) {
+    if (explicitKey) {
+      const existingRef = bundle.refunds.find(
+        (r) => r.id === existingLocalJe.source_id || r.journal_entry_id === existingLocalJe.id
+      );
+      if (existingRef) return existingRef;
+    }
+    throw new Error('Duplicate refund blocked: An identical refund has already been processed.');
+  }
+
   if (params.paymentId) {
     const targetPay = bundle.payments.find((p) => p.id === params.paymentId);
     if (!targetPay) {
@@ -1740,6 +1886,13 @@ export async function issueFeeRefund(
     }
     if (String(targetPay.status || '').toLowerCase() !== 'posted') {
       throw new Error('Refund rejected: Only posted payments can be refunded.');
+    }
+    const origMethod: 'cash' | 'bank' =
+      targetPay.payment_method === 'cash' ? 'cash' : 'bank';
+    if (params.paymentMethod !== origMethod) {
+      throw new Error(
+        `Refund rejected: Refund method (${params.paymentMethod}) must match original payment method (${origMethod}).`
+      );
     }
     const alreadyRefunded = roundMoney(
       bundle.refunds
@@ -1765,6 +1918,27 @@ export async function issueFeeRefund(
         `Refund amount (${amount.toFixed(2)}) exceeds available advance credit (${totalAdvance.toFixed(2)}).`
       );
     }
+  } else {
+    // Unlinked non-advance refund: strictly cap against student's net paid non-refunded balance
+    const totalPaid = roundMoney(
+      bundle.payments
+        .filter((p) => p.student_id === params.studentId && String(p.status || '').toLowerCase() === 'posted')
+        .reduce((s, p) => s + sanitizeMoney(p.amount), 0)
+    );
+    const totalPriorRefunded = roundMoney(
+      bundle.refunds
+        .filter((r) => r.student_id === params.studentId)
+        .reduce((s, r) => s + sanitizeMoney(r.amount), 0)
+    );
+    const netRefundable = roundMoney(Math.max(0, totalPaid - totalPriorRefunded));
+    if (netRefundable <= 0.005) {
+      throw new Error('Refund rejected: Student has no net paid non-refunded balance.');
+    }
+    if (amount > netRefundable + 0.005) {
+      throw new Error(
+        `Refund amount (${amount.toFixed(2)}) exceeds student net paid non-refunded balance (${netRefundable.toFixed(2)}).`
+      );
+    }
   }
 
   const refundNo = nextSequenceNo(
@@ -1773,15 +1947,16 @@ export async function issueFeeRefund(
     bundle.refunds.map((r) => r.refund_no)
   );
   const je = await postJournalEntry(tenantId, {
-    entryDate: params.refundDate,
+    entryDate: normalizedRefundDate,
     sourceType: 'fee_refund',
     sourceId: refundId,
-    description: `Fee Refund ${refundNo}: ${params.reason}`,
+    description: `Fee Refund ${refundNo}: ${normalizedReason}`,
     reference: refundNo,
     createdBy: params.createdBy,
+    idempotencyKey: deterministicKey,
     lines: [
-      { account_id: debitCoaId, debit: amount, credit: 0, description: params.reason, student_id: params.studentId },
-      { account_id: creditCoaId, debit: 0, credit: amount, description: params.reason, student_id: params.studentId },
+      { account_id: debitCoaId, debit: amount, credit: 0, description: normalizedReason, student_id: params.studentId },
+      { account_id: creditCoaId, debit: 0, credit: amount, description: normalizedReason, student_id: params.studentId },
     ],
   });
 
@@ -1791,10 +1966,10 @@ export async function issueFeeRefund(
     student_id: params.studentId,
     payment_id: params.paymentId ?? null,
     refund_no: refundNo,
-    refund_date: params.refundDate,
+    refund_date: normalizedRefundDate,
     amount,
     payment_method: params.paymentMethod,
-    reason: params.reason,
+    reason: normalizedReason,
     journal_entry_id: je.id,
     approved_by: params.approvedBy ?? null,
     created_by: params.createdBy,

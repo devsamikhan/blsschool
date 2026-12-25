@@ -23,6 +23,10 @@ import {
   syncSingleResource,
 } from './supabase/supabaseSync';
 import { getEffectiveTenantStatus, getTenantRecordById } from './saas/tenantManager';
+import {
+  getFinanceLaunchConfig,
+  purgePreLaunchFinancialCachesOnce,
+} from './finance/launchConfig';
 
 export interface DeltaMutation<T = any> {
   id: string;
@@ -1024,6 +1028,26 @@ class ReactiveStore {
     this.supabaseBootTenantId = activeTenantId;
 
     const bootPromise = (async () => {
+      // One-time safe purge of stale pre-launch local caches & outbox mutations before syncing
+      try {
+        const launchCfg = getFinanceLaunchConfig(getTenantRecordById(activeTenantId));
+        if (purgePreLaunchFinancialCachesOnce(activeTenantId, launchCfg)) {
+          for (const res of ['feeRecords', 'expenses', 'dailyClosings', 'parentNotifications']) {
+            const storageKey = this.getStorageKey(res, activeTenantId);
+            this.memoryCache.delete(storageKey);
+            this.idIndex.delete(storageKey);
+            this.recordMeta.delete(storageKey);
+            this.pendingPersist.delete(storageKey);
+          }
+          if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+            this.dispatchResourceEvent('feeRecords');
+            this.dispatchResourceEvent('expenses');
+          }
+        }
+      } catch {
+        // Non-fatal
+      }
+
       if (previousTenantId && previousTenantId !== activeTenantId) {
         await stopSupabaseRealtimeEngine().catch(() => {});
       }

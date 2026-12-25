@@ -738,7 +738,7 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
       isOpen={isOpen}
       onClose={onClose}
       title="Official Access Pass & Login Slip"
-      subtitle="Signed credentials ready for student or staff login."
+      subtitle="Ready-to-share login credentials."
       maxWidth="lg"
       footer={modalFooter}
     >
@@ -755,7 +755,7 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
             {/* Header Band */}
             <div className="flex flex-wrap items-start sm:items-center justify-between gap-2.5 border-b border-slate-100 dark:border-slate-800 pb-3.5">
               <div className="flex items-center gap-3 min-w-0">
-                <div className="h-11 w-11 rounded-xl bg-white dark:bg-slate-950 p-1.5 border border-slate-200 dark:border-slate-700 shadow-xs flex items-center justify-center shrink-0">
+                <div className="h-11 w-11 rounded-xl bg-white dark:bg-slate-950 p-1.5 border border-slate-200 dark:border-slate-700 shadow-sm flex items-center justify-center shrink-0">
                   {logoFailed ? (
                     <GraduationCap className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
                   ) : (
@@ -841,7 +841,7 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
                     onClick={handleCopyId}
                     aria-label="Copy Login ID"
                     title="Copy Login ID"
-                    className="inline-flex items-center justify-center h-7 w-7 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors shrink-0"
+                    className="inline-flex items-center justify-center h-9 w-9 sm:h-7 sm:w-7 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors shrink-0"
                   >
                     {copiedId ? (
                       <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -888,7 +888,7 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
                           onClick={() => setShowPassword((prev) => !prev)}
                           aria-label={showPassword ? 'Hide password' : 'Show password'}
                           title={showPassword ? 'Hide password' : 'Show password'}
-                          className="inline-flex items-center justify-center h-7 w-7 rounded-lg text-emerald-700/80 hover:text-emerald-900 dark:text-emerald-400 dark:hover:text-emerald-200 hover:bg-emerald-100/80 dark:hover:bg-emerald-900/40 transition-colors"
+                          className="inline-flex items-center justify-center h-9 w-9 sm:h-7 sm:w-7 rounded-lg text-emerald-700/80 hover:text-emerald-900 dark:text-emerald-400 dark:hover:text-emerald-200 hover:bg-emerald-100/80 dark:hover:bg-emerald-900/40 transition-colors"
                         >
                           {showPassword ? (
                             <EyeOff className="h-3.5 w-3.5" />
@@ -901,7 +901,7 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
                           onClick={handleCopyPass}
                           aria-label="Copy Password or PIN"
                           title="Copy Password / PIN"
-                          className="inline-flex items-center justify-center h-7 w-7 rounded-lg text-emerald-700/80 hover:text-emerald-900 dark:text-emerald-400 dark:hover:text-emerald-200 hover:bg-emerald-100/80 dark:hover:bg-emerald-900/40 transition-colors"
+                          className="inline-flex items-center justify-center h-9 w-9 sm:h-7 sm:w-7 rounded-lg text-emerald-700/80 hover:text-emerald-900 dark:text-emerald-400 dark:hover:text-emerald-200 hover:bg-emerald-100/80 dark:hover:bg-emerald-900/40 transition-colors"
                         >
                           {copiedPass ? (
                             <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -970,7 +970,7 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
               <button
                 type="button"
                 onClick={handleCopyQuickCredentials}
-                className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/70 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors shrink-0"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/70 dark:hover:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors shrink-0"
               >
                 {copiedToken ? (
                   <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
@@ -1006,10 +1006,10 @@ ${classNameTitle ? `📚 Class: ${classNameTitle}\n` : ''}
               )}
             >
               {hasConfiguredCredentials
-                ? "This user's password/PIN is already configured and encrypted safely. Nothing needs to be reset after editing their profile — use Reset Password / PIN only if they forgot their credentials."
+                ? 'Password/PIN is safely encrypted. Reset only if forgotten.'
                 : isParentPortalRole && contactPhone && user.regNo
-                  ? `Parents can already sign in with Easy Login (${contactPhone} + ${user.regNo}) without resetting a password. Use Reset Password / PIN only if you want to assign an extra PIN or password.`
-                  : 'No password or PIN is currently configured for this user. Set initial login credentials via Reset Password / PIN before sharing this slip.'}
+                  ? `Parents can sign in with Easy Login (${contactPhone} + ${user.regNo}). Reset only to add an extra PIN.`
+                  : 'No password or PIN set yet. Open Security Reset before sharing.'}
             </p>
             {onOpenSecurity && (
               <Button

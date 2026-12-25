@@ -126,7 +126,10 @@ AS $$
       AND lower(coalesce(u.role, '')) = 'parent'
       AND coalesce(u.is_archived, false) = false
       AND lower(coalesce(u.status, 'active')) = 'active'
-      AND p_student_id = ANY (coalesce(u.student_ids, ARRAY[]::text[]))
+      AND nullif(trim(coalesce(p_student_id, '')), '') IS NOT NULL
+      AND trim(p_student_id) <> '*'
+      AND jsonb_typeof(coalesce(u.student_ids, '[]'::jsonb)) = 'array'
+      AND coalesce(u.student_ids, '[]'::jsonb) @> to_jsonb(p_student_id)
   );
 $$;
 
@@ -159,6 +162,88 @@ REVOKE ALL ON FUNCTION public.app_is_parent_of(text) FROM public, anon;
 REVOKE ALL ON FUNCTION public.app_is_teacher_of_class(text) FROM public, anon;
 GRANT EXECUTE ON FUNCTION public.app_is_parent_of(text) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.app_is_teacher_of_class(text) TO authenticated, service_role;
+
+-- Prevent self-update role/permission/tenant/financial escalation on public.users.
+-- Pure-additive helper function installed in Part 1; trigger is attached in Part 2
+-- during the gated JWT cutover so pre-cutover anon clients are not locked out.
+CREATE OR REPLACE FUNCTION public.prevent_user_self_escalation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_jwt_claim_role text := lower(
+    coalesce(auth.jwt() ->> 'role', current_setting('request.jwt.claim.role', true), '')
+  );
+  v_jwt_sub text := nullif(trim(coalesce(auth.jwt() ->> 'sub', '')), '');
+  v_bls_role text := public.app_jwt_role();
+  v_jwt_tenant text := public.app_jwt_tenant_id();
+  v_is_service boolean := (
+    current_user = 'service_role'
+    OR v_jwt_claim_role = 'service_role'
+    OR (
+      session_user IN ('postgres', 'supabase_admin')
+      AND v_jwt_claim_role = ''
+      AND v_jwt_sub IS NULL
+    )
+  );
+  v_is_superadmin boolean := public.app_is_superadmin();
+  v_is_same_tenant_admin boolean := (
+    v_bls_role = 'admin'
+    AND v_jwt_tenant IS NOT NULL
+    AND OLD.tenant_id = v_jwt_tenant
+    AND NEW.tenant_id = v_jwt_tenant
+    AND lower(coalesce(OLD.role, '')) <> 'superadmin'
+    AND lower(coalesce(NEW.role, '')) <> 'superadmin'
+  );
+  v_old_row jsonb := to_jsonb(OLD);
+  v_new_row jsonb := to_jsonb(NEW);
+  v_old_data jsonb := coalesce(OLD.data, '{}'::jsonb);
+  v_new_data jsonb := coalesce(NEW.data, '{}'::jsonb);
+  v_protected_cols text[] := ARRAY[
+    'role', 'permissions', 'revoked_permissions', 'tenant_id', 'status',
+    'is_archived', 'student_ids', 'school_id', 'reg_no', 'class_id',
+    'monthly_salary', 'monthly_fee', 'discount_type', 'session_revoked_before'
+  ];
+  v_protected_data_keys text[] := ARRAY[
+    'role', 'permissions', 'revokedPermissions', 'revoked_permissions',
+    'tenantId', 'tenant_id', 'status', 'isArchived', 'is_archived',
+    'studentIds', 'student_ids', 'schoolId', 'school_id', 'regNo', 'reg_no',
+    'classId', 'class_id', 'monthlySalary', 'monthly_salary',
+    'monthlyFee', 'monthly_fee', 'discountType', 'discount_type',
+    'sessionRevokedBefore', 'session_revoked_before'
+  ];
+  v_key text;
+BEGIN
+  -- Only service_role, verified superadmin, or same-tenant admin (non-superadmin target)
+  -- may modify privileged identity, RBAC, lifecycle, or financial columns.
+  IF v_is_service OR v_is_superadmin OR v_is_same_tenant_admin THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.id IS DISTINCT FROM OLD.id THEN
+    RAISE EXCEPTION 'Security Violation: caller role "%" cannot modify user id.',
+      coalesce(v_bls_role, 'anonymous');
+  END IF;
+
+  FOREACH v_key IN ARRAY v_protected_cols LOOP
+    IF (v_new_row -> v_key) IS DISTINCT FROM (v_old_row -> v_key) THEN
+      RAISE EXCEPTION 'Security Violation: caller role "%" cannot modify protected column "%" on public.users.',
+        coalesce(v_bls_role, 'anonymous'), v_key;
+    END IF;
+  END LOOP;
+
+  FOREACH v_key IN ARRAY v_protected_data_keys LOOP
+    IF (v_new_data -> v_key) IS DISTINCT FROM (v_old_data -> v_key) THEN
+      RAISE EXCEPTION 'Security Violation: caller role "%" cannot modify protected data field "%" on public.users.',
+        coalesce(v_bls_role, 'anonymous'), v_key;
+    END IF;
+  END LOOP;
+
+  RETURN NEW;
+END;
+$$;
 
 -- -----------------------------------------------------------------------------
 -- PART 2: GATED STRICT RLS CUTOVER (NO-OP UNLESS EXPLICITLY CONFIRMED)
@@ -273,6 +358,12 @@ BEGIN
       )
     );
 
+  -- Note: Self-update row access (id = app_jwt_user_id()) is strictly guarded by
+  -- BEFORE UPDATE trigger `trg_prevent_user_self_escalation`, which blocks changes
+  -- to role, permissions, revoked_permissions, tenant_id, status, is_archived,
+  -- student_ids, school_id, reg_no, class_id, monthly_salary, monthly_fee,
+  -- discount_type, and session_revoked_before (and their JSONB `data` mirrors)
+  -- unless caller is verified superadmin, same-tenant admin, or service_role.
   DROP POLICY IF EXISTS bls_users_jwt_admin_update ON public.users;
   CREATE POLICY bls_users_jwt_admin_update ON public.users
     FOR UPDATE TO authenticated
@@ -298,6 +389,12 @@ BEGIN
         )
       )
     );
+
+  DROP TRIGGER IF EXISTS trg_prevent_user_self_escalation ON public.users;
+  CREATE TRIGGER trg_prevent_user_self_escalation
+    BEFORE UPDATE ON public.users
+    FOR EACH ROW
+    EXECUTE FUNCTION public.prevent_user_self_escalation();
 
   DROP POLICY IF EXISTS bls_users_jwt_admin_delete ON public.users;
   CREATE POLICY bls_users_jwt_admin_delete ON public.users

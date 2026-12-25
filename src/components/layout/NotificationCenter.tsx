@@ -315,8 +315,8 @@ export function NotificationCenter() {
             <h3 className="font-bold text-base tracking-tight leading-none truncate">
               {t('notifications')}
             </h3>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-300 mt-1.5">
-              {unreadCount} {unreadCount === 1 ? 'Unread Alert' : 'Unread Alerts'}
+            <p className="text-[11px] font-semibold text-slate-300 mt-1 tabular-nums">
+              {unreadCount} unread
             </p>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -327,7 +327,7 @@ export function NotificationCenter() {
                 size="sm"
                 data-compact="true"
                 onClick={() => void handleMarkAllRead()}
-                className="min-h-[36px] px-2.5 text-[11px] font-semibold text-emerald-300 hover:text-white hover:bg-white/10 rounded-xl gap-1.5"
+                className="min-h-[40px] sm:min-h-[36px] px-2.5 text-[11px] font-semibold text-emerald-300 hover:text-white hover:bg-white/10 rounded-xl gap-1.5"
               >
                 <CheckCheck className="h-3.5 w-3.5" />
                 <span>Mark all read</span>
@@ -356,13 +356,13 @@ export function NotificationCenter() {
               setVisibleLimit(25);
             }}
             className={cn(
-              'flex-1 min-h-[36px] px-3 rounded-lg text-xs font-bold transition-colors',
+              'flex-1 min-h-[40px] sm:min-h-[36px] px-3 rounded-lg text-xs font-semibold tabular-nums transition-colors',
               filterMode === 'all'
-                ? 'bg-indigo-600 text-white shadow-xs'
+                ? 'bg-indigo-600 text-white shadow-sm'
                 : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
             )}
           >
-            Show All ({notifications.length})
+            All ({notifications.length})
           </button>
           <button
             type="button"
@@ -371,9 +371,9 @@ export function NotificationCenter() {
               setVisibleLimit(25);
             }}
             className={cn(
-              'flex-1 min-h-[36px] px-3 rounded-lg text-xs font-bold transition-colors',
+              'flex-1 min-h-[40px] sm:min-h-[36px] px-3 rounded-lg text-xs font-semibold tabular-nums transition-colors',
               filterMode === 'unread'
-                ? 'bg-indigo-600 text-white shadow-xs'
+                ? 'bg-indigo-600 text-white shadow-sm'
                 : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
             )}
           >
@@ -383,13 +383,13 @@ export function NotificationCenter() {
 
         <div className="overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900 scroll-touch flex-1 min-h-0">
           {filteredNotifications.length === 0 ? (
-            <div className="p-12 text-center text-slate-500 dark:text-slate-400">
-              <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center mx-auto mb-4">
-                <CheckCircle className="h-6 w-6 text-emerald-600 dark:text-emerald-400" />
+            <div className="p-8 sm:p-10 text-center text-slate-500 dark:text-slate-400">
+              <div className="w-11 h-11 rounded-2xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center mx-auto mb-3">
+                <CheckCircle className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
               </div>
-              <p className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+              <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                 {filterMode === 'unread' && notifications.length > 0
-                  ? 'All notifications read'
+                  ? 'All caught up'
                   : t('no_notifications')}
               </p>
             </div>
@@ -468,7 +468,7 @@ export function NotificationCenter() {
                         }}
                         title="Mark as read"
                         aria-label={`Mark ${n.title} as read`}
-                        className="h-9 w-9 rounded-lg flex items-center justify-center text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:text-slate-400 dark:hover:text-emerald-400 dark:hover:bg-emerald-950/50 transition-colors shrink-0"
+                        className="h-10 w-10 min-h-[40px] min-w-[40px] rounded-lg flex items-center justify-center text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:text-slate-400 dark:hover:text-emerald-400 dark:hover:bg-emerald-950/50 transition-colors shrink-0"
                       >
                         <Check className="h-4 w-4" />
                       </button>
@@ -484,7 +484,7 @@ export function NotificationCenter() {
                   variant="outline"
                   size="sm"
                   onClick={() => setVisibleLimit((prev) => prev + 50)}
-                  className="w-full min-h-[40px] rounded-xl text-xs font-bold"
+                  className="w-full min-h-[44px] sm:min-h-[40px] rounded-xl text-xs font-semibold tabular-nums"
                 >
                   Show More ({filteredNotifications.length - displayedNotifications.length} remaining)
                 </Button>
@@ -518,7 +518,7 @@ export function NotificationCenter() {
         {unreadCount > 0 && (
           <span className="absolute top-1.5 right-1 sm:right-1.5 flex h-4 min-w-[1rem] px-0.5 shrink-0">
             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
-            <span className="relative inline-flex rounded-full h-4 min-w-[1rem] px-1 bg-rose-600 text-[10px] text-white font-bold items-center justify-center">
+            <span className="relative inline-flex rounded-full h-4 min-w-[1rem] px-1 bg-rose-600 text-[10px] text-white font-bold items-center justify-center tabular-nums">
               {unreadCount > 99 ? '99+' : unreadCount}
             </span>
           </span>

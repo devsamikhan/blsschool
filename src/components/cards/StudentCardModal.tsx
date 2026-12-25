@@ -133,7 +133,7 @@ export function StudentAvatar({
       {avatarElement}
       <span
         title="No photo — using monogram"
-        className="absolute -bottom-1 -right-1 h-4 w-4 rounded-full bg-amber-100 dark:bg-amber-950 border border-amber-300 dark:border-amber-700 flex items-center justify-center shadow-xs"
+        className="absolute -bottom-1 -right-1 h-4 w-4 rounded-full bg-amber-100 dark:bg-amber-950 border border-amber-300 dark:border-amber-700 flex items-center justify-center shadow-sm"
       >
         <Camera className="h-2.5 w-2.5 text-amber-700 dark:text-amber-300" />
       </span>
@@ -266,7 +266,7 @@ export function StudentIdCardFront({
           {classOrDesig}
         </span>
         <span
-          className="shrink-0 rounded-full bg-white px-2 sm:px-2.5 py-0.5 text-[9px] sm:text-[10px] font-extrabold tracking-wider shadow-xs"
+          className="shrink-0 rounded-full bg-white px-2 sm:px-2.5 py-0.5 text-[9px] sm:text-[10px] font-extrabold tracking-wider shadow-sm"
           style={{ color: theme.accent }}
         >
           {theme.label}
@@ -284,7 +284,7 @@ export function StudentIdCardFront({
           name={card.name}
           src={card.profilePic}
           className={cn(
-            'rounded-xl border-2 shadow-xs',
+            'rounded-xl border-2 shadow-sm',
             compact
               ? 'w-11 h-[56px] text-xs'
               : 'w-[52px] h-[64px] sm:w-[66px] sm:h-[82px] text-sm sm:text-base'
@@ -1304,13 +1304,13 @@ export function StudentCardModal({
 
   const modalSubtitle =
     isSingle && primaryCard
-      ? `Reg No: ${primaryRegNo} • Both-Sided CR80 + ISO-18004 QR`
-      : `Both-Sided CR80 Studio • ${printLayoutMode === 'fold_pair' ? 'Fold Pairs (4/page)' : 'Duplex 2-Sided (8/page)'}`;
+      ? `Reg No: ${primaryRegNo} · CR80 Front & Back`
+      : `${printLayoutMode === 'fold_pair' ? 'Fold Pairs (4/page)' : 'Duplex 2-Sided (8/page)'}`;
 
   const modalFooter = (
     <div
       className={cn(
-        'grid gap-2',
+        'grid gap-2 min-w-0',
         isSingle ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'
       )}
     >
@@ -1396,12 +1396,12 @@ export function StudentCardModal({
       <div className="space-y-3.5 min-w-0">
         {/* Missing Reg No Warning Banner */}
         {missingRegNoCount > 0 && (
-          <div className="flex items-center gap-2 rounded-xl border border-amber-200 dark:border-amber-800/80 bg-amber-50/90 dark:bg-amber-950/35 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+          <div className="flex items-center gap-2 rounded-xl border border-amber-200 dark:border-amber-800/80 bg-amber-50/90 dark:bg-amber-950/35 px-3 py-2 text-xs text-amber-800 dark:text-amber-200 min-w-0">
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-            <span>
+            <span className="min-w-0 break-words tabular-nums">
               {isSingle
-                ? 'Missing Reg No on this profile — QR encodes fallback ID until Reg No is assigned.'
-                : `${missingRegNoCount} student${missingRegNoCount > 1 ? 's are' : ' is'} missing Reg No — QR encodes fallback ID.`}
+                ? 'Missing Reg No — QR uses fallback ID.'
+                : `${missingRegNoCount} missing Reg No — QR uses fallback ID.`}
             </span>
           </div>
         )}
@@ -1450,7 +1450,7 @@ export function StudentCardModal({
                 className={cn(
                   'min-h-[44px] px-3 rounded-lg text-xs font-bold transition-colors text-center truncate',
                   printLayoutMode === 'fold_pair'
-                    ? 'bg-indigo-600 text-white shadow-xs'
+                    ? 'bg-indigo-600 text-white shadow-sm'
                     : 'text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
                 )}
               >
@@ -1464,7 +1464,7 @@ export function StudentCardModal({
                 className={cn(
                   'min-h-[44px] px-3 rounded-lg text-xs font-bold transition-colors text-center truncate',
                   printLayoutMode === 'duplex_sheet'
-                    ? 'bg-indigo-600 text-white shadow-xs'
+                    ? 'bg-indigo-600 text-white shadow-sm'
                     : 'text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
                 )}
               >
@@ -1474,10 +1474,10 @@ export function StudentCardModal({
           </div>
 
           {printLayoutMode === 'duplex_sheet' && (
-            <div className="flex items-center gap-2 rounded-lg border border-indigo-200 dark:border-indigo-800/80 bg-indigo-50/90 dark:bg-indigo-950/50 px-3 py-2 text-xs text-indigo-900 dark:text-indigo-200">
+            <div className="flex items-center gap-2 rounded-lg border border-indigo-200 dark:border-indigo-800/80 bg-indigo-50/90 dark:bg-indigo-950/50 px-3 py-2 text-xs text-indigo-900 dark:text-indigo-200 min-w-0">
               <Printer className="h-3.5 w-3.5 shrink-0 text-indigo-700 dark:text-indigo-300" />
-              <span>
-                <strong>Flip on Long Edge (2-Sided A4)</strong> — Back sheets are auto-mirrored for exact front-to-back alignment.
+              <span className="min-w-0 break-words">
+                <strong>Flip on Long Edge</strong> — backs auto-mirrored.
               </span>
             </div>
           )}
@@ -1605,7 +1605,7 @@ export function StudentCardModal({
                     className={cn(
                       'min-h-[44px] rounded-lg text-xs font-bold transition-colors',
                       mobileSideTab === tab.id
-                        ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
+                        ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-sm'
                         : 'text-slate-700 dark:text-slate-200'
                     )}
                   >
@@ -1638,7 +1638,7 @@ export function StudentCardModal({
                     className={cn(
                       'min-h-[44px] px-3.5 rounded-lg text-xs font-bold transition-colors',
                       desktopSideTab === tab.id
-                        ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
+                        ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-sm'
                         : 'text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
                     )}
                   >
@@ -1647,8 +1647,8 @@ export function StudentCardModal({
                 ))}
               </div>
 
-              <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                CR80 ISO-7810 (85.6 × 53.98 mm)
+              <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                CR80 (85.6 × 53.98 mm)
               </span>
             </div>
 
@@ -1714,11 +1714,11 @@ export function StudentCardModal({
                     <button
                       type="button"
                       onClick={() => setIsCardFlipped((f) => !f)}
-                      className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 shadow-xs hover:border-indigo-300 transition-colors"
+                      className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 shadow-sm hover:border-indigo-300 transition-colors"
                     >
                       <FlipHorizontal2 className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
                       <span>
-                        Tap card to flip Front ↔ Back ({isCardFlipped ? 'Showing Back QR' : 'Showing Front'})
+                        Flip to {isCardFlipped ? 'Front' : 'Back QR'}
                       </span>
                     </button>
                   </div>
@@ -1762,7 +1762,7 @@ export function StudentCardModal({
                   </div>
                   <div className="space-y-1.5 min-w-0">
                     <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300 px-1">
-                      Back Side (ISO-18004 QR)
+                      Back Side (QR)
                     </div>
                     <StudentIdCardBack card={primaryCard} />
                   </div>
@@ -1812,7 +1812,7 @@ export function StudentCardModal({
                     className={cn(
                       'min-h-[44px] px-3 rounded-lg text-xs font-bold transition-colors',
                       batchViewTab === tab.id
-                        ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
+                        ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 shadow-sm'
                         : 'text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
                     )}
                   >
@@ -1825,7 +1825,7 @@ export function StudentCardModal({
                 <SearchBar
                   value={batchSearch}
                   onChange={setBatchSearch}
-                  placeholder="Filter batch by name, Reg No, father, phone..."
+                  placeholder="Filter name, Reg No, phone..."
                   ariaLabel="Filter batch cards by name, Reg No, or phone"
                   clearOnEscape
                   showResultCount
@@ -1838,10 +1838,10 @@ export function StudentCardModal({
 
             {/* Filtered Count & Print/Download Scope Selector */}
             {isBatchFiltered && (
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-indigo-200 dark:border-indigo-800/80 bg-indigo-50/70 dark:bg-indigo-950/35 px-3 py-2 text-xs">
-                <span className="font-semibold text-indigo-950 dark:text-indigo-100">
-                  Showing <strong>{filteredBatchCards.length}</strong> of{' '}
-                  <strong>{cards.length}</strong> selected cards
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-indigo-200 dark:border-indigo-800/80 bg-indigo-50/70 dark:bg-indigo-950/35 px-3 py-2 text-xs min-w-0">
+                <span className="font-semibold text-indigo-950 dark:text-indigo-100 tabular-nums">
+                  <strong>{filteredBatchCards.length}</strong> of{' '}
+                  <strong>{cards.length}</strong> cards
                 </span>
                 <div
                   role="group"
@@ -1854,9 +1854,9 @@ export function StudentCardModal({
                     disabled={filteredBatchCards.length === 0}
                     aria-pressed={batchExportScope === 'filtered'}
                     className={cn(
-                      'min-h-[44px] px-2.5 rounded-md text-xs font-bold transition-colors disabled:opacity-50',
+                      'min-h-[44px] px-2.5 rounded-md text-xs font-bold transition-colors disabled:opacity-50 tabular-nums',
                       batchExportScope === 'filtered'
-                        ? 'bg-indigo-600 text-white shadow-xs'
+                        ? 'bg-indigo-600 text-white shadow-sm'
                         : 'text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
                     )}
                   >
@@ -1867,9 +1867,9 @@ export function StudentCardModal({
                     onClick={() => setBatchExportScope('all')}
                     aria-pressed={batchExportScope === 'all'}
                     className={cn(
-                      'min-h-[44px] px-2.5 rounded-md text-xs font-bold transition-colors',
+                      'min-h-[44px] px-2.5 rounded-md text-xs font-bold transition-colors tabular-nums',
                       batchExportScope === 'all'
-                        ? 'bg-indigo-600 text-white shadow-xs'
+                        ? 'bg-indigo-600 text-white shadow-sm'
                         : 'text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
                     )}
                   >
@@ -1881,16 +1881,17 @@ export function StudentCardModal({
 
             {/* Batch Sheet Paginator when filtered cards > 8 */}
             {totalSheets > 1 && (
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-xs">
-                <span className="font-bold text-slate-700 dark:text-slate-200">
-                  Sheet {clampedSheet} of {totalSheets}{' '}
-                  <span className="text-slate-600 dark:text-slate-300 font-normal">
-                    (Cards {(clampedSheet - 1) * CARDS_PER_SHEET + 1}–
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-xs min-w-0">
+                <span className="font-bold text-slate-700 dark:text-slate-200 min-w-0 truncate tabular-nums">
+                  Sheet {clampedSheet}/{totalSheets}
+                  <span className="hidden sm:inline text-slate-500 dark:text-slate-400 font-normal">
+                    {' '}
+                    ({(clampedSheet - 1) * CARDS_PER_SHEET + 1}–
                     {Math.min(clampedSheet * CARDS_PER_SHEET, filteredBatchCards.length)} of{' '}
                     {filteredBatchCards.length})
                   </span>
                 </span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 shrink-0">
                   <Button
                     type="button"
                     variant="outline"
@@ -1920,7 +1921,7 @@ export function StudentCardModal({
             {/* Studio Mat Grid */}
             {sheetCards.length === 0 ? (
               <div className="py-8 text-center text-xs text-slate-600 dark:text-slate-300 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">
-                No cards in this batch matched "{batchSearch}".
+                No cards match &ldquo;{batchSearch}&rdquo;.
               </div>
             ) : (
               <div className="bg-slate-100/90 dark:bg-slate-950/60 p-2 sm:p-3 rounded-2xl space-y-3">

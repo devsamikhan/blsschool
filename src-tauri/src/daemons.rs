@@ -102,20 +102,20 @@ fn get_or_init_lan_pairing_secret(conn: &Connection) -> String {
     generated
 }
 
-fn is_strict_lan_auth_required(conn: &Connection) -> bool {
-    if matches!(
-        std::env::var("BLS_REQUIRE_LAN_AUTH").as_deref(),
-        Ok("true" | "1")
-    ) {
-        return true;
-    }
-    conn.query_row(
-        "SELECT value FROM node_metadata WHERE key = 'require_lan_auth'",
-        [],
-        |row| row.get::<_, String>(0),
-    )
-    .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1"))
-    .unwrap_or(false)
+fn is_strict_lan_auth_required(_conn: &Connection) -> bool {
+    // Fail-closed by default: require HMAC-SHA256 SignedEnvelope authentication
+    // for all LAN mutation/sync packets unless explicitly disabled for local dev.
+    let dev_disable = std::env::var("BLS_ALLOW_UNSIGNED_LAN_DEV")
+        .ok()
+        .map(|v| v.trim().to_ascii_lowercase());
+    !matches!(dev_disable.as_deref(), Some("true" | "1"))
+}
+
+fn is_strict_lan_auth_enabled_env_only() -> bool {
+    let dev_disable = std::env::var("BLS_ALLOW_UNSIGNED_LAN_DEV")
+        .ok()
+        .map(|v| v.trim().to_ascii_lowercase());
+    !matches!(dev_disable.as_deref(), Some("true" | "1"))
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -418,6 +418,9 @@ impl RoleDaemonManager {
                                                     };
                                                     let maybe_bytes = if !pairing_secret.is_empty() {
                                                         wrap_signed_lan_packet(&pairing_secret, &resp)
+                                                    } else if strict_auth {
+                                                        println!("[LAN Mesh] Refused to transmit unsigned BatchResponse while strict LAN auth is enabled.");
+                                                        None
                                                     } else {
                                                         serde_json::to_vec(&resp).ok()
                                                     };
@@ -562,9 +565,12 @@ impl RoleDaemonManager {
             .ok()
             .map(|conn| get_or_init_lan_pairing_secret(&conn))
             .unwrap_or_default();
+        let strict_auth = is_strict_lan_auth_enabled_env_only();
         let bytes = if !pairing_secret.is_empty() {
             wrap_signed_lan_packet(&pairing_secret, &packet)
                 .ok_or_else(|| "Failed to sign LAN delta envelope".to_string())?
+        } else if strict_auth {
+            return Err("Refusing to broadcast unsigned LAN delta while strict LAN auth is enabled.".to_string());
         } else {
             serde_json::to_vec(&packet).map_err(|e| e.to_string())?
         };
@@ -611,8 +617,12 @@ impl RoleDaemonManager {
             .ok()
             .map(|conn| get_or_init_lan_pairing_secret(&conn))
             .unwrap_or_default();
+        let strict_auth = is_strict_lan_auth_enabled_env_only();
         let maybe_bytes = if !pairing_secret.is_empty() {
             wrap_signed_lan_packet(&pairing_secret, &packet)
+        } else if strict_auth {
+            println!("[LAN Mesh] Refused to send unsigned SyncPullRequest while strict LAN auth is enabled.");
+            None
         } else {
             serde_json::to_vec(&packet).ok()
         };
@@ -673,5 +683,23 @@ mod tests {
         // Replayed/stale timestamp (> 300s) rejected
         assert!(!verify_lan_payload(secret, now, payload, &tag, now + 301));
         assert!(!verify_lan_payload(secret, now, payload, &tag, now - 301));
+    }
+
+    #[test]
+    fn test_strict_lan_auth_defaults_on_and_rejects_empty_secret() {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        let _ = conn.execute(
+            "CREATE TABLE node_metadata (key TEXT PRIMARY KEY, value TEXT)",
+            [],
+        );
+        // Even if legacy DB metadata sets require_lan_auth=false, fail-closed stays ON.
+        let _ = conn.execute(
+            "INSERT INTO node_metadata (key, value) VALUES ('require_lan_auth', 'false')",
+            [],
+        );
+        std::env::remove_var("BLS_ALLOW_UNSIGNED_LAN_DEV");
+        assert!(is_strict_lan_auth_required(&conn));
+        // Empty secret must never verify SignedEnvelope packets.
+        assert!(!verify_lan_payload("", 1_797_700_000, "{}", "deadbeef", 1_797_700_000));
     }
 }

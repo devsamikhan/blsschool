@@ -787,7 +787,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
           studentName: fee.studentName,
           regNo: regNoLabel,
           className: fee.className,
-          fatherName: fatherNameLabel,
+          fatherName: fatherLabel,
           periodLabel: `${fee.month} ${fee.year}`,
           referenceNo,
           status: fee.status,
@@ -874,7 +874,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
         isOpen={false}
         onClose={onClose}
         title="Financial Challan & Receipt"
-        subtitle="2-Part A4 (2×A5 School & Parent Copy) & 80mm POS Slip"
+        subtitle="2×A5 Challan, A4 Receipt & 80mm Slip"
         maxWidth="2xl"
       >
         {null}
@@ -1432,7 +1432,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
       isOpen={isOpen}
       onClose={onClose}
       title="Financial Challan & Receipt"
-      subtitle="2-Part A4 (2×A5 School & Parent Copy) & 80mm POS Slip"
+      subtitle="2×A5 Challan, A4 Receipt & 80mm Slip"
       maxWidth="2xl"
     >
       <div className="space-y-4 min-w-0">
@@ -1441,36 +1441,38 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
           <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 min-w-0 break-words">
             Student: <strong className="text-slate-900 dark:text-white">{fee.studentName}</strong> &bull; {fee.month} {fee.year}
           </span>
-          <div className="inline-flex w-full sm:w-auto bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 shrink-0">
+          <div className="inline-flex w-full sm:w-auto bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 shrink-0 gap-1">
             <button
               type="button"
               onClick={() => setPrintMode('challan3')}
               className={cn(
-                'flex-1 sm:flex-initial min-h-[44px] h-10 px-2.5 sm:px-3 rounded-lg text-xs font-semibold transition-all',
+                'flex-1 sm:flex-initial min-h-[44px] px-2.5 sm:px-3 rounded-lg text-xs font-semibold transition-all whitespace-nowrap',
                 printMode === 'challan3'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               )}
             >
-              2-Part A4 (2×A5)
+              <span className="sm:hidden">2×A5</span>
+              <span className="hidden sm:inline">2-Part A4 (2×A5)</span>
             </button>
             <button
               type="button"
               onClick={() => setPrintMode('a4receipt')}
               className={cn(
-                'flex-1 sm:flex-initial min-h-[44px] h-10 px-2.5 sm:px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5',
+                'flex-1 sm:flex-initial min-h-[44px] px-2.5 sm:px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap',
                 printMode === 'a4receipt'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               )}
             >
-              <FileText className="h-3.5 w-3.5 shrink-0" /> A4 Receipt
+              <FileText className="h-3.5 w-3.5 shrink-0" />
+              <span>A4<span className="hidden sm:inline"> Receipt</span></span>
             </button>
             <button
               type="button"
               onClick={() => setPrintMode('thermal')}
               className={cn(
-                'flex-1 sm:flex-initial min-h-[44px] h-10 px-2.5 sm:px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5',
+                'flex-1 sm:flex-initial min-h-[44px] px-2.5 sm:px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 whitespace-nowrap',
                 printMode === 'thermal'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -1525,10 +1527,10 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
         </div>
 
         {/* Sticky Footer Actions */}
-        <div className="sticky bottom-0 z-10 -mx-3.5 sm:-mx-6 px-3.5 sm:px-6 pt-3 pb-1 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-t border-slate-200 dark:border-slate-800 space-y-2.5 no-print">
+        <div className="sticky bottom-0 z-10 -mx-3.5 sm:-mx-6 px-3.5 sm:px-6 pt-3 pb-1 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-t border-slate-200 dark:border-slate-800 space-y-2.5 no-print min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
             <span className="truncate">
-              Accounts Helpline: <strong className="font-mono">{accountsPhoneFormatted}</strong>
+              Helpline: <strong className="font-mono tabular-nums">{accountsPhoneFormatted}</strong>
             </span>
             {(() => {
               const helpMsg = `Assalam-o-Alaikum, I need help regarding fee challan ${challanRef} for ${fee.studentName} (${regNoLabel}) — ${fee.month} ${fee.year} (Balance: Rs ${computedBalance.toLocaleString()}).`;
@@ -1549,10 +1551,10 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
                       recipientName: 'Accounts Office',
                     })
                   }
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-bold hover:bg-emerald-100 dark:hover:bg-emerald-900/50 shrink-0"
+                  className="inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-[36px] px-3 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors shrink-0"
                 >
                   <MessageCircle className="h-3.5 w-3.5 shrink-0" />
-                  WhatsApp Accounts Help
+                  WhatsApp Help
                 </a>
               );
             })()}

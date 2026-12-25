@@ -748,7 +748,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
         <Button
           variant="secondary"
           size="sm"
-          className="shrink-0 min-h-[36px] md:min-h-[28px] text-xs"
+          className="shrink-0 min-h-[44px] md:min-h-[28px] text-xs"
           onClick={() => applyPreset('all')}
         >
           View All Time
@@ -757,7 +757,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
         <Button
           variant="secondary"
           size="sm"
-          className="shrink-0 min-h-[36px] md:min-h-[28px] text-xs"
+          className="shrink-0 min-h-[44px] md:min-h-[28px] text-xs"
           onClick={() => void refresh()}
           disabled={isLoading}
         >
@@ -894,7 +894,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                   type="date"
                   value={fromDate}
                   onChange={(e) => setDateRange(e.target.value, toDate)}
-                  className="w-full sm:w-40 tabular-nums"
+                  className="w-full sm:w-40 min-h-[44px] md:min-h-[36px] tabular-nums"
                 />
               </div>
               <div className="space-y-1 min-w-0">
@@ -906,7 +906,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                   type="date"
                   value={toDate}
                   onChange={(e) => setDateRange(fromDate, e.target.value)}
-                  className="w-full sm:w-40 tabular-nums"
+                  className="w-full sm:w-40 min-h-[44px] md:min-h-[36px] tabular-nums"
                 />
               </div>
             </div>
@@ -915,7 +915,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
               <Button
                 variant={fromDate === thisMonthStart && toDate === todayYmd ? 'default' : 'secondary'}
                 size="sm"
-                className="min-h-[40px] md:min-h-[32px] text-xs"
+                className="min-h-[44px] md:min-h-[32px] text-xs"
                 onClick={() => applyPreset('month')}
               >
                 This Month
@@ -925,7 +925,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                   fromDate === thisQuarterStart && toDate === todayYmd ? 'default' : 'secondary'
                 }
                 size="sm"
-                className="min-h-[40px] md:min-h-[32px] text-xs"
+                className="min-h-[44px] md:min-h-[32px] text-xs"
                 onClick={() => applyPreset('quarter')}
               >
                 This Quarter
@@ -937,7 +937,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                     key={fy.id}
                     variant={active ? 'default' : 'secondary'}
                     size="sm"
-                    className="min-h-[40px] md:min-h-[32px] text-xs"
+                    className="min-h-[44px] md:min-h-[32px] text-xs"
                     onClick={() => setDateRange(fy.start_date, fy.end_date)}
                   >
                     {fy.name}
@@ -947,7 +947,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
               <Button
                 variant={isAllTimeRange ? 'default' : 'secondary'}
                 size="sm"
-                className="min-h-[40px] md:min-h-[32px] text-xs"
+                className="min-h-[44px] md:min-h-[32px] text-xs"
                 onClick={() => applyPreset('all')}
               >
                 All Time
@@ -964,7 +964,7 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
               <Button
                 variant="outline"
                 size="sm"
-                className="h-7 text-xs border-amber-300 dark:border-amber-700"
+                className="min-h-[44px] md:min-h-[28px] text-xs border-amber-300 dark:border-amber-700"
                 onClick={() => setDateRange(toDate, fromDate)}
               >
                 <ArrowLeftRight className="h-3 w-3 mr-1" />
@@ -1091,11 +1091,11 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 <Card className="min-w-0">
-                  <CardHeader className="py-3 px-4 border-b flex-row items-center justify-between space-y-0">
-                    <CardTitle className="text-sm sm:text-base text-emerald-800 dark:text-emerald-300">
+                  <CardHeader className="py-3 px-4 border-b flex-row flex-wrap items-center justify-between gap-2 space-y-0">
+                    <CardTitle className="text-sm sm:text-base text-emerald-800 dark:text-emerald-300 min-w-0">
                       Income
                     </CardTitle>
-                    <span className="text-xs font-mono font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                    <span className="text-xs font-mono font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap">
                       {formatMoney(totalIncome, currency)}
                     </span>
                   </CardHeader>
@@ -1181,11 +1181,11 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                 </Card>
 
                 <Card className="min-w-0">
-                  <CardHeader className="py-3 px-4 border-b flex-row items-center justify-between space-y-0">
-                    <CardTitle className="text-sm sm:text-base text-rose-800 dark:text-rose-300">
+                  <CardHeader className="py-3 px-4 border-b flex-row flex-wrap items-center justify-between gap-2 space-y-0">
+                    <CardTitle className="text-sm sm:text-base text-rose-800 dark:text-rose-300 min-w-0">
                       Expenses
                     </CardTitle>
-                    <span className="text-xs font-mono font-semibold text-rose-700 dark:text-rose-400 tabular-nums">
+                    <span className="text-xs font-mono font-semibold text-rose-700 dark:text-rose-400 tabular-nums whitespace-nowrap">
                       {formatMoney(totalExpense, currency)}
                     </span>
                   </CardHeader>
@@ -1377,11 +1377,11 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 <Card className="min-w-0">
-                  <CardHeader className="py-3 px-4 border-b flex-row items-center justify-between space-y-0">
-                    <CardTitle className="text-sm sm:text-base text-sky-800 dark:text-sky-300">
+                  <CardHeader className="py-3 px-4 border-b flex-row flex-wrap items-center justify-between gap-2 space-y-0">
+                    <CardTitle className="text-sm sm:text-base text-sky-800 dark:text-sky-300 min-w-0">
                       Assets
                     </CardTitle>
-                    <span className="text-xs font-mono font-semibold tabular-nums">
+                    <span className="text-xs font-mono font-semibold tabular-nums whitespace-nowrap">
                       {formatMoney(totalAssets, currency)}
                     </span>
                   </CardHeader>
@@ -1468,11 +1468,11 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
 
                 <div className="space-y-4 min-w-0">
                   <Card className="min-w-0">
-                    <CardHeader className="py-3 px-4 border-b flex-row items-center justify-between space-y-0">
-                      <CardTitle className="text-sm sm:text-base text-amber-800 dark:text-amber-300">
+                    <CardHeader className="py-3 px-4 border-b flex-row flex-wrap items-center justify-between gap-2 space-y-0">
+                      <CardTitle className="text-sm sm:text-base text-amber-800 dark:text-amber-300 min-w-0">
                         Liabilities
                       </CardTitle>
-                      <span className="text-xs font-mono font-semibold tabular-nums">
+                      <span className="text-xs font-mono font-semibold tabular-nums whitespace-nowrap">
                         {formatMoney(totalLiabilities, currency)}
                       </span>
                     </CardHeader>
@@ -1558,12 +1558,12 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                   </Card>
 
                   <Card className="min-w-0">
-                    <CardHeader className="py-3 px-4 border-b flex-row items-center justify-between space-y-0">
-                      <CardTitle className="text-sm sm:text-base text-purple-800 dark:text-purple-300">
+                    <CardHeader className="py-3 px-4 border-b flex-row flex-wrap items-center justify-between gap-2 space-y-0">
+                      <CardTitle className="text-sm sm:text-base text-purple-800 dark:text-purple-300 min-w-0">
                         Equity &amp; Surplus
                       </CardTitle>
                       <span
-                        className={`text-xs font-mono font-semibold tabular-nums ${
+                        className={`text-xs font-mono font-semibold tabular-nums whitespace-nowrap ${
                           totalEquityAndSurplus < 0 ? 'text-rose-700 dark:text-rose-400' : ''
                         }`}
                       >
@@ -2256,9 +2256,9 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                                 variant="outline"
                                 className={`text-[10px] ${
                                   row.bucket === '90+'
-                                    ? 'border-rose-300 text-rose-700 dark:border-rose-800 dark:text-rose-300'
+                                    ? 'border-rose-300 text-rose-700 dark:border-rose-800 dark:bg-rose-950/30 dark:text-rose-300'
                                     : row.bucket === '61-90'
-                                      ? 'border-amber-300 text-amber-700 dark:border-amber-800 dark:text-amber-300'
+                                      ? 'border-amber-300 text-amber-700 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300'
                                       : ''
                                 }`}
                               >
@@ -2359,9 +2359,9 @@ export const FinancialStatementsPanel: React.FC<FinancialStatementsPanelProps> =
                                 variant="outline"
                                 className={`text-[10px] ${
                                   row.bucket === '90+'
-                                    ? 'border-rose-300 text-rose-700 dark:border-rose-800 dark:text-rose-300'
+                                    ? 'border-rose-300 text-rose-700 dark:border-rose-800 dark:bg-rose-950/30 dark:text-rose-300'
                                     : row.bucket === '61-90'
-                                      ? 'border-amber-300 text-amber-700 dark:border-amber-800 dark:text-amber-300'
+                                      ? 'border-amber-300 text-amber-700 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300'
                                       : ''
                                 }`}
                               >

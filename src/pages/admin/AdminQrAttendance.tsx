@@ -327,52 +327,56 @@ export function AdminQrAttendance() {
 
   if (isLoading) {
     return (
-      <div className="space-y-6 animate-pulse pb-16">
-        <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      <div className="space-y-4 sm:space-y-5 animate-pulse pb-16 min-w-0">
+        <Skeleton className="h-20 w-full rounded-2xl" />
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
           {[1, 2, 3, 4].map((i) => (
-            <Skeleton key={i} className="h-24 rounded-2xl" />
+            <Skeleton key={i} className="h-20 sm:h-24 rounded-2xl" />
           ))}
         </div>
-        <Skeleton className="h-96 w-full rounded-2xl" />
+        <Skeleton className="h-80 w-full rounded-2xl" />
       </div>
     );
   }
 
   return (
-    <div className="space-y-6 pb-16 lg:pb-8 min-w-0">
+    <div className="space-y-4 sm:space-y-5 pb-16 lg:pb-8 min-w-0">
       {/* Header */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div className="min-w-0">
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 mb-2">
-            <QrCode className="h-3.5 w-3.5 shrink-0" />
-            School Gate QR Kiosk
-          </span>
-          <h1 className="text-xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight break-words">
-            Gate QR &amp; Barcode Attendance
-          </h1>
-          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
-            Fast morning gate check-in using Phone/Webcam QR or USB 2D Barcode Scanner with real-time class progress.
-          </p>
-          <div className="mt-2 inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/70 text-[11px] font-semibold text-indigo-800 dark:text-indigo-200">
-            <Clock className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-            <span>
-              Morning Window: {ATTENDANCE_WINDOW_START_LABEL} – {ATTENDANCE_WINDOW_END_LABEL}
-            </span>
-            <span className="text-indigo-600/80 dark:text-indigo-300/80">
-              &bull;{' '}
-              {windowState.isAfterCutoff
-                ? '09:30 AM cutoff reached — staged for Principal approval'
-                : windowState.isOpen
-                ? `${windowState.minutesRemaining} min remaining before Principal approval`
-                : `Closed — opens at ${ATTENDANCE_WINDOW_START_LABEL}`}
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+              Gate QR Attendance
+            </h1>
+            <span
+              className={cn(
+                'inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-semibold whitespace-nowrap',
+                windowState.isAfterCutoff
+                  ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300'
+                  : windowState.isOpen
+                  ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+              )}
+            >
+              <Clock className="h-3 w-3 shrink-0" />
+              <span>
+                {ATTENDANCE_WINDOW_START_LABEL} – {ATTENDANCE_WINDOW_END_LABEL}
+              </span>
+              <span aria-hidden="true">&middot;</span>
+              <span>
+                {windowState.isAfterCutoff
+                  ? 'Cutoff reached'
+                  : windowState.isOpen
+                  ? `${windowState.minutesRemaining}m left`
+                  : 'Closed'}
+              </span>
             </span>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto justify-stretch sm:justify-end shrink-0">
-          <div className="min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center sm:justify-start gap-2 text-xs font-bold text-slate-800 dark:text-slate-100 flex-1 sm:flex-initial">
-            <CalendarIcon className="h-4 w-4 text-emerald-600 shrink-0" />
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full lg:w-auto shrink-0">
+          <div className="min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 flex-1 sm:flex-initial whitespace-nowrap">
+            <CalendarIcon className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span className="font-mono">{today}</span>
           </div>
 
@@ -384,9 +388,9 @@ export function AdminQrAttendance() {
               void loadGateData();
             }}
             disabled={isRefreshing}
-            className="min-h-[44px] px-3.5 rounded-xl text-xs font-semibold flex-1 sm:flex-initial justify-center"
+            className="min-h-[44px] px-3.5 rounded-xl text-xs font-semibold flex-1 sm:flex-initial justify-center whitespace-nowrap"
           >
-            <RefreshCw className={cn('h-3.5 w-3.5 mr-1.5', isRefreshing && 'animate-spin')} />
+            <RefreshCw className={cn('h-3.5 w-3.5 mr-1.5 shrink-0', isRefreshing && 'animate-spin')} />
             Refresh
           </Button>
 
@@ -396,29 +400,29 @@ export function AdminQrAttendance() {
               if (!ensureWindowOpen()) return;
               setIsModalScannerOpen(true);
             }}
-            className="min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shadow-sm inline-flex items-center gap-1.5 w-full sm:w-auto justify-center"
+            className="min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm inline-flex items-center gap-1.5 w-full sm:w-auto justify-center whitespace-nowrap"
           >
             <Maximize2 className="h-3.5 w-3.5 shrink-0" />
-            <span>Fullscreen Scanner</span>
+            <span>Fullscreen Scan</span>
           </Button>
         </div>
       </div>
 
       {/* Closed Hours Banner */}
       {!windowState.isOpen && (
-        <div className="rounded-2xl border border-rose-200 dark:border-rose-800/80 bg-rose-50/90 dark:bg-rose-950/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
-          <div className="flex items-start sm:items-center gap-3 min-w-0">
-            <div className="h-10 w-10 rounded-xl bg-rose-100 dark:bg-rose-900/50 text-rose-700 dark:text-rose-300 flex items-center justify-center shrink-0">
-              <Lock className="h-5 w-5" />
+        <div className="rounded-2xl border border-rose-200 dark:border-rose-800/80 bg-rose-50/90 dark:bg-rose-950/30 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="h-9 w-9 rounded-xl bg-rose-100 dark:bg-rose-900/50 text-rose-700 dark:text-rose-300 flex items-center justify-center shrink-0">
+              <Lock className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <p className="text-xs font-extrabold uppercase tracking-wider text-rose-900 dark:text-rose-200">
-                Attendance Closed ({ATTENDANCE_WINDOW_START_LABEL} – {ATTENDANCE_WINDOW_END_LABEL})
+              <p className="text-xs font-bold text-rose-900 dark:text-rose-200">
+                Window Closed ({ATTENDANCE_WINDOW_START_LABEL} – {ATTENDANCE_WINDOW_END_LABEL})
               </p>
-              <p className="text-xs text-rose-800 dark:text-rose-300 mt-0.5">
+              <p className="text-xs text-rose-800 dark:text-rose-300">
                 {windowState.phase === 'before_open'
-                  ? `Gate scanning opens at ${ATTENDANCE_WINDOW_START_LABEL}. You can review today's log below.`
-                  : `Morning window ended at ${ATTENDANCE_WINDOW_END_LABEL}. Scanning and undo actions are locked until tomorrow ${ATTENDANCE_WINDOW_START_LABEL}.`}
+                  ? `Opens at ${ATTENDANCE_WINDOW_START_LABEL}.`
+                  : `Locked until ${ATTENDANCE_WINDOW_START_LABEL}.`}
               </p>
             </div>
           </div>
@@ -426,79 +430,79 @@ export function AdminQrAttendance() {
             type="button"
             variant="outline"
             onClick={() => setIsClosedDialogOpen(true)}
-            className="min-h-[44px] px-4 rounded-xl border-rose-300 dark:border-rose-700 text-rose-800 dark:text-rose-200 hover:bg-rose-100 dark:hover:bg-rose-900/40 text-xs font-bold shrink-0 w-full sm:w-auto justify-center"
+            className="min-h-[44px] px-4 rounded-xl border-rose-300 dark:border-rose-700 text-rose-800 dark:text-rose-200 hover:bg-rose-100 dark:hover:bg-rose-900/40 text-xs font-semibold shrink-0 w-full sm:w-auto justify-center whitespace-nowrap"
           >
             View Hours
           </Button>
         </div>
       )}
 
-      {/* Today's Gate Summary KPIs */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
+      {/* KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
-            <p className="text-[10px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase">
-              Active Enrolled
+            <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide truncate">
+              Enrolled
             </p>
-            <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-slate-900 dark:text-white mt-1">
+            <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-slate-900 dark:text-white mt-0.5 leading-tight">
               {gateTotals.totalEnrolled}
             </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-              Across {classes.length} classes
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate tabular-nums">
+              {classes.length} classes
             </p>
           </div>
-          <div className="h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center">
+          <div className="h-8 w-8 sm:h-10 sm:w-10 shrink-0 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center">
             <Users className="h-4 w-4 sm:h-5 sm:w-5" />
           </div>
         </div>
 
-        <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
-            <p className="text-[10px] sm:text-xs font-semibold text-emerald-600 dark:text-emerald-400 uppercase">
-              Checked-In Today
+            <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wide truncate">
+              Present
             </p>
-            <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
+            <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400 mt-0.5 leading-tight">
               {gateTotals.totalPresent}
             </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-              {gateTotals.totalQrScans} via QR / USB
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate tabular-nums">
+              {gateTotals.totalQrScans} QR/USB
             </p>
           </div>
-          <div className="h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+          <div className="h-8 w-8 sm:h-10 sm:w-10 shrink-0 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
             <CheckCircle2 className="h-4 w-4 sm:h-5 sm:w-5" />
           </div>
         </div>
 
-        <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
-            <p className="text-[10px] sm:text-xs font-semibold text-amber-600 dark:text-amber-400 uppercase">
-              Not Yet Arrived
+            <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 uppercase tracking-wide truncate">
+              Remaining
             </p>
-            <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-amber-600 dark:text-amber-400 mt-1">
+            <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-amber-600 dark:text-amber-400 mt-0.5 leading-tight">
               {gateTotals.remaining}
             </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-              Pending check-in
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate tabular-nums">
+              {Math.max(0, 100 - gateTotals.arrivalRate)}% left
             </p>
           </div>
-          <div className="h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 flex items-center justify-center">
+          <div className="h-8 w-8 sm:h-10 sm:w-10 shrink-0 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 flex items-center justify-center">
             <Clock className="h-4 w-4 sm:h-5 sm:w-5" />
           </div>
         </div>
 
-        <div className="p-3.5 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center justify-between gap-2 min-w-0">
           <div className="min-w-0">
-            <p className="text-[10px] sm:text-xs font-semibold text-indigo-600 dark:text-indigo-400 uppercase">
-              Arrival Rate
+            <p className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 uppercase tracking-wide truncate">
+              Arrival
             </p>
-            <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-indigo-600 dark:text-indigo-400 mt-1">
+            <h3 className="text-xl sm:text-2xl font-bold tabular-nums text-indigo-600 dark:text-indigo-400 mt-0.5 leading-tight">
               {gateTotals.arrivalRate}%
             </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-              {gateTotals.liveClasses} live &bull; {gateTotals.lockedClasses} locked
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate tabular-nums">
+              {gateTotals.liveClasses} live &middot; {gateTotals.lockedClasses} locked
             </p>
           </div>
-          <div className="h-9 w-9 sm:h-11 sm:w-11 shrink-0 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+          <div className="h-8 w-8 sm:h-10 sm:w-10 shrink-0 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
             <UserCheck className="h-4 w-4 sm:h-5 sm:w-5" />
           </div>
         </div>
@@ -506,7 +510,7 @@ export function AdminQrAttendance() {
 
       {/* Embedded Live Scanner Panel (kept mounted to preserve state; camera paused when Fullscreen Modal is open) */}
       {user && (
-        <div className={cn(isModalScannerOpen && 'hidden')}>
+        <div className={cn('min-w-0', isModalScannerOpen && 'hidden')}>
           <QrAttendanceScannerModal
             embedded
             isOpen={!isModalScannerOpen}
@@ -520,26 +524,21 @@ export function AdminQrAttendance() {
         </div>
       )}
 
-      {/* Class-wise Arrival Progress Bar Grid */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm space-y-4">
+      {/* Class Progress */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm space-y-3.5 min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-extrabold uppercase tracking-wider text-slate-900 dark:text-white">
-              Class-Wise Arrival Progress ({today})
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Tap a class card to filter Today&apos;s Live Check-In Log below.
-            </p>
-          </div>
+          <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+            Class Progress
+          </h2>
           {selectedClassFilter !== 'all' && (
             <Button
               type="button"
               variant="outline"
               size="sm"
               onClick={() => setSelectedClassFilter('all')}
-              className="min-h-[38px] rounded-xl text-xs font-semibold"
+              className="min-h-[44px] sm:min-h-[36px] px-3 rounded-xl text-xs font-semibold"
             >
-              Show All Classes
+              Show All
             </Button>
           )}
         </div>
@@ -547,12 +546,12 @@ export function AdminQrAttendance() {
         {classProgressList.length === 0 ? (
           <EmptyState
             topic="classes"
-            title="No Classrooms Configured"
-            description="Create classrooms before scanning student attendance."
+            title="No Classes"
+            description="Create classes before scanning attendance."
             className="py-8"
           />
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5 sm:gap-3">
             {classProgressList.map((item) => {
               const isSelected = selectedClassFilter === item.cls.id;
               return (
@@ -565,40 +564,40 @@ export function AdminQrAttendance() {
                     )
                   }
                   className={cn(
-                    'text-left p-3.5 rounded-2xl border transition-all space-y-2.5 min-h-[44px]',
+                    'text-left p-3.5 rounded-xl border transition-all space-y-2 min-h-[44px] min-w-0',
                     isSelected
-                      ? 'border-indigo-500 bg-indigo-50/40 dark:bg-indigo-950/20 ring-2 ring-indigo-500/20'
-                      : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 hover:border-emerald-400/60'
+                      ? 'border-indigo-500 bg-indigo-50/40 dark:bg-indigo-950/25 ring-2 ring-indigo-500/20'
+                      : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/30 hover:border-slate-300 dark:hover:border-slate-700'
                   )}
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center justify-between gap-2 min-w-0">
                     <span className="text-sm font-bold text-slate-900 dark:text-white truncate">
                       {item.label}
                     </span>
                     {item.status === 'locked' ? (
                       <span
                         className={cn(
-                          'px-2 py-0.5 rounded-full text-[10px] font-bold inline-flex items-center gap-1 shrink-0',
+                          'px-2 py-0.5 rounded-md text-[10px] font-bold inline-flex items-center gap-1 shrink-0 whitespace-nowrap',
                           item.approvalStatus === 'approved'
                             ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
                             : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
                         )}
                       >
-                        <Lock className="h-3 w-3" />{' '}
-                        {item.approvalStatus === 'approved' ? 'Approved' : 'Pending Principal'}
+                        <Lock className="h-3 w-3 shrink-0" />
+                        {item.approvalStatus === 'approved' ? 'Approved' : 'Approval'}
                       </span>
                     ) : item.status === 'live' ? (
-                      <span className="px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold shrink-0">
-                        Live QR
+                      <span className="px-2 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold shrink-0 whitespace-nowrap">
+                        Live
                       </span>
                     ) : (
-                      <span className="px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-[10px] font-bold shrink-0">
+                      <span className="px-2 py-0.5 rounded-md bg-slate-200/80 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-[10px] font-bold shrink-0 whitespace-nowrap">
                         Pending
                       </span>
                     )}
                   </div>
 
-                  <div className="w-full h-2.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                  <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
                     <div
                       className={cn(
                         'h-full rounded-full transition-all duration-300',
@@ -614,7 +613,7 @@ export function AdminQrAttendance() {
 
                   <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
                     <span>
-                      {item.present} / {item.enrolled} Present
+                      {item.present}/{item.enrolled} present
                     </span>
                     <span className="text-emerald-600 dark:text-emerald-400">{item.pct}%</span>
                   </div>
@@ -625,24 +624,24 @@ export function AdminQrAttendance() {
         )}
       </div>
 
-      {/* Today's Live Check-in Log (Mobile Cards + Desktop Table) */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
-              Today&apos;s Live Check-In Log ({filteredLogs.length})
+      {/* Check-In Log */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm space-y-3.5 min-w-0">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+              Check-In Log
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Real-time feed of students marked Present or Late today.
-            </p>
+            <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-bold text-slate-600 dark:text-slate-300 tabular-nums shrink-0">
+              {filteredLogs.length}
+            </span>
           </div>
 
-          <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
+          <div className="flex flex-col sm:flex-row gap-2 w-full md:w-auto min-w-0">
             <select
               aria-label="Filter log by class"
               value={selectedClassFilter}
               onChange={(e) => setSelectedClassFilter(e.target.value)}
-              className="min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+              className="min-h-[44px] w-full sm:w-44 min-w-0 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none"
             >
               <option value="all">All Classes</option>
               {classes.map((c) => (
@@ -655,14 +654,14 @@ export function AdminQrAttendance() {
             <SearchBar
               value={logSearch}
               onChange={setLogSearch}
-              placeholder="Search name, RegNo, ID, class, phone..."
+              placeholder="Search student, ID, class..."
               ariaLabel="Search today's check-in log"
               accentColor="emerald"
               enableShortcut
               showResultCount
               resultCount={filteredLogs.length}
               totalCount={checkInLogs.length}
-              className="w-full sm:w-72"
+              className="w-full sm:w-64 md:w-72 min-w-0"
             />
           </div>
         </div>
@@ -671,8 +670,8 @@ export function AdminQrAttendance() {
           <EmptyState
             topic="attendance"
             icon={QrCode}
-            title="No Check-Ins Recorded Yet"
-            description="Scan a student QR card or enter a RegNo above to begin today’s gate check-in log."
+            title="No Check-Ins"
+            description="Scan a QR card or enter a RegNo to log arrivals."
             className="py-8"
           />
         ) : (
@@ -682,25 +681,35 @@ export function AdminQrAttendance() {
               {filteredLogs.map((row) => {
                 const key = `${row.classId}-${row.studentId}`;
                 return (
-                  <div key={key} className="py-3 flex items-center justify-between gap-2">
+                  <div key={key} className="py-3 flex items-center justify-between gap-2.5 min-w-0">
                     <div className="min-w-0 flex-1">
-                      <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                        {row.studentName}
-                      </p>
-                      <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        <span className="font-mono">{row.regNo || 'STU'}</span>
-                        <span>&bull;</span>
-                        <span>{row.classLabel}</span>
-                        {row.checkInTime && (
-                          <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
-                            &bull; {row.checkInTime}
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                          {row.studentName}
+                        </p>
+                        {row.status === 'late' && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 text-[10px] font-bold uppercase shrink-0">
+                            Late
                           </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                        <span className="font-mono">{row.regNo || 'STU'}</span>
+                        <span aria-hidden="true">&middot;</span>
+                        <span className="truncate max-w-[140px]">{row.classLabel}</span>
+                        {row.checkInTime && (
+                          <>
+                            <span aria-hidden="true">&middot;</span>
+                            <span className="text-emerald-600 dark:text-emerald-400 font-semibold whitespace-nowrap">
+                              {row.checkInTime}
+                            </span>
+                          </>
                         )}
                       </div>
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <span className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold uppercase">
+                      <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold uppercase">
                         {row.scanMethod || 'manual'}
                       </span>
                       {!row.isLocked ? (
@@ -708,12 +717,19 @@ export function AdminQrAttendance() {
                           type="button"
                           disabled={revertingKey === key}
                           onClick={() => void handleUndoRow(row)}
-                          className="min-h-[44px] px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-rose-600"
+                          className="min-h-[44px] min-w-[44px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 hover:border-rose-300 dark:hover:border-rose-800 inline-flex items-center justify-center gap-1"
                         >
-                          Undo
+                          <RotateCcw className={cn('h-3.5 w-3.5 shrink-0', revertingKey === key && 'animate-spin')} />
+                          <span>Undo</span>
                         </button>
                       ) : (
-                        <Lock className="h-3.5 w-3.5 text-emerald-600" />
+                        <span
+                          aria-label="Locked"
+                          title="Locked"
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-emerald-600 dark:text-emerald-400"
+                        >
+                          <Lock className="h-3.5 w-3.5" />
+                        </span>
                       )}
                     </div>
                   </div>
@@ -722,17 +738,17 @@ export function AdminQrAttendance() {
             </div>
 
             {/* Desktop Table (>=768px) */}
-            <div className="hidden md:block overflow-x-auto overscroll-x-contain">
-              <table className="w-full text-xs text-left">
+            <div className="hidden md:block overflow-x-auto overscroll-x-contain -mx-4 px-4 sm:mx-0 sm:px-0">
+              <table className="w-full text-xs text-left min-w-[640px]">
                 <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 uppercase text-[10px]">
-                    <th className="py-2.5 pr-3">Student</th>
-                    <th className="py-2.5 pr-3">RegNo</th>
-                    <th className="py-2.5 pr-3">Class</th>
-                    <th className="py-2.5 pr-3">Check-In</th>
-                    <th className="py-2.5 pr-3">Method</th>
-                    <th className="py-2.5 pr-3">Status</th>
-                    <th className="py-2.5 text-right">Action</th>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 uppercase text-[10px] tracking-wide">
+                    <th className="py-2.5 pr-3 whitespace-nowrap">Student</th>
+                    <th className="py-2.5 pr-3 whitespace-nowrap">RegNo</th>
+                    <th className="py-2.5 pr-3 whitespace-nowrap">Class</th>
+                    <th className="py-2.5 pr-3 whitespace-nowrap">Check-In</th>
+                    <th className="py-2.5 pr-3 whitespace-nowrap">Method</th>
+                    <th className="py-2.5 pr-3 whitespace-nowrap">Status</th>
+                    <th className="py-2.5 text-right whitespace-nowrap">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -740,27 +756,27 @@ export function AdminQrAttendance() {
                     const key = `${row.classId}-${row.studentId}`;
                     return (
                       <tr key={key} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                        <td className="py-2.5 pr-3 font-bold text-slate-900 dark:text-white">
+                        <td className="py-2.5 pr-3 font-semibold text-slate-900 dark:text-white">
                           {row.studentName}
                         </td>
-                        <td className="py-2.5 pr-3 font-mono text-slate-600 dark:text-slate-300">
+                        <td className="py-2.5 pr-3 font-mono tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
                           {row.regNo || '—'}
                         </td>
-                        <td className="py-2.5 pr-3 text-slate-700 dark:text-slate-200">
+                        <td className="py-2.5 pr-3 text-slate-700 dark:text-slate-200 whitespace-nowrap">
                           {row.classLabel}
                         </td>
-                        <td className="py-2.5 pr-3 font-semibold text-emerald-700 dark:text-emerald-400">
+                        <td className="py-2.5 pr-3 font-semibold tabular-nums text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
                           {row.checkInTime || '—'}
                         </td>
-                        <td className="py-2.5 pr-3">
-                          <span className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold uppercase">
+                        <td className="py-2.5 pr-3 whitespace-nowrap">
+                          <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold uppercase">
                             {row.scanMethod || 'manual'}
                           </span>
                         </td>
-                        <td className="py-2.5 pr-3">
+                        <td className="py-2.5 pr-3 whitespace-nowrap">
                           <span
                             className={cn(
-                              'px-2 py-0.5 rounded-full text-[10px] font-bold uppercase',
+                              'px-2 py-0.5 rounded-md text-[10px] font-bold uppercase',
                               row.status === 'present'
                                 ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
                                 : 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
@@ -769,7 +785,7 @@ export function AdminQrAttendance() {
                             {row.status}
                           </span>
                         </td>
-                        <td className="py-2.5 text-right">
+                        <td className="py-2.5 text-right whitespace-nowrap">
                           {!row.isLocked ? (
                             <Button
                               type="button"
@@ -777,13 +793,13 @@ export function AdminQrAttendance() {
                               variant="outline"
                               disabled={revertingKey === key}
                               onClick={() => void handleUndoRow(row)}
-                              className="h-8 px-2.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1"
+                              className="h-9 px-3 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1"
                             >
-                              <RotateCcw className="h-3 w-3" /> Undo
+                              <RotateCcw className={cn('h-3 w-3 shrink-0', revertingKey === key && 'animate-spin')} /> Undo
                             </Button>
                           ) : (
                             <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-                              <Lock className="h-3 w-3" /> Locked
+                              <Lock className="h-3 w-3 shrink-0" /> Locked
                             </span>
                           )}
                         </td>
@@ -808,8 +824,8 @@ export function AdminQrAttendance() {
           actor={{ id: user.id, name: user.name, role: user.role }}
           date={today}
           onAttendanceUpdated={loadGateData}
-          title="Fullscreen Gate QR Attendance Scanner"
-          subtitle={`All-campus gate scanner • ${today}`}
+          title="Gate QR Scanner"
+          subtitle={today}
         />
       )}
 

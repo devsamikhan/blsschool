@@ -197,6 +197,31 @@ describe('CEO Hardening: Backend Security, Double-Entry ERP, Finance Bridge & Sp
       ).toBe(true);
 
       // Bulk sync MUST recognize existing receiptNo/op-fam keys and post ZERO duplicates
+      // Configure launchStartDate for this legacy 2026 GL test fixture
+      localStorage.setItem(
+        'bls_saas_tenants_cache',
+        JSON.stringify([
+          {
+            id: DEFAULT_TENANT_ID,
+            schoolCode: 'BLS',
+            schoolName: 'BLS Test',
+            academicYear: '2026-2027',
+            planId: 'enterprise',
+            status: 'active',
+            enabledModules: { fees: true },
+            aiCallsThisMonth: 0,
+            cloudSyncMode: 'lan_only',
+            metadata: {
+              financeLaunch: {
+                launchStartDate: '2026-01-01',
+                startMonth: 1,
+                startYear: 2026,
+              },
+            },
+          },
+        ])
+      );
+
       const syncRes = await syncOperationsToErpGl(DEFAULT_TENANT_ID);
       expect(syncRes.syncedFees).toBe(0);
 
@@ -304,6 +329,31 @@ describe('CEO Hardening: Backend Security, Double-Entry ERP, Finance Bridge & Sp
 
       await recordExpenseToErp({ tenantId: DEFAULT_TENANT_ID, expense: contraExp, isAdmin: true });
       await recordExpenseToErp({ tenantId: DEFAULT_TENANT_ID, expense: pendingSmallExp, isAdmin: true });
+
+      // Configure launchStartDate for this legacy 2026 GL test fixture
+      localStorage.setItem(
+        'bls_saas_tenants_cache',
+        JSON.stringify([
+          {
+            id: DEFAULT_TENANT_ID,
+            schoolCode: 'BLS',
+            schoolName: 'BLS Test',
+            academicYear: '2026-2027',
+            planId: 'enterprise',
+            status: 'active',
+            enabledModules: { fees: true },
+            aiCallsThisMonth: 0,
+            cloudSyncMode: 'lan_only',
+            metadata: {
+              financeLaunch: {
+                launchStartDate: '2026-01-01',
+                startMonth: 1,
+                startYear: 2026,
+              },
+            },
+          },
+        ])
+      );
 
       const syncRes = await syncOperationsToErpGl(DEFAULT_TENANT_ID);
       expect(syncRes.syncedFees).toBe(2); // 1 advance deposit (1110->2120) + 1 advance realization (2120->4100)

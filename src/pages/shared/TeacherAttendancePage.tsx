@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import jsQR from 'jsqr';
 import {
   AlertTriangle,
+  Bell,
   Calendar,
   Camera,
   CameraOff,
@@ -265,28 +266,28 @@ const STATUS_META: Record<
   present: {
     label: 'Present',
     short: 'P',
-    activeClass: 'bg-emerald-600 text-white border-emerald-600 shadow-xs',
+    activeClass: 'bg-emerald-600 text-white border-emerald-600 shadow-sm',
     badgeClass:
       'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
   },
   late: {
     label: 'Late',
     short: 'L',
-    activeClass: 'bg-amber-500 text-white border-amber-500 shadow-xs',
+    activeClass: 'bg-amber-600 text-white border-amber-600 shadow-sm',
     badgeClass:
       'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800',
   },
   leave: {
     label: 'Leave',
     short: 'LV',
-    activeClass: 'bg-sky-600 text-white border-sky-600 shadow-xs',
+    activeClass: 'bg-sky-600 text-white border-sky-600 shadow-sm',
     badgeClass:
       'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800',
   },
   absent: {
     label: 'Absent',
     short: 'A',
-    activeClass: 'bg-rose-600 text-white border-rose-600 shadow-xs',
+    activeClass: 'bg-rose-600 text-white border-rose-600 shadow-sm',
     badgeClass:
       'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800',
   },
@@ -337,7 +338,6 @@ export function TeacherAttendancePage() {
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [cameraState, setCameraState] = useState<'idle' | 'starting' | 'active' | 'error'>('idle');
   const [cameraError, setCameraError] = useState<string | null>(null);
-  const [scannerEngine, setScannerEngine] = useState<'BarcodeDetector' | 'jsQR'>('jsQR');
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
   const [soundMode, setSoundMode] = useState<ScannerSoundMode>(() => getStoredScannerSoundMode());
@@ -698,7 +698,7 @@ export function TeacherAttendancePage() {
           setLastScanBanner({
             tone: 'info',
             headline: `Cooldown (3s): ${resolved.teacher?.name || cooldownKey}`,
-            detail: 'Already scanned just now. Please wait 3 seconds before re-scanning.',
+            detail: 'Already scanned. Wait 3 seconds.',
           });
         }
         return;
@@ -714,19 +714,19 @@ export function TeacherAttendancePage() {
             setLastScanBanner({
               tone: 'warning',
               headline: `Not a Teacher ID (${resolved.matchedCode})`,
-              detail: 'This QR code belongs to a student or non-teaching account.',
+              detail: 'Belongs to a student or non-teaching account.',
             });
           } else if (resolved.reason === 'invalid_qr') {
             setLastScanBanner({
               tone: 'warning',
-              headline: 'Unrecognized QR Payload',
-              detail: 'Hold a valid Teacher ID Card QR steady inside the frame.',
+              headline: 'Invalid QR Code',
+              detail: 'Scan a valid Teacher ID QR.',
             });
           } else {
             setLastScanBanner({
               tone: 'error',
-              headline: `Teacher Not Found (${resolved.matchedCode})`,
-              detail: 'No active teacher matches this Employee ID or QR code.',
+              headline: `Not Found (${resolved.matchedCode})`,
+              detail: 'No active teacher matches this ID.',
             });
           }
           return;
@@ -882,7 +882,6 @@ export function TeacherAttendancePage() {
       }
       if (mySessionId !== sessionIdRef.current) return;
       detectorRef.current = nativeDetector;
-      setScannerEngine(nativeDetector ? 'BarcodeDetector' : 'jsQR');
 
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
@@ -969,7 +968,6 @@ export function TeacherAttendancePage() {
               })
               .catch(() => {
                 detectorRef.current = null;
-                setScannerEngine('jsQR');
               })
               .finally(() => {
                 isDecodingRef.current = false;
@@ -1183,31 +1181,19 @@ export function TeacherAttendancePage() {
   const monthlyTotals = useMemo(() => {
     let totalGrossPay = 0;
     let totalBestAllowance = 0;
-    let totalInsurance = 0;
     let totalDeductions = 0;
     let totalNetBalance = 0;
-    let totalLeaveDeductions = 0;
-    let teachersWithDeduction = 0;
-    let totalPresentDays = 0;
     for (const row of monthlyRows) {
       totalGrossPay += row.paySlip.grossPay;
       totalBestAllowance += row.paySlip.bestTeacherAllowance;
-      totalInsurance += row.paySlip.insuranceDeduction;
       totalDeductions += row.paySlip.totalDeductions;
       totalNetBalance += row.paySlip.netBalance;
-      totalLeaveDeductions += row.paySlip.leaveDeduction;
-      if (row.paySlip.leaveRuleApplied) teachersWithDeduction += 1;
-      totalPresentDays += row.summary.presentDays;
     }
     return {
       totalGrossPay,
       totalBestAllowance,
-      totalInsurance,
       totalDeductions,
       totalNetBalance,
-      totalLeaveDeductions,
-      teachersWithDeduction,
-      totalPresentDays,
     };
   }, [monthlyRows]);
 
@@ -1366,8 +1352,8 @@ export function TeacherAttendancePage() {
 
         <div className="relative z-10 space-y-3">
           {/* Top Row: Title + Compact Action Buttons */}
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-            <h1 className="text-lg sm:text-2xl font-black tracking-tight text-white truncate">
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
+            <h1 className="text-lg sm:text-2xl font-black tracking-tight text-white truncate min-w-0">
               Teacher Attendance
             </h1>
 
@@ -1375,7 +1361,7 @@ export function TeacherAttendancePage() {
               {!isVicePrincipal && (
                 <Link
                   to={`/${roleBasePath}/teacher-cards`}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 px-3 py-1.5 text-xs font-bold text-white transition-colors min-h-[36px] whitespace-nowrap"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 px-3 py-1.5 text-xs font-bold text-white transition-colors min-h-[44px] sm:min-h-[36px] whitespace-nowrap"
                 >
                   <IdCard className="h-3.5 w-3.5 text-emerald-300 shrink-0" />
                   <span>ID Cards</span>
@@ -1392,7 +1378,7 @@ export function TeacherAttendancePage() {
                   void attendanceQuery.refetch();
                 }}
                 disabled={usersQuery.isFetching || attendanceQuery.isFetching}
-                className="bg-white/10 hover:bg-white/20 text-white border-white/15 font-bold gap-1.5 rounded-xl min-h-[36px] px-2.5 sm:px-3"
+                className="bg-white/10 hover:bg-white/20 text-white border-white/15 font-bold gap-1.5 rounded-xl min-h-[44px] sm:min-h-[36px] min-w-[44px] sm:min-w-0 px-2.5 sm:px-3"
               >
                 <RefreshCw
                   className={cn(
@@ -1416,7 +1402,7 @@ export function TeacherAttendancePage() {
                     setIsScannerOpen(true);
                   }}
                   className={cn(
-                    'rounded-xl text-xs font-extrabold gap-1.5 min-h-[36px] px-3 sm:px-3.5 transition-all whitespace-nowrap',
+                    'rounded-xl text-xs font-extrabold gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 sm:px-3.5 transition-all whitespace-nowrap',
                     isScannerOpen
                       ? 'bg-slate-800 hover:bg-slate-700 text-white border border-slate-600'
                       : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md shadow-emerald-500/25'
@@ -1466,12 +1452,12 @@ export function TeacherAttendancePage() {
           </div>
 
           {/* Compact Segmented Tabs */}
-          <div className="flex w-full sm:inline-flex sm:w-auto rounded-xl bg-slate-950/50 p-1 border border-white/10 gap-1 overflow-x-auto overscroll-x-contain">
+          <div className="flex w-full sm:inline-flex sm:w-auto rounded-xl bg-slate-950/50 p-1 border border-white/10 gap-1 overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             <button
               type="button"
               onClick={() => setActiveTab('daily')}
               className={cn(
-                'inline-flex flex-1 sm:flex-none items-center justify-center gap-1.5 rounded-lg px-2.5 sm:px-3.5 py-2 text-[11px] sm:text-xs font-bold transition-all cursor-pointer whitespace-nowrap min-h-[36px]',
+                'inline-flex flex-1 sm:flex-none shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 sm:px-4 py-2 text-xs font-bold transition-all cursor-pointer whitespace-nowrap min-h-[44px] sm:min-h-[36px]',
                 activeTab === 'daily'
                   ? 'bg-emerald-500 text-slate-950 shadow-sm'
                   : 'text-slate-300 hover:text-white hover:bg-white/10'
@@ -1479,23 +1465,13 @@ export function TeacherAttendancePage() {
             >
               <QrCode className="h-3.5 w-3.5 shrink-0" />
               <span>Daily</span>
-              <span
-                className={cn(
-                  'rounded-full px-1.5 py-0.5 text-[10px] font-black tabular-nums leading-none',
-                  activeTab === 'daily'
-                    ? 'bg-slate-950/15 text-slate-950'
-                    : 'bg-white/10 text-emerald-300'
-                )}
-              >
-                {markedCount}/{dailyKpis.total}
-              </span>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveTab('monthly')}
               className={cn(
-                'inline-flex flex-[1.5] sm:flex-none items-center justify-center gap-1.5 rounded-lg px-2.5 sm:px-3.5 py-2 text-[11px] sm:text-xs font-bold transition-all cursor-pointer whitespace-nowrap min-h-[36px]',
+                'inline-flex flex-1 sm:flex-none shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 sm:px-4 py-2 text-xs font-bold transition-all cursor-pointer whitespace-nowrap min-h-[44px] sm:min-h-[36px]',
                 activeTab === 'monthly'
                   ? 'bg-emerald-500 text-slate-950 shadow-sm'
                   : 'text-slate-300 hover:text-white hover:bg-white/10'
@@ -1505,7 +1481,7 @@ export function TeacherAttendancePage() {
               <span>Monthly &amp; Slips</span>
               <span
                 className={cn(
-                  'rounded-full px-1.5 py-0.5 text-[10px] font-black tabular-nums leading-none',
+                  'hidden sm:inline-flex rounded-full px-1.5 py-0.5 text-[10px] font-black tabular-nums leading-none',
                   activeTab === 'monthly'
                     ? 'bg-slate-950/15 text-slate-950'
                     : 'bg-white/10 text-emerald-300'
@@ -1539,14 +1515,14 @@ export function TeacherAttendancePage() {
             </div>
           )}
           {/* Date Toolbar */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs p-2.5 sm:p-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-2.5 sm:p-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <div className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 p-0.5">
                 <button
                   type="button"
                   onClick={() => setSelectedDate((prev) => shiftLocalYmd(prev, -1))}
                   aria-label="Previous day"
-                  className="h-8 w-8 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                  className="h-10 w-10 sm:h-8 sm:w-8 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 transition-colors cursor-pointer"
                 >
                   <ChevronLeft className="h-4 w-4" />
                 </button>
@@ -1560,14 +1536,14 @@ export function TeacherAttendancePage() {
                     onChange={(e) => {
                       if (e.target.value) setSelectedDate(e.target.value);
                     }}
-                    className="bg-transparent text-xs sm:text-sm font-bold text-slate-900 dark:text-white tabular-nums focus:outline-none cursor-pointer max-w-[132px] sm:max-w-none"
+                    className="bg-transparent text-base sm:text-sm font-bold text-slate-900 dark:text-white tabular-nums focus:outline-none cursor-pointer max-w-[140px] sm:max-w-none [color-scheme:light] dark:[color-scheme:dark]"
                   />
                 </div>
                 <button
                   type="button"
                   onClick={() => setSelectedDate((prev) => shiftLocalYmd(prev, 1))}
                   aria-label="Next day"
-                  className="h-8 w-8 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                  className="h-10 w-10 sm:h-8 sm:w-8 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 transition-colors cursor-pointer"
                 >
                   <ChevronRight className="h-4 w-4" />
                 </button>
@@ -1577,7 +1553,7 @@ export function TeacherAttendancePage() {
                 <button
                   type="button"
                   onClick={() => setSelectedDate(todayLocalYmd())}
-                  className="inline-flex items-center rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 px-2.5 py-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-colors cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 px-3 py-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-colors cursor-pointer whitespace-nowrap min-h-[40px] sm:min-h-[28px]"
                 >
                   Today
                 </button>
@@ -1591,7 +1567,7 @@ export function TeacherAttendancePage() {
                 variant="outline"
                 disabled={isBulkMarking}
                 onClick={() => void handleBulkMarkUnmarkedPresent()}
-                className="rounded-xl border-emerald-300 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/60 text-xs font-bold gap-1.5 min-h-[36px] whitespace-nowrap"
+                className="rounded-xl border-emerald-300 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/60 text-xs font-bold gap-1.5 min-h-[44px] sm:min-h-[36px] whitespace-nowrap"
               >
                 {isBulkMarking ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1605,8 +1581,8 @@ export function TeacherAttendancePage() {
             )}
           </div>
 
-          {/* Clickable 3×2 Mobile / 6-col Desktop KPI Strip */}
-          <div className="grid grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-2.5">
+          {/* Clickable 2×3 Mobile / 3×2 Tablet / 6-col Desktop KPI Strip */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-2.5">
             {dailyKpiTiles.map((tile) => {
               const isSelected = dailyFilter === tile.id;
               return (
@@ -1618,7 +1594,7 @@ export function TeacherAttendancePage() {
                   }
                   aria-pressed={isSelected}
                   className={cn(
-                    'text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 sm:p-3 shadow-xs transition-all hover:shadow-sm cursor-pointer min-w-0',
+                    'min-h-[44px] text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 sm:p-3 shadow-sm transition-all hover:shadow cursor-pointer min-w-0',
                     isSelected && tile.activeRing
                   )}
                 >
@@ -1665,17 +1641,14 @@ export function TeacherAttendancePage() {
                     />
                     {cameraState === 'active' ? 'Live' : cameraState === 'starting' ? 'Starting' : 'Paused'}
                   </span>
-                  <span className="hidden sm:inline-flex items-center rounded bg-white/10 px-1.5 py-0.5 text-[9px] font-mono text-emerald-300/90">
-                    {scannerEngine}
-                  </span>
                 </div>
 
                 {/* Audio Mode Switcher + Icon-Only Test */}
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1 flex-wrap">
                   {(
                     [
                       { id: 'voice', label: 'Voice', icon: Volume2 },
-                      { id: 'chime', label: 'Chime', icon: Volume2 },
+                      { id: 'chime', label: 'Chime', icon: Bell },
                       { id: 'mute', label: 'Mute', icon: VolumeX },
                     ] as const
                   ).map((opt) => {
@@ -1688,7 +1661,7 @@ export function TeacherAttendancePage() {
                         type="button"
                         onClick={() => handleSoundModeChange(opt.id)}
                         className={cn(
-                          'inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold border transition-colors cursor-pointer min-h-[30px]',
+                          'inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold border transition-colors cursor-pointer min-h-[36px] sm:min-h-[30px]',
                           active
                             ? 'bg-emerald-500 text-slate-950 border-emerald-400'
                             : 'bg-slate-800/80 text-slate-300 border-slate-700 hover:border-emerald-500/60 hover:text-white'
@@ -1710,7 +1683,7 @@ export function TeacherAttendancePage() {
                         toast.info('Audio is muted.');
                       }
                     }}
-                    className="h-[30px] w-[30px] inline-flex items-center justify-center rounded-lg border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 transition-colors cursor-pointer"
+                    className="h-9 w-9 sm:h-[30px] sm:w-[30px] inline-flex items-center justify-center rounded-lg border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 transition-colors cursor-pointer"
                   >
                     <Volume2 className="h-3.5 w-3.5" />
                   </button>
@@ -1743,7 +1716,7 @@ export function TeacherAttendancePage() {
                     )}
 
                     {(cameraState === 'idle' || cameraState === 'starting' || cameraState === 'error') && (
-                      <div className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center bg-slate-950/92 text-slate-200 gap-2">
+                      <div className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center bg-slate-950/95 text-slate-200 gap-2">
                         {cameraState === 'starting' ? (
                           <>
                             <Loader2 className="h-7 w-7 animate-spin text-emerald-400" />
@@ -1785,7 +1758,7 @@ export function TeacherAttendancePage() {
                       variant="outline"
                       size="sm"
                       onClick={() => setCameraActive((prev) => !prev)}
-                      className="rounded-xl text-xs font-bold gap-1.5 min-h-[34px]"
+                      className="rounded-xl text-xs font-bold gap-1.5 min-h-[40px] sm:min-h-[34px]"
                     >
                       {cameraActive ? <CameraOff className="h-3.5 w-3.5" /> : <Camera className="h-3.5 w-3.5" />}
                       <span>{cameraActive ? 'Pause' : 'Start'}</span>
@@ -1797,7 +1770,7 @@ export function TeacherAttendancePage() {
                       onClick={() =>
                         setFacingMode((prev) => (prev === 'environment' ? 'user' : 'environment'))
                       }
-                      className="rounded-xl text-xs font-bold gap-1.5 min-h-[34px]"
+                      className="rounded-xl text-xs font-bold gap-1.5 min-h-[40px] sm:min-h-[34px]"
                     >
                       <SwitchCamera className="h-3.5 w-3.5" />
                       <span>Flip</span>
@@ -1808,7 +1781,7 @@ export function TeacherAttendancePage() {
                         variant="outline"
                         size="sm"
                         onClick={() => void handleToggleTorch()}
-                        className="rounded-xl text-xs font-bold gap-1.5 min-h-[34px]"
+                        className="rounded-xl text-xs font-bold gap-1.5 min-h-[40px] sm:min-h-[34px]"
                       >
                         {torchOn ? <FlashlightOff className="h-3.5 w-3.5" /> : <Flashlight className="h-3.5 w-3.5" />}
                         <span>{torchOn ? 'Flash Off' : 'Flash'}</span>
@@ -1836,13 +1809,13 @@ export function TeacherAttendancePage() {
                         id="teacher-usb-scan-input"
                         value={manualCode}
                         onChange={(e) => setManualCode(e.target.value)}
-                        placeholder="TCH001..."
+                        placeholder="TCH001"
                         autoComplete="off"
-                        className="rounded-xl font-mono font-bold text-sm border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 min-w-0"
+                        className="h-11 sm:h-10 rounded-xl font-mono font-bold text-base sm:text-sm border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 min-w-0"
                       />
                       <Button
                         type="submit"
-                        className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs px-4 shrink-0 min-h-[38px]"
+                        className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs px-4 shrink-0 min-h-[44px] sm:min-h-[40px]"
                       >
                         Mark
                       </Button>
@@ -1874,7 +1847,7 @@ export function TeacherAttendancePage() {
                             <AlertTriangle className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                           )}
                           <div className="min-w-0">
-                            <div className="text-sm font-black truncate">
+                            <div className="text-sm font-black break-words">
                               {lastScanBanner.headline}
                             </div>
                             <p className="text-xs opacity-90">{lastScanBanner.detail}</p>
@@ -1937,9 +1910,11 @@ export function TeacherAttendancePage() {
                       <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                         Recent Scans
                       </span>
-                      <span className="text-[10px] font-bold text-slate-400 tabular-nums">
-                        {recentScans.length}/5
-                      </span>
+                      {recentScans.length > 0 && (
+                        <span className="text-[10px] font-bold text-slate-400 tabular-nums">
+                          {recentScans.length}/5
+                        </span>
+                      )}
                     </div>
                     {recentScans.length === 0 ? (
                       <p className="text-[11px] text-slate-400 dark:text-slate-500 py-0.5">
@@ -1987,7 +1962,7 @@ export function TeacherAttendancePage() {
           )}
 
           {/* ==================== TEACHER REGISTER ==================== */}
-          <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs overflow-hidden">
+          <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
             <div className="p-3 sm:p-4 border-b border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
               <div className="flex items-center gap-2 min-w-0">
                 <h2 className="text-sm font-extrabold text-slate-900 dark:text-white whitespace-nowrap">
@@ -2025,7 +2000,7 @@ export function TeacherAttendancePage() {
               <EmptyState
                 icon={Users}
                 title="No teachers found"
-                description="Clear search or filter to view staff."
+                description="Clear search or filter."
               />
             ) : (
               <>
@@ -2088,7 +2063,7 @@ export function TeacherAttendancePage() {
                                 )}
                               </button>
                             </td>
-                            <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300 text-xs font-medium">
+                            <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300 text-xs font-medium max-w-[140px] truncate">
                               {teacher.designation?.trim() || 'Teacher'}
                             </td>
                             <td className="py-2.5 px-3 font-mono text-xs text-slate-700 dark:text-slate-300 tabular-nums whitespace-nowrap">
@@ -2230,12 +2205,12 @@ export function TeacherAttendancePage() {
                                 disabled={isUndoing || isBusy}
                                 onClick={() => void handleUndoTeacherEntry(teacher.id, teacher.name)}
                                 aria-label={`Undo attendance for ${teacher.name}`}
-                                className="h-7 w-7 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-500 hover:text-rose-600 flex items-center justify-center"
+                                className="h-10 w-10 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-500 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 flex items-center justify-center shrink-0"
                               >
                                 {isUndoing ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  <Loader2 className="h-4 w-4 animate-spin" />
                                 ) : (
-                                  <Undo2 className="h-3.5 w-3.5" />
+                                  <Undo2 className="h-4 w-4" />
                                 )}
                               </button>
                             )}
@@ -2306,19 +2281,19 @@ export function TeacherAttendancePage() {
       {activeTab === 'monthly' && (
         <div className="space-y-3.5 sm:space-y-4 min-w-0">
           {/* Compact Policy, Month & CSV Bar */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs p-2.5 sm:p-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-2.5 sm:p-3 flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 px-2.5 py-1 text-[11px] font-bold text-emerald-800 dark:text-emerald-300 whitespace-nowrap">
               <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
               <span>1 Free Leave • Pay ÷ 30</span>
             </span>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
               <div className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 p-0.5">
                 <button
                   type="button"
                   onClick={() => setSelectedMonth((prev) => shiftLocalYm(prev, -1))}
                   aria-label="Previous month"
-                  className="h-8 w-8 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                  className="h-10 w-10 sm:h-8 sm:w-8 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 transition-colors cursor-pointer"
                 >
                   <ChevronLeft className="h-4 w-4" />
                 </button>
@@ -2332,14 +2307,14 @@ export function TeacherAttendancePage() {
                     onChange={(e) => {
                       if (e.target.value) setSelectedMonth(e.target.value);
                     }}
-                    className="bg-transparent text-xs sm:text-sm font-bold text-slate-900 dark:text-white tabular-nums focus:outline-none cursor-pointer max-w-[125px] sm:max-w-none"
+                    className="bg-transparent text-base sm:text-sm font-bold text-slate-900 dark:text-white tabular-nums focus:outline-none cursor-pointer max-w-[148px] sm:max-w-none [color-scheme:light] dark:[color-scheme:dark]"
                   />
                 </div>
                 <button
                   type="button"
                   onClick={() => setSelectedMonth((prev) => shiftLocalYm(prev, 1))}
                   aria-label="Next month"
-                  className="h-8 w-8 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                  className="h-10 w-10 sm:h-8 sm:w-8 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 transition-colors cursor-pointer"
                 >
                   <ChevronRight className="h-4 w-4" />
                 </button>
@@ -2350,7 +2325,7 @@ export function TeacherAttendancePage() {
                 size="sm"
                 variant="outline"
                 onClick={handleExportPayrollCsv}
-                className="rounded-xl border-slate-300 dark:border-slate-700 font-bold text-xs gap-1.5 min-h-[36px] px-2.5 sm:px-3 whitespace-nowrap"
+                className="rounded-xl border-slate-300 dark:border-slate-700 font-bold text-xs gap-1.5 min-h-[44px] sm:min-h-[36px] px-3 whitespace-nowrap"
               >
                 <Download className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                 <span>CSV</span>
@@ -2360,7 +2335,7 @@ export function TeacherAttendancePage() {
 
           {/* 4 Compact Payroll KPI Cards */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3">
-            <div className="rounded-xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 sm:p-4 shadow-xs min-w-0">
+            <div className="rounded-xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 sm:p-4 shadow-sm min-w-0">
               <div className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
                 <Wallet className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                 <span>Gross</span>
@@ -2370,7 +2345,7 @@ export function TeacherAttendancePage() {
               </div>
             </div>
 
-            <div className="rounded-xl sm:rounded-2xl border border-sky-200/90 dark:border-sky-900/60 bg-sky-50/60 dark:bg-sky-950/25 p-3 sm:p-4 shadow-xs min-w-0">
+            <div className="rounded-xl sm:rounded-2xl border border-sky-200/90 dark:border-sky-900/60 bg-sky-50/60 dark:bg-sky-950/25 p-3 sm:p-4 shadow-sm min-w-0">
               <div className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-sky-700 dark:text-sky-300 flex items-center gap-1.5">
                 <TrendingUp className="h-3.5 w-3.5 shrink-0" />
                 <span>Allowances</span>
@@ -2380,7 +2355,7 @@ export function TeacherAttendancePage() {
               </div>
             </div>
 
-            <div className="rounded-xl sm:rounded-2xl border border-rose-200/90 dark:border-rose-900/60 bg-rose-50/60 dark:bg-rose-950/25 p-3 sm:p-4 shadow-xs min-w-0">
+            <div className="rounded-xl sm:rounded-2xl border border-rose-200/90 dark:border-rose-900/60 bg-rose-50/60 dark:bg-rose-950/25 p-3 sm:p-4 shadow-sm min-w-0">
               <div className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
                 <TrendingDown className="h-3.5 w-3.5 shrink-0" />
                 <span>Deductions</span>
@@ -2404,7 +2379,7 @@ export function TeacherAttendancePage() {
           </div>
 
           {/* Payroll Table & Mobile Cards */}
-          <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs overflow-hidden">
+          <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
             <div className="p-3 sm:p-4 border-b border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
               <h2 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
                 {formatPayrollMonthLabel(selectedMonth)}
@@ -2601,7 +2576,7 @@ export function TeacherAttendancePage() {
                                     onClick={() => handleQuickWhatsAppSlip(paySlip)}
                                     title="Share on WhatsApp"
                                     aria-label={`Share ${teacher.name}'s pay slip on WhatsApp`}
-                                    className="h-8 w-8 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-[#128C7E]/10 hover:bg-[#128C7E] text-[#128C7E] hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                                    className="h-8 w-8 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-[#128C7E]/10 hover:bg-[#128C7E] text-[#128C7E] dark:text-emerald-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
                                   >
                                     <MessageCircle className="h-4 w-4" />
                                   </button>
@@ -2675,74 +2650,62 @@ export function TeacherAttendancePage() {
                             </div>
                           </div>
 
-                          <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
+                          <div className="grid grid-cols-1 min-[420px]:grid-cols-3 gap-2">
                             <div className="min-w-0">
                               <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-0.5 truncate">
-                                Gross
+                                Gross (Rs)
                               </label>
-                              <div className="relative">
-                                <span className="pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2 text-[9px] font-bold text-slate-400">
-                                  Rs
-                                </span>
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  step={100}
-                                  value={grossPay}
-                                  onChange={(e) =>
-                                    updateTeacherAdjustment(teacher.id, 'grossPay', e.target.value)
-                                  }
-                                  className="h-9 rounded-lg font-mono text-xs font-bold pl-5 pr-1 tabular-nums"
-                                />
-                              </div>
+                              <Input
+                                type="number"
+                                min={0}
+                                step={100}
+                                value={grossPay}
+                                onChange={(e) =>
+                                  updateTeacherAdjustment(teacher.id, 'grossPay', e.target.value)
+                                }
+                                aria-label={`Gross Pay for ${teacher.name}`}
+                                className="h-10 sm:h-9 rounded-lg font-mono text-base sm:text-sm font-bold px-2 tabular-nums"
+                              />
                             </div>
                             <div className="min-w-0">
                               <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-0.5 truncate">
-                                Best Tch.
+                                Best Tch. (Rs)
                               </label>
-                              <div className="relative">
-                                <span className="pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2 text-[9px] font-bold text-slate-400">
-                                  Rs
-                                </span>
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  step={100}
-                                  value={bestTeacherAllowance}
-                                  onChange={(e) =>
-                                    updateTeacherAdjustment(
-                                      teacher.id,
-                                      'bestTeacherAllowance',
-                                      e.target.value
-                                    )
-                                  }
-                                  className="h-9 rounded-lg font-mono text-xs font-bold pl-5 pr-1 tabular-nums"
-                                />
-                              </div>
+                              <Input
+                                type="number"
+                                min={0}
+                                step={100}
+                                value={bestTeacherAllowance}
+                                onChange={(e) =>
+                                  updateTeacherAdjustment(
+                                    teacher.id,
+                                    'bestTeacherAllowance',
+                                    e.target.value
+                                  )
+                                }
+                                aria-label={`Best Teacher Allowance for ${teacher.name}`}
+                                className="h-10 sm:h-9 rounded-lg font-mono text-base sm:text-sm font-bold px-2 tabular-nums"
+                              />
                             </div>
                             <div className="min-w-0">
                               <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-0.5 truncate">
-                                Insurance
+                                Insurance (Rs)
                               </label>
-                              <div className="relative">
-                                <span className="pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2 text-[9px] font-bold text-slate-400">
-                                  Rs
-                                </span>
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  step={100}
-                                  value={insuranceDeduction}
-                                  onChange={(e) =>
-                                    updateTeacherAdjustment(
-                                      teacher.id,
-                                      'insuranceDeduction',
-                                      e.target.value
-                                    )
-                                  }
-                                  className="h-9 rounded-lg font-mono text-xs font-bold pl-5 pr-1 tabular-nums"
-                                />
-                              </div>
+                              <Input
+                                type="number"
+                                min={0}
+                                step={100}
+                                value={insuranceDeduction}
+                                onChange={(e) =>
+                                  updateTeacherAdjustment(
+                                    teacher.id,
+                                    'insuranceDeduction',
+                                    e.target.value
+                                  )
+                                }
+                                aria-label={`Insurance Deduction for ${teacher.name}`}
+                                className="h-10 sm:h-9 rounded-lg font-mono text-base sm:text-sm font-bold px-2 tabular-nums"
+                              />
                             </div>
                           </div>
 
@@ -2771,7 +2734,7 @@ export function TeacherAttendancePage() {
                                 type="button"
                                 size="sm"
                                 onClick={() => setActivePaySlip(paySlip)}
-                                className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1.5 min-h-[38px]"
+                                className="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1.5 min-h-[44px] sm:min-h-[38px]"
                               >
                                 <Receipt className="h-3.5 w-3.5" />
                                 <span>Pay Slip</span>
@@ -2781,7 +2744,7 @@ export function TeacherAttendancePage() {
                                 onClick={() => handleQuickWhatsAppSlip(paySlip)}
                                 title="Share on WhatsApp"
                                 aria-label={`Share ${teacher.name}'s pay slip on WhatsApp`}
-                                className="h-[38px] w-[38px] rounded-xl border border-emerald-300 dark:border-emerald-800 bg-[#128C7E]/10 hover:bg-[#128C7E] text-[#128C7E] hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                                className="h-11 w-11 sm:h-[38px] sm:w-[38px] rounded-xl border border-emerald-300 dark:border-emerald-800 bg-[#128C7E]/10 hover:bg-[#128C7E] text-[#128C7E] dark:text-emerald-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
                               >
                                 <MessageCircle className="h-4 w-4" />
                               </button>

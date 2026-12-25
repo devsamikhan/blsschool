@@ -11,6 +11,7 @@ import {
   sanitizeUrl,
 } from '@/lib/api';
 import { compressImageFileToDataUrl } from '@/lib/teacher/teacherScope';
+import { uploadProfilePhotoDataUrl } from '@/lib/storage/profilePhotoStorage';
 import {
   createUserWithRelations,
   updateUserWithRelations,
@@ -18,7 +19,7 @@ import {
   generateNextRegNo,
   generateParentAccessPassword,
 } from '@/lib/DataManager';
-import { DISCOUNT_POLICIES } from '@/lib/financeEngine';
+import { DISCOUNT_POLICIES, resolveReceivedAmount } from '@/lib/financeEngine';
 import { formatPkPhone, formatPkPhoneInput, normalizeWaDigits } from '@/lib/phoneUtils';
 import {
   buildWhatsAppUrls,
@@ -329,12 +330,46 @@ export function UserManagement() {
   const handleOpenSlc = async (student: User) => {
     try {
       const stuFees = await getFeeRecordsByStudent(student.id);
-      const pending = stuFees.reduce((s, f) => s + (Number(f.balance) || 0), 0);
+      // Compute strictly positive unpaid balance per non-deleted invoice so unrelated
+      // advance deposits / negative balances never mask an unpaid challan.
+      const pending = stuFees
+        .filter((f) => f && !f.isDeleted)
+        .reduce((sum, f) => {
+          const totalFee = Math.max(0, Number(f.totalFee) || 0);
+          const received = resolveReceivedAmount(f);
+          return sum + Math.max(0, totalFee - received);
+        }, 0);
+
+      if (pending > 0) {
+        await recordActivityLog({
+          action: 'slc_dues_override_opened',
+          entityType: 'user',
+          entityId: student.id,
+          performedBy: authUser?.name || authUser?.id || 'Unknown',
+          performedByRole: authUser?.role || 'admin',
+          details: `Opened SLC modal for ${student.name} (${student.regNo || student.schoolId || student.id}) with pending unpaid dues of Rs. ${pending.toLocaleString()}.`,
+        }).catch(() => undefined);
+        toast.warning(
+          `Warning: ${student.name} has Rs. ${pending.toLocaleString()} in unpaid dues. Any override will be logged in the audit trail.`
+        );
+      }
+
       setSlcPendingBalance(pending);
       setSlcStudent(student);
-    } catch {
-      setSlcPendingBalance(0);
-      setSlcStudent(student);
+    } catch (err) {
+      // Fail CLOSED — NEVER display "Cleared" when fee verification fails!
+      const msg = err instanceof Error ? err.message : 'Unable to reach fee records.';
+      await recordActivityLog({
+        action: 'slc_fee_check_failed',
+        entityType: 'user',
+        entityId: student.id,
+        performedBy: authUser?.name || authUser?.id || 'Unknown',
+        performedByRole: authUser?.role || 'admin',
+        details: `Blocked SLC opening for ${student.name} because fee clearance check failed: ${msg}`,
+      }).catch(() => undefined);
+      toast.error(
+        `Cannot open SLC: failed to verify fee clearance for ${student.name}. Please retry once fee records are reachable.`
+      );
     }
   };
 
@@ -549,28 +584,16 @@ export function UserManagement() {
   };
 
   const handleOpenSlip = async (targetUser: User, pass?: string) => {
-    try {
-      const token = await generateToken({
-        schoolId: targetUser.schoolId || activeTenant?.schoolCode || 'BLS-SCHOOL',
-        userId: targetUser.schoolId || targetUser.id,
-        name: targetUser.name,
-        role: targetUser.role,
-        permissions: ['all'],
-        validityDays: 365,
-      });
-      setSlipUser(targetUser);
-      setSlipToken(token);
-      setSlipPassword(
-        pass ||
-          targetUser.parentAccessPassword ||
-          targetUser.pin ||
-          ''
-      );
-      setSlipModalOpen(true);
-    } catch (e: any) {
-      console.error('[UserManagement] Token Generation Error:', e);
-      toast.error(`Failed to generate provisioning token bundle: ${e?.message || 'Error'}`);
-    }
+    // Access Pass & Login Slip is QR-free and never requires server provisioning token signing to display.
+    setSlipUser(targetUser);
+    setSlipToken('');
+    setSlipPassword(
+      pass ||
+        targetUser.parentAccessPassword ||
+        targetUser.pin ||
+        ''
+    );
+    setSlipModalOpen(true);
   };
 
   const fetchUsers = useCallback(async (silent = false) => {
@@ -1074,6 +1097,17 @@ export function UserManagement() {
       }
       if (editingUser) {
         const isFamilyEdit = editingUser.role === 'student' || editingUser.role === 'parent';
+        const resolvedEditPhoto = formData.profilePic
+          ? (
+              await uploadProfilePhotoDataUrl(formData.profilePic, {
+                tenantId: editingUser.tenantId || targetTenantId,
+                role: editingUser.role,
+                entityKey: editingUser.regNo || editingUser.schoolId || editingUser.id,
+              })
+            ).url
+          : formData.profilePic !== undefined
+            ? formData.profilePic
+            : undefined;
         await updateUserWithRelations(editingUser.id, {
           name: formData.name?.trim() || '',
           subjects: formData.subjects,
@@ -1100,7 +1134,7 @@ export function UserManagement() {
           cnic: formData.cnic,
           qualification: formData.qualification,
           monthlySalary: formData.monthlySalary,
-          profilePic: formData.profilePic !== undefined ? formData.profilePic : undefined,
+          profilePic: resolvedEditPhoto,
         });
 
         if (editingUser.role === 'student' && enteredPin) {
@@ -1173,6 +1207,16 @@ export function UserManagement() {
           }
         }
 
+        const resolvedCreatePhoto = formData.profilePic
+          ? (
+              await uploadProfilePhotoDataUrl(formData.profilePic, {
+                tenantId: targetTenantId,
+                role: formData.role || 'student',
+                entityKey: resolvedRegNo || formData.name?.trim() || 'member',
+              })
+            ).url
+          : '';
+
         const saved = await createUserWithRelations({
           name: formData.name?.trim() || '',
           role: formData.role || 'student',
@@ -1197,7 +1241,7 @@ export function UserManagement() {
           cnic: formData.cnic,
           qualification: formData.qualification,
           monthlySalary: formData.monthlySalary,
-          profilePic: formData.profilePic || '',
+          profilePic: resolvedCreatePhoto,
         });
 
         setIsModalOpen(false);
@@ -1422,12 +1466,13 @@ export function UserManagement() {
             </span>
           )}
         </div>
-        {family && (family.isEasyLoginReady || family.hasPinConfigured) && (
+      {/* Contact & Login Badge */}
+      {family && (family.isEasyLoginReady || family.hasPinConfigured) && (
           <div className="flex flex-wrap items-center gap-1">
             {family.isEasyLoginReady ? (
               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800/70 text-[10px] font-semibold">
                 <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
-                <span>Easy Login Ready</span>
+                <span>Easy Login</span>
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800/70 text-[10px] font-semibold">
@@ -1448,10 +1493,10 @@ export function UserManagement() {
         variant="ghost"
         onClick={() => setProfileDrawerUser(target)}
         className="h-11 min-h-[44px] px-2.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold flex items-center gap-1.5"
-        title="Open 360° Profile"
+        title="View profile"
       >
         <Eye className="h-4 w-4 shrink-0" />
-        <span className="hidden xl:inline">View 360°</span>
+        <span className="hidden xl:inline">View</span>
       </Button>
       {target.isArchived ? (
         <Button
@@ -1459,7 +1504,7 @@ export function UserManagement() {
           variant="ghost"
           onClick={() => void handleRestoreArchivedSingle(target)}
           className="h-11 min-h-[44px] px-2.5 rounded-lg text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
-          title="Restore Archived User"
+          title="Restore"
         >
           <ArchiveRestore className="h-4 w-4 shrink-0" />
           <span className="hidden xl:inline">Restore</span>
@@ -1562,7 +1607,7 @@ export function UserManagement() {
                 <span>{callPhone}</span>
               </a>
             ) : (
-              <span className="text-[11px] text-slate-500 dark:text-slate-400">No phone number</span>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">No phone</span>
             )}
             {waDigits && (
               <a
@@ -1595,12 +1640,12 @@ export function UserManagement() {
                 {family.isEasyLoginReady ? (
                   <>
                     <CheckCircle2 className="h-3 w-3 shrink-0" />
-                    <span>Easy Login Ready</span>
+                    <span>Easy Login</span>
                   </>
                 ) : (
                   <>
                     <KeyRound className="h-3 w-3 shrink-0" />
-                    <span>4-Digit PIN</span>
+                    <span>PIN Set</span>
                   </>
                 )}
               </span>
@@ -1609,13 +1654,13 @@ export function UserManagement() {
           {row.role === 'parent' && family && (
             <div className="text-[11px] text-slate-600 dark:text-slate-300 font-medium line-clamp-1">
               {family.childNames.length > 0
-                ? `Children (${family.childNames.length}): ${family.childNames.join(', ')}`
-                : 'No linked students yet'}
+                ? `${family.childNames.length} linked: ${family.childNames.join(', ')}`
+                : 'No child linked'}
             </div>
           )}
           {row.role === 'teacher' && row.subjects && row.subjects.length > 0 && (
             <div className="text-[11px] text-slate-600 dark:text-slate-300 line-clamp-1">
-              Subjects: {row.subjects.join(', ')}
+              {row.subjects.join(', ')}
             </div>
           )}
         </div>
@@ -1632,7 +1677,7 @@ export function UserManagement() {
             className="flex-1 min-h-[44px] h-11 px-2.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 gap-1.5"
           >
             <Eye className="h-4 w-4 shrink-0" />
-            <span>View 360°</span>
+            <span>View</span>
           </Button>
           {!row.isArchived && isFamily && (
             <Button
@@ -1693,12 +1738,12 @@ export function UserManagement() {
       ),
     },
     {
-      header: 'Student Name',
+      header: 'Student',
       accessorKey: 'name',
       sortable: true,
-      className: 'min-w-[180px]',
+      className: 'min-w-[165px]',
       cell: (student) => (
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
           <MemberAvatar
             user={student}
             className="h-9 w-9 rounded-lg bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400 flex items-center justify-center font-bold text-xs border border-blue-100 dark:border-blue-800 shrink-0"
@@ -1718,9 +1763,9 @@ export function UserManagement() {
       ),
     },
     {
-      header: 'Contact / Parent Info',
+      header: 'Contact',
       accessorKey: 'email',
-      className: 'min-w-[175px]',
+      className: 'min-w-[155px]',
       cell: (student) => renderUserContactBlock(student),
     },
     {
@@ -1755,12 +1800,12 @@ export function UserManagement() {
       ),
     },
     {
-      header: 'Member Name',
+      header: 'Member',
       accessorKey: 'name',
       sortable: true,
-      className: 'min-w-[180px]',
+      className: 'min-w-[165px]',
       cell: (user) => (
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
           <MemberAvatar
             user={user}
             className="h-9 w-9 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400 flex items-center justify-center font-bold text-xs border border-indigo-100 dark:border-indigo-800 shrink-0"
@@ -1780,10 +1825,10 @@ export function UserManagement() {
       ),
     },
     {
-      header: 'Role & Assignment',
+      header: 'Role',
       accessorKey: 'role',
       sortable: true,
-      className: 'min-w-[140px]',
+      className: 'min-w-[125px]',
       cell: (user) => {
         const cls = user.classId ? classes.find((c) => c.id === user.classId) : null;
         const parentSummary = user.role === 'parent' ? getFamilyLoginSummary(user) : null;
@@ -1811,24 +1856,24 @@ export function UserManagement() {
             {user.role === 'teacher' && user.subjects && user.subjects.length > 0 && (
               <p
                 title={user.subjects.join(', ')}
-                className="text-[11px] text-slate-600 dark:text-slate-300 line-clamp-1 max-w-[200px]"
+                className="text-[11px] text-slate-600 dark:text-slate-300 line-clamp-1 max-w-[180px]"
               >
-                Subjects: {user.subjects.join(', ')}
+                {user.subjects.join(', ')}
               </p>
             )}
             {parentSummary && (
               <p
                 title={parentSummary.childNames.join(', ')}
                 className={cn(
-                  'text-[11px] font-medium line-clamp-1 max-w-[200px]',
+                  'text-[11px] font-medium line-clamp-1 max-w-[180px]',
                   parentSummary.childNames.length > 0
                     ? 'text-slate-600 dark:text-slate-300'
                     : 'text-amber-700 dark:text-amber-400'
                 )}
               >
                 {parentSummary.childNames.length > 0
-                  ? `Children (${parentSummary.childNames.length}): ${parentSummary.childNames.join(', ')}`
-                  : 'No linked student'}
+                  ? `${parentSummary.childNames.length} linked: ${parentSummary.childNames.join(', ')}`
+                  : 'No child linked'}
               </p>
             )}
           </div>
@@ -1836,9 +1881,9 @@ export function UserManagement() {
       },
     },
     {
-      header: 'Contact Info',
+      header: 'Contact',
       accessorKey: 'email',
-      className: 'min-w-[175px]',
+      className: 'min-w-[155px]',
       cell: (user) => renderUserContactBlock(user),
     },
     {
@@ -2026,16 +2071,11 @@ export function UserManagement() {
     exportUsersToCsv(tabFilteredUsers, filenameByTab[activeTab]);
   };
 
-  const renderDirectoryEmptyState = (title: string, description: string, icon = Users) => (
+  const renderDirectoryEmptyState = (title: string, icon = Users) => (
     <EmptyState
       icon={icon}
       topic="users"
-      title={hasActiveDirectoryFilter ? 'No Matching Directory Records' : title}
-      description={
-        hasActiveDirectoryFilter
-          ? 'Try clearing your search, role, status, or audit flags to see matching accounts.'
-          : description
-      }
+      title={hasActiveDirectoryFilter ? 'No matching records' : title}
       action={
         hasActiveDirectoryFilter ? (
           <Button
@@ -2070,49 +2110,49 @@ export function UserManagement() {
   }> = [
     {
       id: 'by_class',
-      label: 'Students by Class',
+      label: 'Classes',
       count: students.length,
       icon: GraduationCap,
       activeClass: 'bg-blue-600 text-white border-blue-600 shadow-sm',
     },
     {
       id: 'all',
-      label: 'All Users Directory',
+      label: 'All',
       count: users.length,
       icon: Users,
       activeClass: 'bg-indigo-600 text-white border-indigo-600 shadow-sm',
     },
     {
       id: 'teachers',
-      label: 'Teaching Faculty',
+      label: 'Teachers',
       count: teachers.length,
       icon: Sparkles,
       activeClass: 'bg-emerald-600 text-white border-emerald-600 shadow-sm',
     },
     {
       id: 'staff',
-      label: 'Management & Staff',
+      label: 'Staff',
       count: staff.length,
       icon: ShieldAlert,
       activeClass: 'bg-purple-600 text-white border-purple-600 shadow-sm',
     },
     {
       id: 'parents',
-      label: 'Parents & Guardians',
+      label: 'Parents',
       count: parents.length,
       icon: Users,
       activeClass: 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100 shadow-sm',
     },
     {
       id: 'archived',
-      label: 'Archived Trash',
+      label: 'Archived',
       count: archivedUsers.length,
       icon: Archive,
       activeClass: 'bg-amber-700 text-white border-amber-700 shadow-sm',
     },
     {
       id: 'approvals',
-      label: 'Approvals Queue',
+      label: 'Approvals',
       count: pendingApprovalCount,
       icon: ClipboardCheck,
       activeClass: 'bg-rose-600 text-white border-rose-600 shadow-sm',
@@ -2127,36 +2167,31 @@ export function UserManagement() {
   return (
     <div
       className={cn(
-        'space-y-6 min-w-0',
+        'space-y-4 sm:space-y-5 min-w-0',
         selectedUserIds.length > 0 ? 'pb-24 lg:pb-12' : 'pb-16 lg:pb-12'
       )}
     >
-      {/* Hero Header Card (kept visible during load) */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
-        <div className="min-w-0 flex-1 space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-              {usageMetrics.tier.name}
-            </span>
-          </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            User Accounts &amp; Directory
+      {/* Compact Header */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3.5">
+        <div className="min-w-0 flex-1 flex flex-wrap items-center gap-2.5">
+          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+            User Directory
           </h1>
-          <p className="text-slate-600 dark:text-slate-300 font-medium text-xs sm:text-sm">
-            Admissions, PIN accounts, class rosters &amp; staff.
-          </p>
+          <span className="px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 whitespace-nowrap">
+            {usageMetrics.tier.name}
+          </span>
         </div>
-        <div className="grid grid-cols-2 sm:flex sm:flex-wrap xl:flex-nowrap items-stretch sm:items-center gap-2 w-full xl:w-auto xl:shrink-0">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap lg:flex-nowrap items-stretch sm:items-center gap-2 w-full lg:w-auto lg:shrink-0">
           <Button
             onClick={() => handleOpenAdmissionWizard('')}
-            className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 text-center leading-snug whitespace-nowrap"
+            className="min-h-[44px] h-11 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 whitespace-nowrap"
           >
             <GraduationCap className="h-4 w-4 shrink-0" />
             <span>Admit Student</span>
           </Button>
           <Button
             onClick={() => handleOpenModal()}
-            className="min-h-[44px] h-auto py-2 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 text-center leading-snug whitespace-nowrap"
+            className="min-h-[44px] h-11 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 whitespace-nowrap"
           >
             <UserPlus className="h-4 w-4 shrink-0" />
             <span>Add User</span>
@@ -2166,13 +2201,13 @@ export function UserManagement() {
               <Button
                 type="button"
                 variant="outline"
-                className="col-span-2 sm:col-span-1 min-h-[44px] h-auto py-2 px-4 rounded-xl border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-2 whitespace-nowrap"
+                className="col-span-2 sm:col-span-1 min-h-[44px] h-11 px-3.5 rounded-xl border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
-                <span>More Actions</span>
+                <span>More</span>
                 <ChevronDown className="h-3.5 w-3.5 shrink-0" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56">
+            <DropdownMenuContent align="end" className="w-52">
               <DropdownMenuItem onClick={() => setIsBulkImportOpen(true)} className="gap-2 cursor-pointer">
                 <Upload className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                 <span>Bulk CSV Import</span>
@@ -2185,13 +2220,13 @@ export function UserManagement() {
                 className="gap-2 cursor-pointer"
               >
                 <KeyRound className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                <span>Quick PIN Account</span>
+                <span>Quick PIN</span>
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem onClick={() => void handlePrintIdCardsBatch()} className="gap-2 cursor-pointer">
                 <IdCard className="h-4 w-4 text-slate-600 dark:text-slate-300" />
                 <span>
-                  Print A4 ID Cards{selectedUserIds.length > 0 ? ` (${selectedUserIds.length})` : ''}
+                  A4 ID Cards{selectedUserIds.length > 0 ? ` (${selectedUserIds.length})` : ''}
                 </span>
               </DropdownMenuItem>
             </DropdownMenuContent>
@@ -2200,16 +2235,16 @@ export function UserManagement() {
       </div>
 
       {isLoading ? (
-        <div className="space-y-6">
+        <div className="space-y-4">
           {/* 4-Card KPI Strip Skeleton */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             {[1, 2, 3, 4].map((i) => (
               <div
                 key={i}
-                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5"
+                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 space-y-2.5"
               >
-                <Skeleton className="h-3.5 w-24 rounded" />
-                <Skeleton className="h-6 w-20 rounded" />
+                <Skeleton className="h-3 w-20 rounded" />
+                <Skeleton className="h-6 w-16 rounded" />
                 <Skeleton className="h-1.5 w-full rounded-full" />
               </div>
             ))}
@@ -2217,7 +2252,7 @@ export function UserManagement() {
           {/* 7 Directory Tabs Skeleton */}
           <div className="flex gap-2 overflow-hidden pb-3 border-b border-slate-200 dark:border-slate-800">
             {[1, 2, 3, 4, 5, 6, 7].map((i) => (
-              <Skeleton key={i} className="h-11 w-36 rounded-xl shrink-0" />
+              <Skeleton key={i} className="h-11 w-24 rounded-xl shrink-0" />
             ))}
           </div>
           {/* Toolbar Skeleton */}
@@ -2257,7 +2292,7 @@ export function UserManagement() {
           <EmptyState
             icon={AlertTriangle}
             topic="users"
-            title="Unable to Load User Directory"
+            title="Failed to load users"
             description={fetchError}
             action={
               <Button
@@ -2266,23 +2301,27 @@ export function UserManagement() {
                 className="min-h-[44px] rounded-xl px-5 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold gap-2"
               >
                 <RefreshCw className="h-4 w-4" />
-                <span>Retry Loading</span>
+                <span>Retry</span>
               </Button>
             }
           />
         </div>
       ) : (
         <>
-          {/* 4-Card Compact Executive KPI Strip */}
+          {/* 4-Card Interactive KPI Strip */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 shadow-sm flex flex-col justify-between gap-2 min-w-0">
-              <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => handleTabChange('by_class')}
+              className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-blue-300 dark:hover:border-blue-700 rounded-2xl p-3.5 sm:p-4 shadow-sm flex flex-col justify-between gap-2 min-w-0 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            >
+              <div className="flex items-center justify-between gap-2 w-full">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 truncate">
-                  Active Students
+                  Students
                 </span>
                 <GraduationCap className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
               </div>
-              <div className="flex items-baseline justify-between gap-2">
+              <div className="flex items-baseline justify-between gap-2 w-full">
                 <span className={cn('text-lg sm:text-xl font-extrabold tabular-nums', studentTone.text)}>
                   {studentQuota.current}
                   <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
@@ -2290,7 +2329,7 @@ export function UserManagement() {
                     / {studentQuota.max}
                   </span>
                 </span>
-                <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+                <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 tabular-nums">
                   {studentQuotaPct}%
                 </span>
               </div>
@@ -2300,16 +2339,20 @@ export function UserManagement() {
                   style={{ width: `${studentQuotaPct}%` }}
                 />
               </div>
-            </div>
+            </button>
 
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 shadow-sm flex flex-col justify-between gap-2 min-w-0">
-              <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => handleTabChange('teachers')}
+              className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700 rounded-2xl p-3.5 sm:p-4 shadow-sm flex flex-col justify-between gap-2 min-w-0 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            >
+              <div className="flex items-center justify-between gap-2 w-full">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 truncate">
-                  Teaching Faculty
+                  Teachers
                 </span>
                 <Sparkles className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
               </div>
-              <div className="flex items-baseline justify-between gap-2">
+              <div className="flex items-baseline justify-between gap-2 w-full">
                 <span className={cn('text-lg sm:text-xl font-extrabold tabular-nums', teacherTone.text)}>
                   {teacherQuota.current}
                   <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
@@ -2317,7 +2360,7 @@ export function UserManagement() {
                     / {teacherQuota.max}
                   </span>
                 </span>
-                <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 tabular-nums">
+                <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 tabular-nums">
                   {teacherQuotaPct}%
                 </span>
               </div>
@@ -2327,10 +2370,14 @@ export function UserManagement() {
                   style={{ width: `${teacherQuotaPct}%` }}
                 />
               </div>
-            </div>
+            </button>
 
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 shadow-sm flex flex-col justify-between gap-1.5 min-w-0">
-              <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => handleTabChange('parents')}
+              className="text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-700 rounded-2xl p-3.5 sm:p-4 shadow-sm flex flex-col justify-between gap-1.5 min-w-0 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            >
+              <div className="flex items-center justify-between gap-2 w-full">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 truncate">
                   Parents &amp; Staff
                 </span>
@@ -2339,10 +2386,10 @@ export function UserManagement() {
               <div className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white tabular-nums">
                 {parents.length + staff.length}
               </div>
-              <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300 truncate tabular-nums">
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate tabular-nums">
                 {parents.length} parents &bull; {staff.length} staff
               </p>
-            </div>
+            </button>
 
             <button
               type="button"
@@ -2351,7 +2398,7 @@ export function UserManagement() {
             >
               <div className="flex items-center justify-between gap-2 w-full">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 truncate">
-                  Approvals &amp; Archive
+                  Approvals
                 </span>
                 <ClipboardCheck
                   className={cn(
@@ -2374,23 +2421,23 @@ export function UserManagement() {
                   {pendingApprovalCount}
                 </span>
                 {pendingApprovalCount > 0 && (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-600 text-white animate-pulse">
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-600 text-white">
                     Pending
                   </span>
                 )}
               </div>
-              <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300 truncate tabular-nums">
-                {pendingApprovalCount} pending &bull; {archivedUsers.length} archived
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                {archivedUsers.length} archived
               </p>
             </button>
           </div>
 
-          {/* Directory Section Navigation Tabs (Single-row scrollable rail below xl:) */}
+          {/* Directory Navigation Tabs */}
           <div className="relative">
             <div
               role="tablist"
               aria-label="User Directory Sections"
-              className="flex flex-nowrap xl:flex-wrap overflow-x-auto xl:overflow-visible overscroll-x-contain gap-2 border-b border-slate-200 dark:border-slate-800 pb-3 pe-8 xl:pe-0 no-scrollbar"
+              className="flex flex-nowrap lg:flex-wrap overflow-x-auto lg:overflow-visible overscroll-x-contain gap-2 border-b border-slate-200 dark:border-slate-800 pb-3 pe-8 lg:pe-0 no-scrollbar"
             >
               {directoryTabs.map((tab) => {
                 const Icon = tab.icon;
@@ -2419,7 +2466,7 @@ export function UserManagement() {
                       className={cn(
                         'px-1.5 py-0.5 rounded-md text-[11px] font-bold tabular-nums leading-none',
                         isApprovalsAlert && !isActive
-                          ? 'bg-rose-600 text-white animate-pulse'
+                          ? 'bg-rose-600 text-white'
                           : isActive
                             ? 'bg-white/20 text-current'
                             : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
@@ -2432,7 +2479,7 @@ export function UserManagement() {
               })}
             </div>
             <div
-              className="pointer-events-none absolute end-0 top-0 bottom-3 w-8 bg-gradient-to-l from-slate-50 dark:from-slate-950 to-transparent xl:hidden"
+              className="pointer-events-none absolute end-0 top-0 bottom-3 w-8 bg-gradient-to-l from-slate-50 dark:from-slate-950 to-transparent lg:hidden"
               aria-hidden="true"
             />
           </div>
@@ -2503,11 +2550,11 @@ export function UserManagement() {
 
           {/* ── TAB 1: STUDENTS ORGANIZED BY CLASS SECTIONS ── */}
           {activeTab === 'by_class' && (
-            <div className="space-y-4">
+            <div className="space-y-3">
               {(visibleClassesByFilter.length > 0 || visibleUnassignedStudents.length > 0) && (
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
-                    Showing {visibleClassesByFilter.length} class{visibleClassesByFilter.length === 1 ? '' : 'es'} ({filteredActiveStudents.length} active student{filteredActiveStudents.length === 1 ? '' : 's'})
+                    {visibleClassesByFilter.length} class{visibleClassesByFilter.length === 1 ? '' : 'es'} &bull; {filteredActiveStudents.length} student{filteredActiveStudents.length === 1 ? '' : 's'}
                   </p>
                   <Button
                     type="button"
@@ -2526,23 +2573,20 @@ export function UserManagement() {
                   <EmptyState
                     icon={FolderOpen}
                     topic="classes"
-                    title="No Classes Created Yet"
-                    description="Please create classes in Class Management before enrolling students."
+                    title="No classes yet"
                   />
                 </div>
               ) : visibleClassesByFilter.length === 0 && visibleUnassignedStudents.length === 0 ? (
                 <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800">
-                  {renderDirectoryEmptyState(
-                    'No Active Students Enrolled',
-                    'Admit your first student or check another tab to view users.',
-                    FolderOpen
-                  )}
+                  {renderDirectoryEmptyState('No active students', FolderOpen)}
                 </div>
               ) : (
                 visibleClassesByFilter.map((cls) => {
                   const classStudents = filteredActiveStudents.filter((s) => s.classId === cls.id);
                   const isExpanded = expandedClasses[cls.id] ?? false;
                   const classStudentIds = classStudents.map((s) => s.id);
+                  const maxCap = cls.maxStudents || 40;
+                  const capPct = Math.min(100, Math.round((classStudents.length / maxCap) * 100));
                   const allClassSelected =
                     classStudentIds.length > 0 && classStudentIds.every((id) => selectedUserIds.includes(id));
 
@@ -2551,10 +2595,10 @@ export function UserManagement() {
                       key={cls.id}
                       className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden"
                     >
-                      {/* Squeeze-Proof Class Section Header */}
+                      {/* Class Section Header */}
                       <div
                         className={cn(
-                          'p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 bg-slate-50/70 dark:bg-slate-800/40',
+                          'p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 bg-slate-50/70 dark:bg-slate-800/40',
                           isExpanded && 'border-b border-slate-200 dark:border-slate-800'
                         )}
                       >
@@ -2570,19 +2614,29 @@ export function UserManagement() {
                             </div>
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-2">
-                                <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight truncate">
+                                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white tracking-tight truncate">
                                   {cls.name}{' '}
-                                  <span className="text-slate-600 dark:text-slate-400 font-normal">
+                                  <span className="text-slate-500 dark:text-slate-400 font-medium">
                                     ({cls.section})
                                   </span>
                                 </h2>
-                                <span className="px-2.5 py-0.5 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-xs font-semibold rounded-md border border-blue-200 dark:border-blue-800 shrink-0 whitespace-nowrap tabular-nums">
-                                  {classStudents.length} Students
+                                <span className="px-2 py-0.5 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-[11px] font-bold rounded-md border border-blue-200 dark:border-blue-800 shrink-0 whitespace-nowrap tabular-nums">
+                                  {classStudents.length} / {maxCap}
                                 </span>
                               </div>
-                              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 tabular-nums">
-                                Capacity: {classStudents.length} / {cls.maxStudents || 40} students enrolled
-                              </p>
+                              <div className="mt-1.5 h-1 w-28 sm:w-36 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                                <div
+                                  className={cn(
+                                    'h-full rounded-full transition-all',
+                                    capPct >= 100
+                                      ? 'bg-rose-500'
+                                      : capPct >= 85
+                                        ? 'bg-amber-500'
+                                        : 'bg-blue-600'
+                                  )}
+                                  style={{ width: `${capPct}%` }}
+                                />
+                              </div>
                             </div>
                           </div>
                           <span className="p-1.5 text-slate-500 dark:text-slate-400 shrink-0">
@@ -2622,8 +2676,7 @@ export function UserManagement() {
                             <EmptyState
                               icon={GraduationCap}
                               topic="users"
-                              title={`No Students in ${cls.name} (${cls.section})`}
-                              description={`Click "Add Student" above to enroll a pupil into this section.`}
+                              title={`No students in ${cls.name} (${cls.section})`}
                             />
                           ) : (
                             <DataTable
@@ -2648,7 +2701,7 @@ export function UserManagement() {
                 <div className="bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900/50 rounded-2xl shadow-sm overflow-hidden">
                   <div
                     className={cn(
-                      'p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 bg-amber-50/50 dark:bg-amber-950/20',
+                      'p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 bg-amber-50/50 dark:bg-amber-950/20',
                       isUnassignedExpanded && 'border-b border-amber-200 dark:border-amber-900/50'
                     )}
                   >
@@ -2662,18 +2715,13 @@ export function UserManagement() {
                         <div className="h-10 w-10 rounded-xl bg-amber-600 text-white flex items-center justify-center font-extrabold text-sm shrink-0">
                           ?
                         </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight truncate">
-                              Unassigned Students
-                            </h2>
-                            <span className="px-2.5 py-0.5 bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 text-xs font-semibold rounded-md border border-amber-200 dark:border-amber-800 shrink-0 whitespace-nowrap tabular-nums">
-                              {visibleUnassignedStudents.length} Students
-                            </span>
-                          </div>
-                          <p className="text-xs text-amber-800 dark:text-amber-300 mt-0.5 tabular-nums">
-                            {visibleUnassignedStudents.length} student{visibleUnassignedStudents.length === 1 ? '' : 's'} without an assigned class
-                          </p>
+                        <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                          <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white tracking-tight truncate">
+                            Unassigned
+                          </h2>
+                          <span className="px-2 py-0.5 bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 text-[11px] font-bold rounded-md border border-amber-200 dark:border-amber-800 shrink-0 whitespace-nowrap tabular-nums">
+                            {visibleUnassignedStudents.length}
+                          </span>
                         </div>
                       </div>
                       <span className="p-1.5 text-slate-500 dark:text-slate-400 shrink-0">
@@ -2689,7 +2737,7 @@ export function UserManagement() {
                           onChange={() => toggleSelectGroup(unassignedStudentIds, !allUnassignedSelected)}
                           className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                         />
-                        <span>Select Unassigned</span>
+                        <span>Select All</span>
                       </label>
                     </div>
                   </div>
@@ -2722,10 +2770,7 @@ export function UserManagement() {
               exportFilename="all_school_users"
               pageSize={12}
               onRowClick={(u) => setProfileDrawerUser(u)}
-              emptyState={renderDirectoryEmptyState(
-                'No Users Found',
-                'Create your first user or admit a student to populate the school directory.'
-              )}
+              emptyState={renderDirectoryEmptyState('No users found')}
             />
           )}
 
@@ -2739,11 +2784,7 @@ export function UserManagement() {
               exportFilename="teaching_faculty"
               pageSize={10}
               onRowClick={(u) => setProfileDrawerUser(u)}
-              emptyState={renderDirectoryEmptyState(
-                'No Teaching Faculty Yet',
-                'Add teacher accounts to assign subjects, timetables, and attendance duties.',
-                Sparkles
-              )}
+              emptyState={renderDirectoryEmptyState('No teachers found', Sparkles)}
             />
           )}
 
@@ -2757,11 +2798,7 @@ export function UserManagement() {
               exportFilename="management_staff"
               pageSize={10}
               onRowClick={(u) => setProfileDrawerUser(u)}
-              emptyState={renderDirectoryEmptyState(
-                'No Management or Staff Accounts',
-                'Add principal or accountant accounts to delegate school operations.',
-                ShieldAlert
-              )}
+              emptyState={renderDirectoryEmptyState('No staff accounts', ShieldAlert)}
             />
           )}
 
@@ -2775,10 +2812,7 @@ export function UserManagement() {
               exportFilename="parents_directory"
               pageSize={10}
               onRowClick={(u) => setProfileDrawerUser(u)}
-              emptyState={renderDirectoryEmptyState(
-                'No Parent Accounts Found',
-                'Parent accounts are linked automatically during student admission or can be added manually.'
-              )}
+              emptyState={renderDirectoryEmptyState('No parent accounts')}
             />
           )}
 
@@ -2792,11 +2826,7 @@ export function UserManagement() {
               exportFilename="archived_users"
               pageSize={10}
               onRowClick={(u) => setProfileDrawerUser(u)}
-              emptyState={renderDirectoryEmptyState(
-                'No Archived Users in Trash',
-                'Archived members retain all historical fee vouchers and attendance logs.',
-                Archive
-              )}
+              emptyState={renderDirectoryEmptyState('No archived users', Archive)}
             />
           )}
 
@@ -2816,8 +2846,7 @@ export function UserManagement() {
       <AppModal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
-        title={editingUser ? 'Edit User Details' : 'Create New User Account'}
-        subtitle="Fill in the member details and permissions below."
+        title={editingUser ? 'Edit User' : 'New User Account'}
         maxWidth="lg"
         footer={
           <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 w-full">
@@ -2833,9 +2862,9 @@ export function UserManagement() {
               type="submit"
               form="user-account-form"
               disabled={isSubmitting}
-              className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm whitespace-normal text-center leading-tight"
+              className="w-full sm:w-auto min-h-[44px] h-11 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm whitespace-nowrap"
             >
-              {isSubmitting ? 'Saving...' : editingUser ? 'Update Details' : 'Create Account & Generate Pass'}
+              {isSubmitting ? 'Saving...' : editingUser ? 'Save Changes' : 'Create Account'}
             </Button>
           </div>
         }
@@ -2928,13 +2957,13 @@ export function UserManagement() {
                 <div className="flex-1 min-w-0 w-full">
                   <p className="text-xs font-bold text-slate-900 dark:text-white">
                     {safePreviewUrl
-                      ? 'Passport Photo Attached'
+                      ? 'Photo Attached'
                       : isStudentMember
-                      ? 'Student Passport Photo (Optional)'
-                      : 'Profile / Passport Photo (Optional)'}
+                      ? 'Student Photo (Optional)'
+                      : 'Profile Photo (Optional)'}
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    Optional passport photo — shown on Class Roster &amp; Student ID Cards (auto-compressed).
+                    Auto-compressed for rosters &amp; ID cards.
                   </p>
                   <div className="mt-2 flex flex-wrap items-center gap-2">
                     <Button
@@ -3100,7 +3129,7 @@ export function UserManagement() {
                 id="user-whatsapp-phone"
                 type="tel"
                 inputMode="tel"
-                placeholder="+923001234567 (same as Call # if empty)"
+                placeholder="+923001234567"
                 value={formData.whatsappPhone || ''}
                 onChange={(e) => setFormData({ ...formData, whatsappPhone: formatPkPhoneInput(e.target.value) })}
                 onBlur={() => setFormData((prev) => ({ ...prev, whatsappPhone: formatPkPhone(prev.whatsappPhone) }))}
@@ -3310,7 +3339,7 @@ export function UserManagement() {
                 </div>
                 <div className="sm:col-span-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
                   <span className="text-[11px] font-bold uppercase text-slate-600 dark:text-slate-300 block mb-2">
-                    Verified Admission Documents Checklist
+                    Admission Documents
                   </span>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700 dark:text-slate-200">
                     {[
@@ -3383,7 +3412,7 @@ export function UserManagement() {
                 </div>
                 <div className="sm:col-span-2">
                   <span className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2 block">
-                    Assign Teaching Subjects
+                    Subjects
                   </span>
                   <div className="flex flex-wrap gap-2">
                     {SUBJECTS.map((sub) => {
@@ -3487,13 +3516,13 @@ export function UserManagement() {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5">
                       <Users className="h-3.5 w-3.5 text-indigo-500" />
-                      Linked Children ({(formData.studentIds || []).length} selected)
+                      Linked Children ({(formData.studentIds || []).length})
                     </span>
-                    <div className="w-full sm:w-72">
+                    <div className="w-full sm:w-64">
                       <SearchBar
                         value={parentChildSearch}
                         onChange={setParentChildSearch}
-                        placeholder="Search student, RegNo, phone, or father..."
+                        placeholder="Search student, RegNo, phone..."
                         ariaLabel="Search students to link to parent"
                         clearOnEscape
                         showResultCount
@@ -3557,7 +3586,7 @@ export function UserManagement() {
             {/* Password Field (Create & Edit — leave blank on edit to preserve existing) */}
             <div className="sm:col-span-2">
               <label htmlFor="user-account-password" className="form-label text-xs font-semibold text-slate-700 dark:text-slate-300">
-                {editingUser ? 'Account Password (Optional)' : 'Account Password'}
+                Password
               </label>
               <input
                 id="user-account-password"
@@ -3566,10 +3595,10 @@ export function UserManagement() {
                 autoComplete="new-password"
                 placeholder={
                   editingUser
-                    ? 'Leave blank to keep existing'
+                    ? 'Leave blank to keep'
                     : formData.role === 'parent'
-                      ? 'Leave blank to use generated Parent Key'
-                      : 'Leave empty for default (welcome123)'
+                      ? 'Leave blank for Parent Key'
+                      : 'Default: welcome123'
                 }
                 value={formData.password || ''}
                 onChange={(e) => setFormData({ ...formData, password: e.target.value })}
@@ -3589,8 +3618,7 @@ export function UserManagement() {
       <AppModal
         isOpen={!!deleteTarget}
         onClose={() => !isDeleting && setDeleteTarget(null)}
-        title="Delete User Account"
-        subtitle="Confirm permanent removal of user and associated relations"
+        title="Delete User"
         maxWidth="sm"
         footer={
           deleteTarget ? (
@@ -3621,7 +3649,7 @@ export function UserManagement() {
             <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 flex items-start gap-2.5 text-xs text-rose-800 dark:text-rose-300">
               <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
               <p className="min-w-0 break-words">
-                Are you sure you want to delete <span className="font-bold">{deleteTarget.name}</span>? All associated relations will be removed.
+                Permanently delete <span className="font-bold">{deleteTarget.name}</span>?
               </p>
             </div>
             <div className="text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1.5">
@@ -3859,8 +3887,8 @@ export function UserManagement() {
                         <CheckCircle2 className="h-4 w-4 shrink-0" />
                         <span>
                           {summary.isEasyLoginReady
-                            ? 'Easy Login (Phone + Child RegNo) is already active!'
-                            : 'Set a 4-Digit PIN or ensure Phone & Child RegNo are configured.'}
+                            ? 'Easy Login active'
+                            : 'Set a 4-digit PIN.'}
                         </span>
                       </div>
                       <div className="text-[11px] text-slate-600 dark:text-slate-300 flex flex-wrap gap-x-4 gap-y-1 pt-0.5">
@@ -3920,8 +3948,8 @@ export function UserManagement() {
                     )}
                   >
                     {pinResetCheck.valid
-                      ? 'Strong 4-digit PIN ready to save.'
-                      : pinResetCheck.reason || 'Avoid sequences like 0000 or 1234.'}
+                      ? 'Valid PIN.'
+                      : pinResetCheck.reason || 'No sequences (0000, 1234).'}
                   </p>
                 </div>
               </form>
@@ -3932,7 +3960,7 @@ export function UserManagement() {
                 <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2 text-xs">
                   <div className="font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
                     <CheckCircle2 className="h-4 w-4 shrink-0" />
-                    <span>PIN Saved &amp; Ready to Share</span>
+                    <span>PIN Saved</span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
                     <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-emerald-200/70 dark:border-emerald-800/60 min-w-0">
@@ -3969,8 +3997,7 @@ export function UserManagement() {
       <AppModal
         isOpen={isBulkAssignClassOpen}
         onClose={() => !isAssigningClass && setIsBulkAssignClassOpen(false)}
-        title="Bulk Assign Classroom"
-        subtitle="Move selected active students into a target classroom section"
+        title="Assign Class"
         maxWidth="sm"
         footer={
           <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 w-full">
@@ -4005,7 +4032,7 @@ export function UserManagement() {
               onChange={(e) => setBulkTargetClassId(e.target.value)}
               className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500"
             >
-              <option value="">-- Select Target Class --</option>
+              <option value="">Select class</option>
               {classes.map((cls) => (
                 <option key={cls.id} value={cls.id}>
                   {cls.name} ({cls.section})

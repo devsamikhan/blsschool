@@ -38,16 +38,16 @@ export function OfflineStatus() {
           exit={{ opacity: 0, y: -16 }}
           className="fixed top-[calc(env(safe-area-inset-top,0px)+4.5rem)] sm:top-20 left-1/2 -translate-x-1/2 z-[85] w-[calc(100%-1.5rem)] max-w-md"
         >
-          <div className="bg-slate-900 text-white border border-rose-500/70 rounded-2xl px-3 py-2.5 sm:px-4 sm:py-3 shadow-2xl flex items-center gap-2.5 sm:gap-3 min-w-0">
+          <div className="bg-slate-900/95 backdrop-blur-sm text-white border border-rose-500/70 rounded-2xl px-3 py-2.5 sm:px-4 sm:py-3 shadow-2xl flex items-center gap-2.5 sm:gap-3 min-w-0">
             <div className="bg-rose-500/20 text-rose-300 p-2 rounded-xl shrink-0">
               <WifiOff className="h-5 w-5 shrink-0" aria-hidden="true" />
             </div>
             <div className="flex-1 min-w-0 space-y-0.5">
               <p className="font-bold text-xs leading-none uppercase tracking-wider text-rose-200 break-words">
-                Offline Mode
+                Offline
               </p>
               <p className="text-xs font-medium text-slate-200 leading-snug break-words">
-                Connection lost. Changes are saved locally and queued for auto-sync.
+                Changes save locally and sync when back online.
               </p>
             </div>
             <button

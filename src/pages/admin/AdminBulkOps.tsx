@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { Button } from '@/components/ui/button';
 import {
   Printer,
@@ -20,6 +20,14 @@ import {
 import { Class, FeeRecord, User } from '@/types';
 import { EVENTS, useEventListener } from '@/lib/events';
 import { computeChallanChargeBreakdown } from '@/lib/financeEngine';
+import {
+  getEffectiveBillingCycle,
+  getFinanceLaunchConfig,
+  isAnnualChargeActiveForCycle,
+  isOtherChargeActiveForCycle,
+  isFeeRecordOnOrAfterLaunch,
+  formatScheduledChargeStatus,
+} from '@/lib/finance/launchConfig';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import {
   BulkChallanPrintOptions,
@@ -56,11 +64,21 @@ export function AdminBulkOps() {
   const [fees, setFees] = useState<FeeRecord[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
-  const [month, setMonth] = useState(() => {
-    const current = new Date().toLocaleString('en-US', { month: 'long' });
-    return BILLING_MONTHS.includes(current) ? current : BILLING_MONTHS[new Date().getMonth()];
-  });
-  const [year, setYear] = useState(() => String(new Date().getFullYear()));
+  const launchConfig = useMemo(
+    () => getFinanceLaunchConfig(activeTenant),
+    [activeTenant]
+  );
+
+  const [month, setMonth] = useState(() => getEffectiveBillingCycle(activeTenant).month);
+  const [year, setYear] = useState(() => getEffectiveBillingCycle(activeTenant).year);
+  const cycleTouchedRef = useRef(false);
+
+  useEffect(() => {
+    if (cycleTouchedRef.current) return;
+    const cycle = getEffectiveBillingCycle(activeTenant);
+    setMonth(cycle.month);
+    setYear(cycle.year);
+  }, [activeTenant, launchConfig.startMonth, launchConfig.startYear]);
   const [dueDayInput, setDueDayInput] = useState('8');
   const [lateFineInput, setLateFineInput] = useState('300');
   const [includeAnnualCharges, setIncludeAnnualCharges] = useState(false);
@@ -108,15 +126,31 @@ export function AdminBulkOps() {
   useEventListener(EVENTS.USER_CHANGE, loadData);
   useEventListener(EVENTS.FEE_CHANGE, loadData);
 
-  const resolvedYear = year.trim() || String(new Date().getFullYear());
+  const resolvedYear = year.trim() || getEffectiveBillingCycle(activeTenant).year;
   const monthYearLabel = `${month} ${resolvedYear}`;
+
+  const annualActiveForCycle = useMemo(
+    () => isAnnualChargeActiveForCycle(launchConfig, month, resolvedYear),
+    [launchConfig, month, resolvedYear]
+  );
+  const otherActiveForCycle = useMemo(
+    () => isOtherChargeActiveForCycle(launchConfig, month, resolvedYear),
+    [launchConfig, month, resolvedYear]
+  );
+  const effectiveIncludeAnnual = annualActiveForCycle && includeAnnualCharges;
+  const effectiveIncludeOther = otherActiveForCycle && includeOtherCharges;
+
+  const launchFees = useMemo(
+    () => fees.filter((f) => isFeeRecordOnOrAfterLaunch(f, launchConfig)),
+    [fees, launchConfig]
+  );
 
   const classCards = useMemo(() => {
     const monthIdx = Math.max(
       0,
       BILLING_MONTHS.findIndex((m) => m.toLowerCase() === month.trim().toLowerCase())
     );
-    const parsedYear = parseInt(resolvedYear, 10) || new Date().getFullYear();
+    const parsedYear = parseInt(resolvedYear, 10) || getEffectiveBillingCycle(activeTenant).yearNumber;
     const billingRefDate = new Date(parsedYear, monthIdx, 1);
 
     const studentsByClass = new Map<string, User[]>();
@@ -128,7 +162,7 @@ export function AdminBulkOps() {
     }
 
     const feesByStudent = new Map<string, FeeRecord[]>();
-    for (const f of fees) {
+    for (const f of launchFees) {
       if (f.isDeleted || !f.studentId) continue;
       const list = feesByStudent.get(f.studentId);
       if (list) list.push(f);
@@ -150,8 +184,8 @@ export function AdminBulkOps() {
           cls,
           studentFees: stuFees,
           referenceDate: billingRefDate,
-          includeAnnualCharges,
-          includeOtherCharges,
+          includeAnnualCharges: effectiveIncludeAnnual,
+          includeOtherCharges: effectiveIncludeOther,
           defaultLateFine: cls.defaultLateFine ?? lateFine,
           fallbackMonthlyFee: 2500,
         });
@@ -184,7 +218,7 @@ export function AdminBulkOps() {
         challanItems,
       };
     });
-  }, [classes, students, fees, includeAnnualCharges, includeOtherCharges, skipAlreadyPaid, month, resolvedYear, lateFine]);
+  }, [classes, students, launchFees, effectiveIncludeAnnual, effectiveIncludeOther, skipAlreadyPaid, month, resolvedYear, activeTenant, lateFine]);
 
   const allSchoolItems = useMemo(
     () => classCards.flatMap((c) => c.challanItems),
@@ -231,8 +265,8 @@ export function AdminBulkOps() {
             dueDayOfMonth,
             lateFine,
           }),
-      includeAnnualCharges,
-      includeOtherCharges,
+      includeAnnualCharges: effectiveIncludeAnnual,
+      includeOtherCharges: effectiveIncludeOther,
       includeAnnualAndOther: false,
       schoolName,
       printedByName: user?.name,
@@ -301,11 +335,17 @@ export function AdminBulkOps() {
 
   if (isLoading) {
     return (
-      <div className="space-y-6 animate-pulse pb-12">
-        <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+      <div className="space-y-4 sm:space-y-5 animate-pulse pb-12 min-w-0">
+        <Skeleton className="h-20 w-full rounded-2xl" />
+        <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-4">
+          <Skeleton className="h-20 rounded-2xl" />
+          <Skeleton className="h-20 rounded-2xl" />
+          <Skeleton className="h-20 col-span-2 lg:col-span-1 rounded-2xl" />
+        </div>
+        <Skeleton className="h-32 w-full rounded-2xl" />
+        <div className="space-y-2.5">
           {[1, 2, 3].map((i) => (
-            <Skeleton key={i} className="h-44 rounded-2xl" />
+            <Skeleton key={i} className="h-20 rounded-2xl" />
           ))}
         </div>
       </div>
@@ -313,27 +353,53 @@ export function AdminBulkOps() {
   }
 
   return (
-    <div className="space-y-6 pb-16">
+    <div className="space-y-4 sm:space-y-5 pb-16 min-w-0">
       {/* Header */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm space-y-4">
-        <div className="flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4">
-          <div className="min-w-0 flex-1">
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3 min-w-0">
+            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight whitespace-nowrap">
               Bulk Operations
             </h1>
-            <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-0.5">
-              Print 2-part A5 fee challans or send WhatsApp broadcasts.
-            </p>
+
+            <div className="grid grid-cols-2 sm:inline-flex gap-1 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-xl w-full sm:w-auto shrink-0">
+              <button
+                type="button"
+                onClick={() => setActiveTab('challans')}
+                className={cn(
+                  'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap',
+                  activeTab === 'challans'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                )}
+              >
+                <Printer className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span>Challans</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('whatsapp')}
+                className={cn(
+                  'inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap',
+                  activeTab === 'whatsapp'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                )}
+              >
+                <MessageSquare className="h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
+                <span>WhatsApp</span>
+              </button>
+            </div>
           </div>
 
           {activeTab === 'challans' && (
-            <div className="flex flex-col sm:flex-row gap-2 w-full xl:w-auto shrink-0">
+            <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full lg:w-auto shrink-0">
               <Button
                 type="button"
                 variant="outline"
                 disabled={allSchoolItems.length === 0}
                 onClick={() => void handleDownloadPythonClassChallans('All School Classes', allSchoolItems)}
-                className="min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-xs font-bold flex items-center gap-2 shrink-0 w-full sm:w-auto justify-center tabular-nums"
+                className="min-h-[44px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 justify-center whitespace-nowrap tabular-nums"
               >
                 <FileDown className="h-4 w-4 shrink-0" />
                 <span>A4 PDF ({allSchoolItems.length})</span>
@@ -342,7 +408,7 @@ export function AdminBulkOps() {
                 type="button"
                 disabled={allSchoolItems.length === 0}
                 onClick={() => handlePrintClassChallans('All School Classes', allSchoolItems)}
-                className="min-h-[44px] h-auto py-2.5 px-4 sm:px-5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm flex items-center gap-2 shrink-0 w-full sm:w-auto justify-center tabular-nums"
+                className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm inline-flex items-center gap-1.5 justify-center whitespace-nowrap tabular-nums"
               >
                 <Printer className="h-4 w-4 shrink-0" />
                 <span>Print All ({allSchoolItems.length})</span>
@@ -350,67 +416,52 @@ export function AdminBulkOps() {
             </div>
           )}
         </div>
-
-        {/* 2-Tab Switcher */}
-        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-          <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:inline-flex gap-1.5 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-xl w-full sm:w-auto">
-            <button
-              type="button"
-              onClick={() => setActiveTab('challans')}
-              className={cn(
-                'inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-lg text-xs font-bold transition-all',
-                activeTab === 'challans'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              )}
-            >
-              <Printer className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-              <span>Fee Challans</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('whatsapp')}
-              className={cn(
-                'inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-lg text-xs font-bold transition-all',
-                activeTab === 'whatsapp'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              )}
-            >
-              <MessageSquare className="h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
-              <span>WhatsApp Broadcast</span>
-            </button>
-          </div>
-
-          {activeTab === 'challans' && (
-            <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
-              <span className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300 font-bold">
-                Ready: {allSchoolItems.length}
-              </span>
-              <span className="px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/60 text-indigo-800 dark:text-indigo-300 font-bold">
-                Est. Total: Rs. {totalEstimatedPayable.toLocaleString()}
-              </span>
-              <span className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-bold">
-                Classes: {classCards.length}
-              </span>
-            </div>
-          )}
-        </div>
       </div>
 
       {activeTab === 'challans' ? (
         <>
+          {/* KPI Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-4">
+            <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+              <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 uppercase tracking-wide truncate">
+                Ready
+              </p>
+              <p className="text-xl sm:text-2xl font-bold tabular-nums text-slate-900 dark:text-white mt-0.5 leading-tight">
+                {allSchoolItems.length}
+              </p>
+            </div>
+            <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
+              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide truncate">
+                Classes
+              </p>
+              <p className="text-xl sm:text-2xl font-bold tabular-nums text-slate-900 dark:text-white mt-0.5 leading-tight">
+                {classCards.length}
+              </p>
+            </div>
+            <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0 col-span-2 lg:col-span-1">
+              <p className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 uppercase tracking-wide truncate">
+                Est. Payable
+              </p>
+              <p className="text-xl sm:text-2xl font-bold tabular-nums text-slate-900 dark:text-white mt-0.5 leading-tight truncate">
+                Rs. {totalEstimatedPayable.toLocaleString()}
+              </p>
+            </div>
+          </div>
+
           {/* Challan Batch Settings Strip */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 items-end">
-              <div>
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm space-y-3 min-w-0">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+              <div className="min-w-0">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1 flex items-center gap-1">
-                  <Calendar className="h-3.5 w-3.5 text-slate-400 shrink-0" /> Billing Month
+                  <Calendar className="h-3.5 w-3.5 text-slate-400 shrink-0" /> Month
                 </label>
                 <select
                   value={month}
-                  onChange={(e) => setMonth(e.target.value)}
-                  className="w-full h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
+                  onChange={(e) => {
+                    cycleTouchedRef.current = true;
+                    setMonth(e.target.value);
+                  }}
+                  className="w-full h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
                 >
                   {BILLING_MONTHS.map((m) => (
                     <option key={m} value={m}>
@@ -419,27 +470,30 @@ export function AdminBulkOps() {
                   ))}
                 </select>
               </div>
-              <div>
+              <div className="min-w-0">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
-                  Billing Year
+                  Year
                 </label>
                 <input
                   type="text"
                   inputMode="numeric"
                   maxLength={4}
                   value={year}
-                  onChange={(e) => setYear(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                  onChange={(e) => {
+                    cycleTouchedRef.current = true;
+                    setYear(e.target.value.replace(/\D/g, '').slice(0, 4));
+                  }}
                   onBlur={() => {
                     if (year.trim().length !== 4) {
-                      setYear(String(new Date().getFullYear()));
+                      setYear(getEffectiveBillingCycle(activeTenant).year);
                     }
                   }}
-                  className="w-full h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
+                  className="w-full h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white tabular-nums focus:ring-2 focus:ring-emerald-500 outline-none"
                 />
               </div>
-              <div>
+              <div className="min-w-0">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
-                  Due Cutoff Day (1-28)
+                  Due Day
                 </label>
                 <input
                   type="number"
@@ -451,10 +505,10 @@ export function AdminBulkOps() {
                     const clamped = Math.min(28, Math.max(1, parseInt(dueDayInput, 10) || 8));
                     setDueDayInput(String(clamped));
                   }}
-                  className="w-full h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
+                  className="w-full h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white tabular-nums focus:ring-2 focus:ring-emerald-500 outline-none"
                 />
               </div>
-              <div>
+              <div className="min-w-0">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
                   Late Fine (Rs.)
                 </label>
@@ -467,155 +521,187 @@ export function AdminBulkOps() {
                     const clean = Math.max(0, parseInt(lateFineInput, 10) || 0);
                     setLateFineInput(String(clean));
                   }}
-                  className="w-full h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
+                  className="w-full h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white tabular-nums focus:ring-2 focus:ring-emerald-500 outline-none"
                 />
               </div>
-              <div className="sm:col-span-2 lg:col-span-4 grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
-                <label className="flex items-center gap-2 min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={includeAnnualCharges}
-                    onChange={(e) => setIncludeAnnualCharges(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
-                  />
-                  <span>Include Annual Charges (once/year)</span>
+              <div className="col-span-2 lg:col-span-4 grid grid-cols-1 sm:grid-cols-3 gap-2 pt-0.5">
+                <label
+                  className={cn(
+                    'flex items-center justify-between gap-2 min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 select-none transition-colors',
+                    annualActiveForCycle
+                      ? 'hover:border-slate-300 dark:hover:border-slate-600 cursor-pointer'
+                      : 'opacity-65 cursor-not-allowed'
+                  )}
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={annualActiveForCycle ? includeAnnualCharges : false}
+                      disabled={!annualActiveForCycle}
+                      onChange={(e) => setIncludeAnnualCharges(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0 disabled:cursor-not-allowed"
+                    />
+                    <span className="truncate">Annual Charges</span>
+                  </span>
+                  {!annualActiveForCycle && (
+                    <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-slate-200/80 dark:bg-slate-700 text-slate-600 dark:text-slate-300 whitespace-nowrap shrink-0">
+                      {formatScheduledChargeStatus(launchConfig.annualCharges)}
+                    </span>
+                  )}
                 </label>
-                <label className="flex items-center gap-2 min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={includeOtherCharges}
-                    onChange={(e) => setIncludeOtherCharges(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
-                  />
-                  <span>Include Other Charges (this cycle)</span>
+                <label
+                  className={cn(
+                    'flex items-center justify-between gap-2 min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 select-none transition-colors',
+                    otherActiveForCycle
+                      ? 'hover:border-slate-300 dark:hover:border-slate-600 cursor-pointer'
+                      : 'opacity-65 cursor-not-allowed'
+                  )}
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={otherActiveForCycle ? includeOtherCharges : false}
+                      disabled={!otherActiveForCycle}
+                      onChange={(e) => setIncludeOtherCharges(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0 disabled:cursor-not-allowed"
+                    />
+                    <span className="truncate">Other Charges</span>
+                  </span>
+                  {!otherActiveForCycle && (
+                    <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-slate-200/80 dark:bg-slate-700 text-slate-600 dark:text-slate-300 whitespace-nowrap shrink-0">
+                      {formatScheduledChargeStatus(launchConfig.otherCharges)}
+                    </span>
+                  )}
                 </label>
-                <label className="flex items-center gap-2 min-h-[44px] px-3 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/70 text-xs font-semibold text-emerald-900 dark:text-emerald-200 cursor-pointer">
+                <label className="flex items-center gap-2 min-h-[44px] px-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800/70 hover:border-emerald-300 dark:hover:border-emerald-700 text-xs font-semibold text-emerald-900 dark:text-emerald-200 cursor-pointer select-none transition-colors">
                   <input
                     type="checkbox"
                     checked={skipAlreadyPaid}
                     onChange={(e) => setSkipAlreadyPaid(e.target.checked)}
                     className="h-4 w-4 rounded border-emerald-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
                   />
-                  <span>Skip Already-Paid ({month.slice(0, 3)})</span>
+                  <span>Skip Paid ({month.slice(0, 3)})</span>
                 </label>
               </div>
             </div>
 
             {(totalAnnualSkipped > 0 || totalOtherSkipped > 0) && (
-              <div className="flex items-start gap-2 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60 px-3.5 py-2.5 text-xs text-emerald-800 dark:text-emerald-300">
+              <div className="flex items-start gap-2 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-300">
                 <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
-                <p>
-                  Duplicate-charge guard active:{' '}
+                <p className="min-w-0">
+                  Already billed — skipped:{' '}
                   {totalAnnualSkipped > 0 && (
                     <strong>
-                      {totalAnnualSkipped} student(s) auto-skipped for Annual Charges (already billed in {resolvedYear})
+                      {totalAnnualSkipped} annual ({resolvedYear})
                     </strong>
                   )}
-                  {totalAnnualSkipped > 0 && totalOtherSkipped > 0 ? ' • ' : ''}
+                  {totalAnnualSkipped > 0 && totalOtherSkipped > 0 ? ' · ' : ''}
                   {totalOtherSkipped > 0 && (
                     <strong>
-                      {totalOtherSkipped} student(s) auto-skipped for Other Charges (already billed for {monthYearLabel})
+                      {totalOtherSkipped} other ({monthYearLabel})
                     </strong>
                   )}
-                  .
                 </p>
               </div>
             )}
 
             {customDueDayClasses.length > 0 && (
-              <div className="flex items-start gap-2 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/60 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300">
+              <div className="flex items-start gap-2 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/60 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
                 <Info className="h-4 w-4 shrink-0 mt-0.5" />
-                <p>
-                  Per-class <span className="font-mono font-bold">dueDayOfMonth</span> overrides the global cutoff day ({dueDayOfMonth}) for{' '}
-                  <strong>{customDueDayClasses.map((c) => `${c.name} (${c.section}): Day ${c.dueDayOfMonth}`).join(', ')}</strong>.
+                <p className="min-w-0">
+                  Custom due day:{' '}
+                  <strong>
+                    {customDueDayClasses
+                      .map((c) => `${c.name}${c.section ? ` (${c.section})` : ''}: Day ${c.dueDayOfMonth}`)
+                      .join(' · ')}
+                  </strong>
                 </p>
               </div>
             )}
           </div>
 
-          {/* Every Class with 1-Click Print Challan Button */}
+          {/* Class Challan List */}
           {classCards.length === 0 ? (
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700">
               <EmptyState
                 icon={Landmark}
                 topic="fees"
-                title="No Classes Created Yet"
-                description="Create classes and admit students to print class-wise 2-Part A5 Fee Challans here."
+                title="No Classes"
+                description="Create classes and admit students first."
               />
             </div>
           ) : (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden">
-              <div className="px-4 sm:px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70 dark:bg-slate-800/40">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm overflow-hidden min-w-0">
+              <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70 dark:bg-slate-800/40">
                 <div className="flex items-center gap-2 min-w-0">
-                  <BookOpen className="h-4 w-4 text-emerald-600 shrink-0" />
-                  <h2 className="text-sm font-bold text-slate-900 dark:text-white break-words">
-                    All School Classes ({classCards.length}) — {monthYearLabel}
+                  <BookOpen className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    Classes ({classCards.length})
                   </h2>
                 </div>
-                <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold flex items-center gap-1 shrink-0">
-                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" /> Ready to Print
+                <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 shrink-0 whitespace-nowrap">
+                  {monthYearLabel}
                 </span>
               </div>
 
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {classCards.map(({ cls, studentCount, skippedPaidCount, estimatedTotal, challanItems }) => {
                   const clsName = `${cls.name}${cls.section ? ` (${cls.section})` : ''}`;
+                  const displayClassTitle = /^class\b/i.test(cls.name.trim()) ? clsName : `Class ${clsName}`;
                   const hasCustomDueDay = Boolean(cls.dueDayOfMonth && cls.dueDayOfMonth !== dueDayOfMonth);
                   return (
                     <div
                       key={cls.id}
-                      className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-slate-50/60 dark:hover:bg-slate-800/30 transition-colors"
+                      className="p-3.5 sm:p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/60 dark:hover:bg-slate-800/30 transition-colors min-w-0"
                     >
-                      <div className="flex items-center gap-3 sm:gap-4 min-w-0">
-                        <div className="h-11 w-11 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 flex items-center justify-center font-extrabold text-sm border border-emerald-200/80 dark:border-emerald-800 shrink-0">
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <div className="h-10 w-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 flex items-center justify-center font-bold text-xs border border-emerald-200/80 dark:border-emerald-800 shrink-0">
                           {cls.name.slice(0, 3).toUpperCase()}
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
-                              Class {clsName}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                              {displayClassTitle}
                             </h3>
                             {hasCustomDueDay && (
-                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                                Custom Due Day: {cls.dueDayOfMonth}
+                              <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border border-amber-200 dark:border-amber-800 whitespace-nowrap">
+                                Due day {cls.dueDayOfMonth}
                               </span>
                             )}
                           </div>
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                            <span className="inline-flex items-center gap-1 font-semibold">
-                              <Users className="h-3.5 w-3.5 text-indigo-500 shrink-0" /> {studentCount} Ready
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                            <span className="inline-flex items-center gap-1 font-medium whitespace-nowrap">
+                              <Users className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400 shrink-0" />
+                              {studentCount} ready
                               {skippedPaidCount > 0 && (
-                                <span className="text-emerald-600 dark:text-emerald-400 font-medium">
-                                  ({skippedPaidCount} paid skipped)
+                                <span className="text-emerald-600 dark:text-emerald-400">
+                                  ({skippedPaidCount} paid)
                                 </span>
                               )}
                             </span>
-                            <span className="hidden sm:inline">&bull;</span>
-                            <span>
-                              Est. Payable:{' '}
-                              <strong className="text-slate-800 dark:text-slate-200">
-                                Rs. {estimatedTotal.toLocaleString()}
-                              </strong>
+                            <span aria-hidden="true">&middot;</span>
+                            <span className="font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                              Rs. {estimatedTotal.toLocaleString()}
                             </span>
                           </div>
                         </div>
                       </div>
 
-                      <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto shrink-0">
+                      <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto shrink-0">
                         <Button
                           type="button"
                           variant="outline"
                           disabled={studentCount === 0}
-                          onClick={() => void handleDownloadPythonClassChallans(`Class ${clsName}`, challanItems, cls)}
-                          className="min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-bold gap-1.5 shrink-0 disabled:opacity-40 w-full sm:w-auto justify-center"
+                          onClick={() => void handleDownloadPythonClassChallans(displayClassTitle, challanItems, cls)}
+                          className="min-h-[44px] px-3.5 rounded-xl text-xs font-semibold gap-1.5 shrink-0 disabled:opacity-40 justify-center whitespace-nowrap"
                         >
                           <FileDown className="h-4 w-4 shrink-0" /> <span>A4 PDF</span>
                         </Button>
                         <Button
                           type="button"
                           disabled={studentCount === 0}
-                          onClick={() => handlePrintClassChallans(`Class ${clsName}`, challanItems, cls)}
-                          className="min-h-[44px] h-auto py-2.5 px-4 sm:px-5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold gap-2 shrink-0 disabled:opacity-40 w-full sm:w-auto justify-center whitespace-normal text-center leading-snug"
+                          onClick={() => handlePrintClassChallans(displayClassTitle, challanItems, cls)}
+                          className="min-h-[44px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold gap-1.5 shrink-0 disabled:opacity-40 justify-center whitespace-nowrap tabular-nums"
                         >
                           <Printer className="h-4 w-4 shrink-0" /> <span>Print ({studentCount})</span>
                         </Button>

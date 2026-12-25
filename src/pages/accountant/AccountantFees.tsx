@@ -35,6 +35,7 @@ import {
   hasOtherChargeBilledForCycle,
   recalculateFeeWithDiscountAndFine,
   reconcileFeeTotals,
+  getApplicableAdvanceWallet,
   getNextCalendarMonth,
   getStudentPreviousDuesInvoices,
   resolveReceivedAmount,
@@ -93,6 +94,14 @@ import { toast } from 'sonner';
 import { cn } from '../../lib/utils';
 import { useResourceDelta, applyDeltaToList, type ResourceDeltaPayload } from '../../lib/events';
 import { assertTenantIsolation, normalizeTenantId } from '../../lib/saas/tenantManager';
+import {
+  getEffectiveBillingCycle,
+  getFinanceLaunchConfig,
+  isFeeRecordOnOrAfterLaunch,
+  isAnnualChargeActiveForCycle,
+  isOtherChargeActiveForCycle,
+  formatScheduledChargeStatus,
+} from '@/lib/finance/launchConfig';
 import { FeeVoucherModal } from '../../components/FeeVoucherModal';
 import { DataTable, Column } from '@/components/common/DataTable';
 import { SearchBar } from '@/components/common/SearchBar';
@@ -454,6 +463,21 @@ export function AccountantFees() {
     () => normalizeTenantId(activeTenant?.id || user?.tenantId),
     [activeTenant?.id, user?.tenantId]
   );
+  const launchConfig = useMemo(
+    () => getFinanceLaunchConfig(activeTenant),
+    [activeTenant]
+  );
+  const effectiveCycle = useMemo(
+    () => getEffectiveBillingCycle(activeTenant),
+    [activeTenant]
+  );
+  const defaultAdvanceCycle = useMemo(
+    () => getNextCalendarMonth(effectiveCycle.month, effectiveCycle.year),
+    [effectiveCycle.month, effectiveCycle.year]
+  );
+  const lastLaunchKeyRef = useRef<string>(
+    `${launchConfig.startYear}-${launchConfig.startMonth}`
+  );
   const [allFeesRaw, setAllFeesRaw] = useState<FeeRecord[]>([]);
   const [students, setStudents] = useState<User[]>([]);
   const [classes, setClasses] = useState<Class[]>([]);
@@ -467,8 +491,8 @@ export function AccountantFees() {
   const [isNewTypedCharge, setIsNewTypedCharge] = useState(false);
   const [collectCustomBaseFee, setCollectCustomBaseFee] = useState<number | ''>('');
   const [collectNote, setCollectNote] = useState('');
-  const [advanceTargetMonth, setAdvanceTargetMonth] = useState<string>('January');
-  const [advanceTargetYear, setAdvanceTargetYear] = useState<string>(String(new Date().getFullYear() + 1));
+  const [advanceTargetMonth, setAdvanceTargetMonth] = useState<string>(() => defaultAdvanceCycle.month);
+  const [advanceTargetYear, setAdvanceTargetYear] = useState<string>(() => defaultAdvanceCycle.year);
   const [advanceAmount, setAdvanceAmount] = useState<number | ''>('');
   const [advanceNote, setAdvanceNote] = useState<string>('');
   const [selectedPrevFeeIds, setSelectedPrevFeeIds] = useState<string[]>([]);
@@ -489,6 +513,7 @@ export function AccountantFees() {
   const [studentAdvanceBalance, setStudentAdvanceBalance] = useState<number>(0);
   const [useAdvanceCredit, setUseAdvanceCredit] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submitLockRef = useRef(false);
   const [isSharingPdf, setIsSharingPdf] = useState(false);
 
   // Post-Payment Receipt Success Modal
@@ -497,8 +522,8 @@ export function AccountantFees() {
   // Bulk Class / All-Classes Challan Modal
   const [isBulkOpen, setIsBulkOpen] = useState(false);
   const [bulkClassId, setBulkClassId] = useState('__ALL__');
-  const [bulkMonth, setBulkMonth] = useState(new Date().toLocaleString('en-US', { month: 'long' }));
-  const [bulkYear, setBulkYear] = useState(String(new Date().getFullYear()));
+  const [bulkMonth, setBulkMonth] = useState<string>(() => effectiveCycle.month);
+  const [bulkYear, setBulkYear] = useState<string>(() => effectiveCycle.year);
   const [bulkDefaultFee, setBulkDefaultFee] = useState('2500');
   const [bulkIncludeAnnual, setBulkIncludeAnnual] = useState(false);
   const [bulkIncludeOther, setBulkIncludeOther] = useState(false);
@@ -534,9 +559,24 @@ export function AccountantFees() {
 
   // Sibling Concession & Arrears State
   const [concessionAvailable, setConcessionAvailable] = useState<{ amount: number; reason: string } | null>(null);
-  const [arrearsSummary, setArrearsSummary] = useState<{ arrearsAmount: number; unpaidMonths: string[] }>({
+  const [arrearsSummary, setArrearsSummary] = useState<{
+    arrearsAmount: number;
+    unpaidMonths: string[];
+    billedMonths?: string[];
+    billedPendingBalance?: number;
+    unbilledArrearsAmount?: number;
+    unbilledMonths?: string[];
+    unbilledMonthsCount?: number;
+    isEstimatedUnbilled?: boolean;
+  }>({
     arrearsAmount: 0,
     unpaidMonths: [],
+    billedMonths: [],
+    billedPendingBalance: 0,
+    unbilledArrearsAmount: 0,
+    unbilledMonths: [],
+    unbilledMonthsCount: 0,
+    isEstimatedUnbilled: false,
   });
   const [agentAuditNote, setAgentAuditNote] = useState<string | null>(null);
 
@@ -550,15 +590,39 @@ export function AccountantFees() {
   const handledDeepLinkRef = useRef<string | null>(null);
   const paymentInputRef = useRef<HTMLInputElement | null>(null);
 
-  const fees = useMemo(() => allFeesRaw.filter((f) => !f.isDeleted), [allFeesRaw]);
-  const deletedFees = useMemo(() => allFeesRaw.filter((f) => f.isDeleted), [allFeesRaw]);
+  const fees = useMemo(
+    () => allFeesRaw.filter((f) => !f.isDeleted && isFeeRecordOnOrAfterLaunch(f, launchConfig)),
+    [allFeesRaw, launchConfig]
+  );
+  const deletedFees = useMemo(
+    () => allFeesRaw.filter((f) => f.isDeleted && isFeeRecordOnOrAfterLaunch(f, launchConfig)),
+    [allFeesRaw, launchConfig]
+  );
+
+  useEffect(() => {
+    const launchKey = `${launchConfig.startYear}-${launchConfig.startMonth}`;
+    if (lastLaunchKeyRef.current === launchKey) return;
+    lastLaunchKeyRef.current = launchKey;
+    setBulkMonth(effectiveCycle.month);
+    setBulkYear(effectiveCycle.year);
+    setAdvanceTargetMonth(defaultAdvanceCycle.month);
+    setAdvanceTargetYear(defaultAdvanceCycle.year);
+  }, [
+    launchConfig.startYear,
+    launchConfig.startMonth,
+    effectiveCycle.month,
+    effectiveCycle.year,
+    defaultAdvanceCycle.month,
+    defaultAdvanceCycle.year,
+  ]);
 
   const yearOptions = useMemo(() => {
     const currentYear = new Date().getFullYear();
     const years = [currentYear - 1, currentYear, currentYear + 1, currentYear + 2].map(String);
+    if (!years.includes(effectiveCycle.year)) years.push(effectiveCycle.year);
     if (!years.includes(bulkYear)) years.push(bulkYear);
     return years.sort();
-  }, [bulkYear]);
+  }, [bulkYear, effectiveCycle.year]);
 
   const fetchData = useCallback(async (silent = false) => {
     if (!silent) setIsLoading(true);
@@ -783,7 +847,7 @@ export function AccountantFees() {
       }
 
       if (!hasMonthly) {
-        const stuAdv = calculateStudentAdvanceWallet(stuFees).advanceBalance;
+        const stuAdv = getApplicableAdvanceWallet(stuFees, bulkMonth, bulkYear).advanceBalance;
         const advUsable = Math.min(stuAdv, breakdown.netTuitionFee);
         estimatedAdvanceCredit += advUsable;
         estimatedTotal += Math.max(0, breakdown.netTuitionFee - advUsable);
@@ -826,21 +890,33 @@ export function AccountantFees() {
         lateFine: Math.max(0, Number(lateFineInput) || 0),
       });
     }
-    const rawBase =
-      selectedFee.baseFee ??
-      (selectedFee.feeType === 'monthly'
-        ? (students.find((s) => s.id === selectedFee.studentId)?.monthlyFee ??
-            Math.max(
-              0,
-              sanitizeMoney(selectedFee.totalFee) +
-                sanitizeMoney(selectedFee.concessionAmount) -
-                sanitizeMoney(selectedFee.lateFine)
-            ))
-        : Math.max(0, sanitizeMoney(selectedFee.totalFee) - sanitizeMoney(selectedFee.lateFine)));
+    // For existing invoices, ALWAYS treat the invoice's own stored baseFee/totalFee as authoritative
+    // — never overwrite a legacy invoice (e.g. Rs 10,000) with today's student monthlyFee (e.g. Rs 2,500).
+    const hasStoredBase =
+      selectedFee.baseFee !== undefined &&
+      selectedFee.baseFee !== null &&
+      Number.isFinite(Number(selectedFee.baseFee)) &&
+      Number(selectedFee.baseFee) > 0;
+    const rawBase = hasStoredBase
+      ? sanitizeMoney(selectedFee.baseFee)
+      : Math.max(
+          0,
+          sanitizeMoney(selectedFee.totalFee) +
+            sanitizeMoney(selectedFee.concessionAmount) -
+            sanitizeMoney(selectedFee.lateFine)
+        );
+    const stuForPolicy = students.find((s) => s.id === selectedFee.studentId);
+    const baselinePolicy = selectedFee.concessionType || stuForPolicy?.discountType || 'None';
+    const isDiscountOverridden = selectedDiscountPolicy !== baselinePolicy;
+    const effectiveDiscountType =
+      selectedFee.feeType === 'monthly' &&
+      (hasStoredBase || Boolean(selectedFee.concessionType) || isDiscountOverridden)
+        ? selectedDiscountPolicy
+        : 'None';
 
     return recalculateFeeWithDiscountAndFine({
       baseFee: rawBase,
-      discountType: selectedFee.feeType === 'monthly' ? selectedDiscountPolicy : 'None',
+      discountType: effectiveDiscountType,
       paid: resolveReceivedAmount(selectedFee),
       lateFine: lateFineInput,
     });
@@ -913,7 +989,7 @@ export function AccountantFees() {
           refDate
         )
       );
-      const adv = calculateStudentAdvanceWallet(stuFees);
+      const adv = getApplicableAdvanceWallet(stuFees, billingMonth, billingYear);
       setStudentAdvanceBalance(adv.advanceBalance);
 
       const siblings = students.filter(
@@ -1228,6 +1304,7 @@ export function AccountantFees() {
   };
 
   const submitPayment = async (openPrintAfter: boolean = false) => {
+    if (submitLockRef.current) return;
     if (!selectedFee || !liveCollectBreakdown) return;
 
     // A-08: Validate chosen payment date (must be YYYY-MM-DD and never in the future)
@@ -1278,6 +1355,17 @@ export function AccountantFees() {
       const payAmt = payValidation.value;
       const fineAmt = chargeAmt <= 0 ? 0 : fineValidation.value;
       const totalInvoice = roundMoney(chargeAmt + fineAmt);
+      if (
+        totalInvoice > 0 &&
+        payAmt > 3 * totalInvoice &&
+        typeof window !== 'undefined' &&
+        typeof window.confirm === 'function'
+      ) {
+        const confirmed = window.confirm(
+          `Warning: Payment amount (Rs ${payAmt.toLocaleString()}) is more than 3× the charge due (Rs ${totalInvoice.toLocaleString()}). Continue?`
+        );
+        if (!confirmed) return;
+      }
       const appliedPay = roundMoney(Math.min(payAmt, totalInvoice));
       // Bug 1: Preserve any surplus overpayment as Advance Wallet Credit (zero cash loss!)
       const advanceExcess = roundMoney(Math.max(0, payAmt - totalInvoice));
@@ -1308,6 +1396,8 @@ export function AccountantFees() {
               ? 'Other Charges'
               : 'Tuition Fee';
 
+      if (submitLockRef.current) return;
+      submitLockRef.current = true;
       try {
         setIsSubmitting(true);
         const createdFee = await createFeeRecord({
@@ -1456,12 +1546,13 @@ export function AccountantFees() {
       } catch {
         toast.error(`Failed to record ${typeLabel} receipt.`);
       } finally {
+        submitLockRef.current = false;
         setIsSubmitting(false);
       }
       return;
     }
 
-    if (paymentAmount === '' && advanceApplied <= 0) return;
+    if (paymentAmount === '' && advanceApplied <= 0 && !isFineWaived) return;
 
     const currentStu = students.find((s) => s.id === selectedFee.studentId);
     const baselinePolicy = selectedFee.concessionType || currentStu?.discountType || 'None';
@@ -1512,29 +1603,57 @@ export function AccountantFees() {
       return;
     }
 
+    const isAuthorizedWaiverAction =
+      (isDiscountOverride || isFineWaived || isFineLowered) && hasUserPermission(user, 'fees.waive');
     const payCheck = validateFeeAmount(paymentAmount, {
-      allowZero: advanceApplied > 0,
+      allowZero: advanceApplied > 0 || isAuthorizedWaiverAction,
       label: 'Payment amount',
     });
     if (!payCheck.valid) {
       toast.error(payCheck.error || 'Please enter a valid positive payment amount.');
       return;
     }
-    const amountNum = payCheck.value;
-    if (amountNum === 0 && advanceApplied <= 0) {
+    const amountNum = roundMoney(payCheck.value);
+    if (amountNum === 0 && advanceApplied <= 0 && !isAuthorizedWaiverAction) {
       toast.error('Please enter a valid positive payment amount.');
       return;
     }
+    const dueBalanceCheck = roundMoney(liveCollectBreakdown.balance);
+    const appliedAdvanceCheck = useAdvanceCredit
+      ? roundMoney(Math.min(studentAdvanceBalance, dueBalanceCheck))
+      : 0;
+    const netDueCheck = roundMoney(Math.max(0, dueBalanceCheck - appliedAdvanceCheck));
+    if (
+      netDueCheck > 0 &&
+      amountNum > 3 * netDueCheck &&
+      typeof window !== 'undefined' &&
+      typeof window.confirm === 'function'
+    ) {
+      const confirmed = window.confirm(
+        `Warning: Payment amount (Rs ${amountNum.toLocaleString()}) is more than 3× the balance due (Rs ${netDueCheck.toLocaleString()}). Continue?`
+      );
+      if (!confirmed) return;
+    }
 
+    if (submitLockRef.current) return;
+    submitLockRef.current = true;
     try {
       setIsSubmitting(true);
       const receiptNo = generateAtomicVoucherNo('BLS-REC', allFeesRaw.length);
-      const dueBalance = liveCollectBreakdown.balance;
-      const appliedAdvance = useAdvanceCredit ? Math.min(studentAdvanceBalance, dueBalance) : 0;
-      const netDue = Math.max(0, dueBalance - appliedAdvance);
-      const cashOrBankApplied = Math.min(amountNum, netDue);
-      const advanceExcess = Math.max(0, amountNum - netDue);
-      const totalAppliedToThisInvoice = appliedAdvance + cashOrBankApplied;
+      const priorReceived = roundMoney(resolveReceivedAmount(selectedFee));
+      const dueBalance = roundMoney(liveCollectBreakdown.balance);
+      const appliedAdvance = useAdvanceCredit
+        ? roundMoney(Math.min(studentAdvanceBalance, dueBalance))
+        : 0;
+      const netDue = roundMoney(Math.max(0, dueBalance - appliedAdvance));
+      const cashOrBankApplied = roundMoney(Math.min(amountNum, netDue));
+      const advanceExcess = roundMoney(Math.max(0, amountNum - netDue));
+      // Bug 8: If a waiver lowered totalFee below what was ALREADY paid, convert the difference
+      // into Advance Wallet Credit with a clean internal reclassification entry (no cash double-count!).
+      const waiverOverpaymentCredit = isAuthorizedWaiverAction
+        ? roundMoney(Math.max(0, priorReceived - liveCollectBreakdown.totalFee))
+        : 0;
+      const totalAppliedToThisInvoice = roundMoney(appliedAdvance + cashOrBankApplied);
 
       const nowIso = paymentDateIso;
       const paymentEntries: Payment[] = [];
@@ -1559,10 +1678,25 @@ export function AccountantFees() {
         });
       }
 
-      const newPaid = resolveReceivedAmount(selectedFee) + totalAppliedToThisInvoice;
-      const newBalance = Math.max(0, liveCollectBreakdown.totalFee - newPaid);
+      let waiverCreditReceipt = '';
+      if (waiverOverpaymentCredit > 0.005) {
+        waiverCreditReceipt = generateAtomicVoucherNo('BLS-ADV', allFeesRaw.length + 3);
+        paymentEntries.push({
+          id: `pay_waiver_reclass_${Date.now() + 2}`,
+          amount: -waiverOverpaymentCredit,
+          date: nowIso,
+          method: 'advance',
+          receiptNo: waiverCreditReceipt,
+          receivedBy: user?.name || 'Accountant',
+        });
+      }
+
+      const newPaid = roundMoney(
+        Math.max(0, priorReceived + totalAppliedToThisInvoice - waiverOverpaymentCredit)
+      );
+      const newBalance = roundMoney(Math.max(0, liveCollectBreakdown.totalFee - newPaid));
       const newStatus: FeeRecord['status'] =
-        newBalance === 0 ? 'paid' : newPaid > 0 ? 'partial' : selectedFee.status;
+        newBalance <= 0.005 ? 'paid' : newPaid > 0.005 ? 'partial' : selectedFee.status;
 
       const updatedFee = await updateFeeRecord(selectedFee.id, {
         ...selectedFee,
@@ -1579,6 +1713,39 @@ export function AccountantFees() {
         status: newStatus,
         payments: [...(selectedFee.payments || []), ...paymentEntries],
       });
+
+      if (waiverOverpaymentCredit > 0.005 && waiverCreditReceipt) {
+        await createFeeRecord({
+          studentId: selectedFee.studentId,
+          studentName: selectedFee.studentName,
+          classId: selectedFee.classId,
+          className: selectedFee.className,
+          feeType: 'monthly',
+          baseFee: waiverOverpaymentCredit,
+          totalFee: waiverOverpaymentCredit,
+          paid: waiverOverpaymentCredit,
+          balance: 0,
+          dueDate: chosenPaymentDate,
+          status: 'paid',
+          month: 'Advance Credit',
+          year: String(new Date().getFullYear()),
+          payments: [
+            {
+              id: `pay_waiver_adv_${Date.now() + 3}`,
+              amount: waiverOverpaymentCredit,
+              date: nowIso,
+              method: 'advance',
+              receiptNo: waiverCreditReceipt,
+              receivedBy: user?.name || 'Accountant',
+            },
+          ],
+          voucherNo: waiverCreditReceipt,
+          paymentMode: selectedFee.paymentMode || 'cash',
+          recordedBy: user?.name || 'Accountant',
+          description: `Advance Wallet Credit from post-payment waiver on ${selectedFee.voucherNo || selectedFee.id} (Fine: Rs ${baselineFine} -> Rs ${fineNum})`,
+          createdAt: nowIso,
+        });
+      }
 
       let createdAdvFee: FeeRecord | null = null;
       let createdAdvReceipt = '';
@@ -1618,15 +1785,22 @@ export function AccountantFees() {
       }
 
       if (appliedAdvance > 0) {
-        const advWallet = calculateStudentAdvanceWallet(
-          fees.filter((f) => f.studentId === selectedFee.studentId)
+        const advWallet = getApplicableAdvanceWallet(
+          fees.filter((f) => f.studentId === selectedFee.studentId),
+          selectedFee.month,
+          selectedFee.year
         );
         for (const ar of advWallet.advanceRecords) {
+          const prevApplied = Array.isArray(ar.appliedToFeeIds) ? ar.appliedToFeeIds : [];
+          const nextApplied = prevApplied.includes(selectedFee.id)
+            ? prevApplied
+            : [...prevApplied, selectedFee.id];
           await updateFeeRecord(ar.id, {
             description: `${ar.description || 'Advance Credit'} [applied to ${receiptNo}]`,
+            appliedToFeeIds: nextApplied,
           });
         }
-        const unconsumedAdvance = Math.max(0, advWallet.advanceBalance - appliedAdvance);
+        const unconsumedAdvance = roundMoney(Math.max(0, advWallet.advanceBalance - appliedAdvance));
         if (unconsumedAdvance > 0) {
           const remReceipt = generateAtomicVoucherNo(
             'BLS-ADV',
@@ -1683,10 +1857,19 @@ export function AccountantFees() {
           ? ` [Late Fine Waived: Rs. ${baselineFine} -> Rs. ${fineNum}]`
           : '';
 
+      const totalAdvanceCreated = roundMoney(advanceExcess + waiverOverpaymentCredit);
       await recordActivityLog({
-        action: `Collected Rs. ${totalSettledDisplay.toLocaleString()} (${methodLabel.toUpperCase()}) from ${selectedFee.studentName} [${receiptNo}]${
-          appliedAdvance > 0 ? ` (Advance Credit Applied: Rs. ${appliedAdvance.toLocaleString()})` : ''
-        }${advanceExcess > 0 ? ` (+Rs. ${advanceExcess} Advance Credit)` : ''}${discountOverrideNote}${fineWaiverNote}`,
+        action: `${
+          waiverOverpaymentCredit > 0.005 && totalSettledDisplay === 0
+            ? `Saved Waiver on ${selectedFee.studentName} — converted Rs. ${waiverOverpaymentCredit.toLocaleString()} to Advance Wallet Credit [${waiverCreditReceipt}]`
+            : `Collected Rs. ${totalSettledDisplay.toLocaleString()} (${methodLabel.toUpperCase()}) from ${selectedFee.studentName} [${receiptNo}]${
+                appliedAdvance > 0 ? ` (Advance Credit Applied: Rs. ${appliedAdvance.toLocaleString()})` : ''
+              }${advanceExcess > 0 ? ` (+Rs. ${advanceExcess} Advance Credit)` : ''}${
+                waiverOverpaymentCredit > 0.005
+                  ? ` (+Rs. ${waiverOverpaymentCredit.toLocaleString()} Waiver Credit [${waiverCreditReceipt}])`
+                  : ''
+              }`
+        }${discountOverrideNote}${fineWaiverNote}`,
         user: user?.name || 'Accountant',
         role: user?.role || 'accountant',
         type: 'finance',
@@ -1744,8 +1927,18 @@ export function AccountantFees() {
         studentRegNo: stuObj?.regNo || stuObj?.schoolId,
         classId: selectedFee.classId,
         className: selectedFee.className,
-        title: `Fee Receipt Confirmed (${receiptNo})`,
-        message: `Received Rs ${totalSettledDisplay.toLocaleString()} for ${selectedFee.month} ${selectedFee.year}. Remaining balance: Rs ${newBalance.toLocaleString()}.`,
+        title:
+          waiverOverpaymentCredit > 0.005 && totalSettledDisplay === 0
+            ? `Fee Waiver Credit (${waiverCreditReceipt})`
+            : `Fee Receipt Confirmed (${receiptNo})`,
+        message:
+          waiverOverpaymentCredit > 0.005 && totalSettledDisplay === 0
+            ? `A fee waiver was approved for ${selectedFee.month} ${selectedFee.year}. Rs ${waiverOverpaymentCredit.toLocaleString()} has been added to your Advance Wallet Credit.`
+            : `Received Rs ${totalSettledDisplay.toLocaleString()} for ${selectedFee.month} ${selectedFee.year}. Remaining balance: Rs ${newBalance.toLocaleString()}.${
+                waiverOverpaymentCredit > 0.005
+                  ? ` Waiver credit added: Rs ${waiverOverpaymentCredit.toLocaleString()}.`
+                  : ''
+              }`,
         type: 'fee',
         senderName: user?.name || 'Accounts Office',
         senderRole: user?.role || 'accountant',
@@ -1764,24 +1957,32 @@ export function AccountantFees() {
           fee: updatedFee,
           student: stuObj,
           amountCollected: totalSettledDisplay,
-          receiptNo,
+          receiptNo: waiverOverpaymentCredit > 0.005 && totalSettledDisplay === 0 ? waiverCreditReceipt : receiptNo,
           method: methodLabel,
-          advanceCreated: advanceExcess,
+          advanceCreated: totalAdvanceCreated,
         });
       }
       setSelectedFee(null);
       setIsNewTypedCharge(false);
       setCollectTypeNotice(null);
-      toast.success(`Payment of Rs ${totalSettledDisplay.toLocaleString()} recorded (${receiptNo})!`);
+      toast.success(
+        waiverOverpaymentCredit > 0.005 && totalSettledDisplay === 0
+          ? `Waiver saved — Rs ${waiverOverpaymentCredit.toLocaleString()} credited to Advance Wallet (${waiverCreditReceipt})!`
+          : `Payment of Rs ${totalSettledDisplay.toLocaleString()} recorded (${receiptNo})${
+              waiverOverpaymentCredit > 0.005 ? ` + Rs ${waiverOverpaymentCredit.toLocaleString()} Waiver Credit!` : '!'
+            }`
+      );
       void fetchData(true);
     } catch {
       toast.error('Failed to process payment receipt.');
     } finally {
+      submitLockRef.current = false;
       setIsSubmitting(false);
     }
   };
 
   const handleSubmitAdvanceFee = async (openPrintAfter: boolean = false) => {
+    if (submitLockRef.current) return;
     if (!selectedFee) return;
     const todayYmd = todayLocalYmd();
     const chosenPaymentDate = (paymentDate || todayYmd).trim().slice(0, 10);
@@ -1797,7 +1998,7 @@ export function AccountantFees() {
       toast.error(amtCheck.error || 'Please enter a valid advance fee amount.');
       return;
     }
-    const advAmt = amtCheck.value;
+    const advAmt = roundMoney(amtCheck.value);
     const yearNum = Number.parseInt(advanceTargetYear, 10);
     if (!Number.isFinite(yearNum) || yearNum < 2020 || yearNum > 2100) {
       toast.error('Please enter a valid target year (2020–2100).');
@@ -1809,6 +2010,7 @@ export function AccountantFees() {
         : `${chosenPaymentDate}T12:00:00.000Z`;
     const targetLabel = `${advanceTargetMonth} ${yearNum}`;
 
+    submitLockRef.current = true;
     setIsSubmitting(true);
     try {
       const advReceipt = generateAtomicVoucherNo('BLS-ADV', allFeesRaw.length + 1);
@@ -1827,6 +2029,8 @@ export function AccountantFees() {
         status: 'paid',
         month: 'Advance Credit',
         year: String(yearNum),
+        targetMonth: advanceTargetMonth,
+        targetYear: String(yearNum),
         payments: [
           {
             id: payId,
@@ -1880,15 +2084,19 @@ export function AccountantFees() {
 
       const successObj: ReceiptSuccessInfo = {
         fee: createdAdv,
+        student: stuObj,
         receiptNo: advReceipt,
-        amountPaid: advAmt,
-        paymentMethod,
-        remainingBalance: 0,
+        amountCollected: advAmt,
+        method: paymentMethod,
         advanceCreated: advAmt,
       };
-      setReceiptSuccess(successObj);
       if (openPrintAfter) {
+        setReceiptSuccess(null);
         setVoucherFee(createdAdv);
+        setVoucherStudent(stuObj || null);
+        setIsVoucherOpen(true);
+      } else {
+        setReceiptSuccess(successObj);
       }
       setSelectedFee(null);
       setCollectMode('current');
@@ -1897,11 +2105,13 @@ export function AccountantFees() {
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to record advance fee.');
     } finally {
+      submitLockRef.current = false;
       setIsSubmitting(false);
     }
   };
 
   const handleSubmitPreviousDues = async (openPrintAfter: boolean = false) => {
+    if (submitLockRef.current) return;
     if (!selectedFee) return;
     const todayYmd = todayLocalYmd();
     const chosenPaymentDate = (paymentDate || todayYmd).trim().slice(0, 10);
@@ -1930,7 +2140,20 @@ export function AccountantFees() {
         ? new Date().toISOString()
         : `${chosenPaymentDate}T12:00:00.000Z`;
 
-    let remainingCash = payCheck.value;
+    const selectedDueSum = roundMoney(prevRows.reduce((s, r) => s + r.balance, 0));
+    if (
+      selectedDueSum > 0 &&
+      payCheck.value > 3 * selectedDueSum &&
+      typeof window !== 'undefined' &&
+      typeof window.confirm === 'function'
+    ) {
+      const confirmed = window.confirm(
+        `Warning: Payment amount (Rs ${payCheck.value.toLocaleString()}) is more than 3× the selected dues (Rs ${selectedDueSum.toLocaleString()}). Continue?`
+      );
+      if (!confirmed) return;
+    }
+
+    let remainingCash = roundMoney(payCheck.value);
     const allocations: Array<{
       fee: FeeRecord;
       applyAmt: number;
@@ -1952,6 +2175,7 @@ export function AccountantFees() {
       return;
     }
 
+    submitLockRef.current = true;
     setIsSubmitting(true);
     try {
       const receiptNo = generateAtomicVoucherNo('BLS-ARR', allFeesRaw.length + 1);
@@ -2070,16 +2294,20 @@ export function AccountantFees() {
         senderName: user?.name || 'Accounts Office',
       });
 
-      setReceiptSuccess({
-        fee: lastUpdatedFee,
-        receiptNo,
-        amountPaid: totalApplied,
-        paymentMethod,
-        remainingBalance: totalRemaining,
-        advanceCreated: advanceExcess > 0 ? advanceExcess : undefined,
-      });
       if (openPrintAfter) {
+        setReceiptSuccess(null);
         setVoucherFee(lastUpdatedFee);
+        setVoucherStudent(stuObj || null);
+        setIsVoucherOpen(true);
+      } else {
+        setReceiptSuccess({
+          fee: lastUpdatedFee,
+          student: stuObj,
+          receiptNo,
+          amountCollected: totalApplied,
+          method: paymentMethod,
+          advanceCreated: advanceExcess,
+        });
       }
       setSelectedFee(null);
       setCollectMode('current');
@@ -2090,6 +2318,7 @@ export function AccountantFees() {
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to allocate previous dues payment.');
     } finally {
+      submitLockRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -2199,6 +2428,7 @@ export function AccountantFees() {
   };
 
   const runBulkGeneration = async (alsoPrint: boolean) => {
+    if (submitLockRef.current) return;
     const targetClasses =
       bulkClassId === '__ALL__'
         ? classes
@@ -2209,6 +2439,7 @@ export function AccountantFees() {
       return;
     }
 
+    submitLockRef.current = true;
     try {
       setIsSubmitting(true);
       let createdCount = 0;
@@ -2278,11 +2509,11 @@ export function AccountantFees() {
             );
             const nowIso = new Date().toISOString();
 
-            // A-03: Auto-apply available advance wallet credit to new monthly challan
+            // A-03 & Bug 6: Auto-apply only eligible advance wallet credit (matching bulkMonth/bulkYear or unscoped)
             const advWallet =
               discounted > 0
-                ? calculateStudentAdvanceWallet(stuAllFees)
-                : { advanceBalance: 0, advanceRecords: [] as FeeRecord[] };
+                ? getApplicableAdvanceWallet(stuAllFees, bulkMonth, bulkYear)
+                : { advanceBalance: 0, advanceRecords: [] as FeeRecord[], reservedAdvanceBalance: 0 };
             const appliedAdv = roundMoney(Math.min(advWallet.advanceBalance, discounted));
             const netBalance = roundMoney(Math.max(0, discounted - appliedAdv));
             const advPaymentEntries: Payment[] =
@@ -2327,17 +2558,25 @@ export function AccountantFees() {
 
             if (appliedAdv > 0) {
               advanceAppliedCount += 1;
+              const consumedIds = new Set(advWallet.advanceRecords.map((ar) => ar.id));
               for (const ar of advWallet.advanceRecords) {
+                const prevApplied = Array.isArray(ar.appliedToFeeIds) ? ar.appliedToFeeIds : [];
+                const nextApplied = prevApplied.includes(created.id)
+                  ? prevApplied
+                  : [...prevApplied, created.id];
                 await updateFeeRecord(ar.id, {
                   description: `${ar.description || 'Advance Credit'} [applied to ${voucherNo}]`,
+                  appliedToFeeIds: nextApplied,
                 });
               }
+              const untouchedAdvances = stuAllFees.filter((r) => !consumedIds.has(r.id));
               const remAdv = roundMoney(Math.max(0, advWallet.advanceBalance - appliedAdv));
               if (remAdv > 0.005) {
                 const remReceipt = generateAtomicVoucherNo(
                   'BLS-ADV',
                   allFeesRaw.length + createdCount + annualCreatedCount + otherCreatedCount + 1
                 );
+                const firstScoped = advWallet.advanceRecords.find((a) => a.targetMonth && a.targetYear);
                 const remRec = await createFeeRecord({
                   studentId: stu.id,
                   studentName: stu.name,
@@ -2351,7 +2590,10 @@ export function AccountantFees() {
                   dueDate: todayLocalYmd(),
                   status: 'paid',
                   month: 'Advance Credit',
-                  year: String(new Date().getFullYear()),
+                  year: firstScoped?.targetYear || String(new Date().getFullYear()),
+                  ...(firstScoped?.targetMonth && firstScoped?.targetYear
+                    ? { targetMonth: firstScoped.targetMonth, targetYear: firstScoped.targetYear }
+                    : {}),
                   payments: [
                     {
                       id: `pay_bulk_adv_rem_${Date.now()}_${createdCount}`,
@@ -2368,9 +2610,9 @@ export function AccountantFees() {
                   description: `Advance Wallet Credit remainder after ${voucherNo}`,
                   createdAt: nowIso,
                 });
-                allActiveFeesByStudentId.set(stu.id, [remRec]);
+                allActiveFeesByStudentId.set(stu.id, [...untouchedAdvances, remRec]);
               } else {
-                allActiveFeesByStudentId.set(stu.id, []);
+                allActiveFeesByStudentId.set(stu.id, untouchedAdvances);
               }
               await postFeeGlSafely(
                 {
@@ -2392,6 +2634,117 @@ export function AccountantFees() {
             createdCount++;
             issuedThisStudentTotal += netBalance;
             issuedMonthlyForStudent = true;
+          } else {
+            // Bug 6: If the monthly challan ALREADY exists and is still unpaid/partial,
+            // auto-apply any matching scoped (or unscoped) advance credit instead of skipping it!
+            const existingMonthly = stuFees.find(
+              (f) =>
+                !isAdvanceFeeRecord(f) &&
+                (!f.feeType || f.feeType === 'monthly') &&
+                (f.month || '').trim().toLowerCase() === bulkMonthLower &&
+                String(f.year || '').trim() === bulkYearStr
+            );
+            if (existingMonthly) {
+              const exPaid = resolveReceivedAmount(existingMonthly);
+              const exBal = roundMoney(Math.max(0, sanitizeMoney(existingMonthly.totalFee) - exPaid));
+              if (exBal > 0.005) {
+                const advWallet = getApplicableAdvanceWallet(stuAllFees, bulkMonth, bulkYear);
+                const appliedAdv = roundMoney(Math.min(advWallet.advanceBalance, exBal));
+                if (appliedAdv > 0.005) {
+                  const nowIso = new Date().toISOString();
+                  const vNo = existingMonthly.voucherNo || existingMonthly.id;
+                  const nextPaid = roundMoney(exPaid + appliedAdv);
+                  const nextBal = roundMoney(Math.max(0, sanitizeMoney(existingMonthly.totalFee) - nextPaid));
+                  const nextStatus: FeeRecord['status'] = nextBal <= 0.005 ? 'paid' : 'partial';
+                  const updatedExisting = await updateFeeRecord(existingMonthly.id, {
+                    paid: nextPaid,
+                    balance: nextBal,
+                    status: nextStatus,
+                    payments: [
+                      ...(existingMonthly.payments || []),
+                      {
+                        id: `pay_bulk_adv_ex_${Date.now()}_${advanceAppliedCount}`,
+                        amount: appliedAdv,
+                        date: nowIso,
+                        method: 'advance',
+                        receiptNo: vNo,
+                        receivedBy: user?.name || 'Accountant',
+                      },
+                    ],
+                    description: `${existingMonthly.description || `Monthly Tuition Fee (${bulkMonth} ${bulkYear})`} [Advance Applied: Rs. ${appliedAdv.toLocaleString()}]`,
+                  });
+                  const consumedIds = new Set(advWallet.advanceRecords.map((ar) => ar.id));
+                  for (const ar of advWallet.advanceRecords) {
+                    const prevApplied = Array.isArray(ar.appliedToFeeIds) ? ar.appliedToFeeIds : [];
+                    const nextApplied = prevApplied.includes(existingMonthly.id)
+                      ? prevApplied
+                      : [...prevApplied, existingMonthly.id];
+                    await updateFeeRecord(ar.id, {
+                      description: `${ar.description || 'Advance Credit'} [applied to ${vNo}]`,
+                      appliedToFeeIds: nextApplied,
+                    });
+                  }
+                  const untouchedAdvances = stuAllFees.filter((r) => !consumedIds.has(r.id));
+                  const remAdv = roundMoney(Math.max(0, advWallet.advanceBalance - appliedAdv));
+                  if (remAdv > 0.005) {
+                    const remReceipt = generateAtomicVoucherNo(
+                      'BLS-ADV',
+                      allFeesRaw.length + createdCount + annualCreatedCount + otherCreatedCount + advanceAppliedCount + 1
+                    );
+                    const firstScoped = advWallet.advanceRecords.find((a) => a.targetMonth && a.targetYear);
+                    const remRec = await createFeeRecord({
+                      studentId: stu.id,
+                      studentName: stu.name,
+                      classId: stu.classId,
+                      className: clsLabel,
+                      feeType: 'monthly',
+                      baseFee: remAdv,
+                      totalFee: remAdv,
+                      paid: remAdv,
+                      balance: 0,
+                      dueDate: todayLocalYmd(),
+                      status: 'paid',
+                      month: 'Advance Credit',
+                      year: firstScoped?.targetYear || String(new Date().getFullYear()),
+                      ...(firstScoped?.targetMonth && firstScoped?.targetYear
+                        ? { targetMonth: firstScoped.targetMonth, targetYear: firstScoped.targetYear }
+                        : {}),
+                      payments: [
+                        {
+                          id: `pay_bulk_adv_ex_rem_${Date.now()}_${advanceAppliedCount}`,
+                          amount: remAdv,
+                          date: nowIso,
+                          method: 'advance',
+                          receiptNo: remReceipt,
+                          receivedBy: user?.name || 'Accountant',
+                        },
+                      ],
+                      voucherNo: remReceipt,
+                      paymentMode: 'cash',
+                      recordedBy: user?.name || 'Accountant',
+                      description: `Advance Wallet Credit remainder after ${vNo}`,
+                      createdAt: nowIso,
+                    });
+                    allActiveFeesByStudentId.set(stu.id, [...untouchedAdvances, remRec]);
+                  } else {
+                    allActiveFeesByStudentId.set(stu.id, untouchedAdvances);
+                  }
+                  await postFeeGlSafely(
+                    {
+                      fee: updatedExisting || existingMonthly,
+                      amount: appliedAdv,
+                      method: 'advance',
+                      receiptNo: `${vNo}-ADV-APP`,
+                      paymentDate: todayLocalYmd(),
+                      receivedBy: user?.name || 'Accountant',
+                      idempotencyKey: `op-fee-apply-adv-${vNo}-${existingMonthly.id}`,
+                    },
+                    `${vNo} (Advance Applied to Existing Challan)`
+                  );
+                  advanceAppliedCount += 1;
+                }
+              }
+            }
           }
 
           if (bulkIncludeAnnual) {
@@ -2519,6 +2872,7 @@ export function AccountantFees() {
     } catch {
       toast.error('Bulk fee generation failed.');
     } finally {
+      submitLockRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -2544,17 +2898,44 @@ export function AccountantFees() {
       (f) => members.some((m) => m.id === f.studentId) && f.balance > 0
     );
     const rows: FamilyDraftRow[] = pendingForFamily.map((f) => {
+      const stu = members.find((m) => m.id === f.studentId);
       const cls = classes.find((c) => c.id === f.classId);
-      const fineCheck = computeLateFineSuggestion(
-        f.dueDate,
-        cls?.dueDayOfMonth ?? 8,
-        cls?.defaultLateFine ?? 300
-      );
-      const existingFine = sanitizeMoney(f.lateFine);
+      const isMonthly = !f.feeType || f.feeType === 'monthly';
+      const effectivePolicy = f.concessionType || stu?.discountType || 'None';
+      const baseAmt =
+        f.baseFee !== undefined && f.baseFee !== null && f.baseFee > 0
+          ? sanitizeMoney(f.baseFee)
+          : Math.max(
+              0,
+              sanitizeMoney(f.totalFee) +
+                sanitizeMoney(f.concessionAmount) -
+                sanitizeMoney(f.lateFine)
+            );
+      const isHundredPercentFree =
+        isMonthly && calculateDiscountedFee(baseAmt, effectivePolicy) <= 0;
+      const fineCheck =
+        isMonthly && !isHundredPercentFree
+          ? computeLateFineSuggestion(
+              f.dueDate,
+              cls?.dueDayOfMonth ?? 8,
+              cls?.defaultLateFine ?? 300
+            )
+          : { isPastDue: false, suggestedFine: 0 };
+      const existingFine = isHundredPercentFree || !isMonthly ? 0 : sanitizeMoney(f.lateFine);
       const rowFine =
-        existingFine > 0 ? existingFine : fineCheck.isPastDue ? fineCheck.suggestedFine : 0;
-      const baseExclFine = Math.max(0, sanitizeMoney(f.totalFee) - existingFine);
-      const payAmt = Math.max(0, baseExclFine + rowFine - resolveReceivedAmount(f));
+        isHundredPercentFree || !isMonthly
+          ? 0
+          : existingFine > 0
+            ? existingFine
+            : fineCheck.isPastDue
+              ? fineCheck.suggestedFine
+              : 0;
+      const baseExclFine = isHundredPercentFree
+        ? 0
+        : Math.max(0, sanitizeMoney(f.totalFee) - sanitizeMoney(f.lateFine));
+      const payAmt = isHundredPercentFree
+        ? 0
+        : roundMoney(Math.max(0, baseExclFine + rowFine - resolveReceivedAmount(f)));
       return {
         fee: f,
         payAmount: payAmt,
@@ -2566,6 +2947,7 @@ export function AccountantFees() {
 
   const handleConfirmFamilyBundlePayment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current) return;
     if (!activeFamilyBundle) return;
     const activeRows = activeFamilyBundle.rows.filter((r) => r.payAmount > 0);
     if (activeRows.length === 0) {
@@ -2575,16 +2957,69 @@ export function AccountantFees() {
 
     const waivedFineNotes: string[] = [];
     for (const row of activeRows) {
+      const stu = activeFamilyBundle.members.find((m) => m.id === row.fee.studentId);
       const cls = classes.find((c) => c.id === row.fee.classId);
-      const fineCheck = computeLateFineSuggestion(
-        row.fee.dueDate,
-        cls?.dueDayOfMonth ?? 8,
-        cls?.defaultLateFine ?? 300
+      const isMonthly = !row.fee.feeType || row.fee.feeType === 'monthly';
+      const effectivePolicy = row.fee.concessionType || stu?.discountType || 'None';
+      const baseAmt =
+        row.fee.baseFee !== undefined && row.fee.baseFee !== null && row.fee.baseFee > 0
+          ? sanitizeMoney(row.fee.baseFee)
+          : Math.max(
+              0,
+              sanitizeMoney(row.fee.totalFee) +
+                sanitizeMoney(row.fee.concessionAmount) -
+                sanitizeMoney(row.fee.lateFine)
+            );
+      const isHundredPercentFree =
+        isMonthly && calculateDiscountedFee(baseAmt, effectivePolicy) <= 0;
+
+      const payVal = validateFeeAmount(row.payAmount, {
+        allowZero: false,
+        label: `${row.fee.studentName} payment`,
+      });
+      if (!payVal.valid) {
+        toast.error(payVal.error || `Invalid payment amount for ${row.fee.studentName}.`);
+        return;
+      }
+      const fineVal = validateFeeAmount(row.lateFine, {
+        allowZero: true,
+        label: `${row.fee.studentName} late fine`,
+      });
+      if (!fineVal.valid) {
+        toast.error(fineVal.error || `Invalid late fine for ${row.fee.studentName}.`);
+        return;
+      }
+
+      const priorFine = sanitizeMoney(row.fee.lateFine);
+      const priorPaid = resolveReceivedAmount(row.fee);
+      const requestedFine = isHundredPercentFree || !isMonthly ? 0 : fineVal.value;
+      const adjTotalCheck = roundMoney(
+        Math.max(0, sanitizeMoney(row.fee.totalFee) - priorFine) + requestedFine
       );
-      const existingFine = Math.max(0, Number(row.fee.lateFine || 0));
+      const dueCheck = roundMoney(Math.max(0, adjTotalCheck - priorPaid));
+      if (
+        dueCheck > 0 &&
+        payVal.value > 3 * dueCheck &&
+        typeof window !== 'undefined' &&
+        typeof window.confirm === 'function'
+      ) {
+        const confirmed = window.confirm(
+          `Warning: Payment for ${row.fee.studentName} (Rs ${payVal.value.toLocaleString()}) is more than 3× the balance due (Rs ${dueCheck.toLocaleString()}). Continue?`
+        );
+        if (!confirmed) return;
+      }
+
+      const fineCheck =
+        isMonthly && !isHundredPercentFree
+          ? computeLateFineSuggestion(
+              row.fee.dueDate,
+              cls?.dueDayOfMonth ?? 8,
+              cls?.defaultLateFine ?? 300
+            )
+          : { isPastDue: false, suggestedFine: 0 };
+      const existingFine = isHundredPercentFree || !isMonthly ? 0 : Math.max(0, Number(row.fee.lateFine || 0));
       const baselineFine =
         existingFine > 0 ? existingFine : fineCheck.isPastDue ? fineCheck.suggestedFine : 0;
-      const requestedFine = Math.max(0, Number(row.lateFine) || 0);
       if (requestedFine < baselineFine) {
         if (!hasUserPermission(user, 'fees.waive')) {
           toast.error(
@@ -2598,6 +3033,7 @@ export function AccountantFees() {
       }
     }
 
+    submitLockRef.current = true;
     try {
       setIsSubmitting(true);
       const bundleVoucher = generateAtomicVoucherNo('BLS-FAM', allFeesRaw.length);
@@ -2607,17 +3043,31 @@ export function AccountantFees() {
 
       for (let idx = 0; idx < activeRows.length; idx++) {
         const row = activeRows[idx];
-        const payNum = sanitizeMoney(row.payAmount);
-        const fineNum = sanitizeMoney(row.lateFine);
+        const stu = activeFamilyBundle.members.find((m) => m.id === row.fee.studentId);
+        const isMonthly = !row.fee.feeType || row.fee.feeType === 'monthly';
+        const effectivePolicy = row.fee.concessionType || stu?.discountType || 'None';
+        const baseAmt =
+          row.fee.baseFee !== undefined && row.fee.baseFee !== null && row.fee.baseFee > 0
+            ? sanitizeMoney(row.fee.baseFee)
+            : Math.max(
+                0,
+                sanitizeMoney(row.fee.totalFee) +
+                  sanitizeMoney(row.fee.concessionAmount) -
+                  sanitizeMoney(row.fee.lateFine)
+              );
+        const isHundredPercentFree =
+          isMonthly && calculateDiscountedFee(baseAmt, effectivePolicy) <= 0;
+        const payNum = roundMoney(sanitizeMoney(row.payAmount));
+        const fineNum = isHundredPercentFree || !isMonthly ? 0 : roundMoney(sanitizeMoney(row.lateFine));
         const priorFine = sanitizeMoney(row.fee.lateFine);
         const priorPaid = resolveReceivedAmount(row.fee);
-        const adjTotal = Math.max(0, sanitizeMoney(row.fee.totalFee) - priorFine) + fineNum;
-        const dueForRow = Math.max(0, adjTotal - priorPaid);
-        const appliedToRow = Math.min(payNum, dueForRow);
-        const rowExcess = Math.max(0, payNum - dueForRow);
+        const adjTotal = roundMoney(Math.max(0, sanitizeMoney(row.fee.totalFee) - priorFine) + fineNum);
+        const dueForRow = roundMoney(Math.max(0, adjTotal - priorPaid));
+        const appliedToRow = roundMoney(Math.min(payNum, dueForRow));
+        const rowExcess = roundMoney(Math.max(0, payNum - dueForRow));
 
-        const newPaid = priorPaid + appliedToRow;
-        const newBalance = Math.max(0, adjTotal - newPaid);
+        const newPaid = roundMoney(priorPaid + appliedToRow);
+        const newBalance = roundMoney(Math.max(0, adjTotal - newPaid));
         const newStatus: FeeRecord['status'] = newBalance === 0 ? 'paid' : 'partial';
         const nowIso = new Date().toISOString();
 
@@ -2745,6 +3195,7 @@ export function AccountantFees() {
     } catch {
       toast.error('Family bundle settlement failed.');
     } finally {
+      submitLockRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -2897,20 +3348,30 @@ export function AccountantFees() {
 
   const handleConfirmSoftDelete = async () => {
     if (!trashTargetFee) return;
-    const paidAmount = sanitizeMoney(trashTargetFee.paid);
-    if (paidAmount > 0) {
+    const paidAmount = roundMoney(resolveReceivedAmount(trashTargetFee));
+    const hasAppliedAdvance =
+      (trashTargetFee.payments || []).some((p) => p.method === 'advance') ||
+      (trashTargetFee.description || '').toLowerCase().includes('[applied') ||
+      Boolean(trashTargetFee.appliedToFeeIds?.length);
+    const hasRefunds =
+      (trashTargetFee.payments || []).some((p) => Number(p.amount) < 0) ||
+      (trashTargetFee.description || '').toLowerCase().includes('[refund');
+    const requiresApproval = paidAmount > 0 || hasAppliedAdvance || hasRefunds;
+    if (requiresApproval) {
       const canDeletePaid =
         hasUserPermission(user, 'fees.waive') ||
         hasUserPermission(user, 'approvals.review') ||
         ['admin', 'principal', 'superadmin'].includes((user?.role || '').toLowerCase());
       if (!canDeletePaid) {
         toast.error(
-          'Permission denied: Moving a paid/partially-paid fee voucher to Trash requires "fees.waive" or Admin/Principal approval.'
+          'Permission denied: Moving a paid, refunded, or advance-linked fee voucher to Trash requires "fees.waive" or Admin/Principal approval.'
         );
         return;
       }
       if (!confirmPaidDelete) {
-        toast.error('Please confirm you understand this voucher already has collected payments.');
+        toast.error(
+          'Please confirm you understand this voucher has collected payments, applied advance credit, or refunds.'
+        );
         return;
       }
     }
@@ -2964,40 +3425,43 @@ export function AccountantFees() {
     }
     const restored = await restoreFeeRecord(row.id);
     if (!hasPosted) {
-      const ts = Date.now();
       if (restored.payments && restored.payments.length > 0) {
         for (const p of restored.payments) {
-          if (sanitizeMoney(p.amount) <= 0 || (p.method === 'advance' && isAdvanceFeeRecord(restored))) {
+          const pAmt = Number(p.amount);
+          if (!Number.isFinite(pAmt) || pAmt <= 0 || (p.method === 'advance' && isAdvanceFeeRecord(restored))) {
             continue;
           }
           await postFeeGlSafely(
             {
               tenantId,
               fee: restored,
-              amount: p.amount,
+              amount: roundMoney(pAmt),
               method: p.method,
               receiptNo: p.receiptNo || restored.voucherNo || restored.id,
               paymentDate: (p.date || restored.createdAt || '').slice(0, 10) || todayLocalYmd(),
               receivedBy: p.receivedBy || user?.name || 'Accountant',
-              idempotencyKey: `op-fee-restore-${p.id}-${restored.id}-${ts}`,
+              idempotencyKey: `op-fee-restore-${p.id}-${restored.id}-1`,
             },
             `Restored ${p.receiptNo || restored.voucherNo || restored.id}`
           );
         }
-      } else if (sanitizeMoney(restored.paid) > 0) {
-        await postFeeGlSafely(
-          {
-            tenantId,
-            fee: restored,
-            amount: restored.paid,
-            method: restored.paymentMode === 'bank' ? 'bank' : 'cash',
-            receiptNo: restored.voucherNo || restored.id,
-            paymentDate: (restored.createdAt || '').slice(0, 10) || todayLocalYmd(),
-            receivedBy: restored.recordedBy || user?.name || 'Accountant',
-            idempotencyKey: `op-fee-restore-${restored.id}-${ts}`,
-          },
-          `Restored ${restored.voucherNo || restored.id}`
-        );
+      } else {
+        const netRestoredPaid = resolveReceivedAmount(restored);
+        if (netRestoredPaid > 0) {
+          await postFeeGlSafely(
+            {
+              tenantId,
+              fee: restored,
+              amount: netRestoredPaid,
+              method: restored.paymentMode === 'bank' ? 'bank' : 'cash',
+              receiptNo: restored.voucherNo || restored.id,
+              paymentDate: (restored.createdAt || '').slice(0, 10) || todayLocalYmd(),
+              receivedBy: restored.recordedBy || user?.name || 'Accountant',
+              idempotencyKey: `op-fee-restore-${restored.id}-1`,
+            },
+            `Restored ${restored.voucherNo || restored.id}`
+          );
+        }
       }
     }
     await recordActivityLog({
@@ -3305,19 +3769,19 @@ export function AccountantFees() {
               }
             }}
             className={cn(
-              'inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-semibold transition-colors whitespace-nowrap',
+              'inline-flex items-center gap-1 min-h-[32px] lg:min-h-0 px-2 lg:px-1.5 py-0.5 rounded-md border text-[11px] lg:text-[10px] font-semibold transition-colors whitespace-nowrap',
               isPaid &&
-                'bg-emerald-50/80 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100',
+                'bg-emerald-50/80 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/60',
               isPart &&
-                'bg-amber-50/80 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800 hover:bg-amber-100',
+                'bg-amber-50/80 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/60',
               !isPaid &&
                 !isPart &&
                 isOver &&
-                'bg-rose-50/80 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100',
+                'bg-rose-50/80 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/60',
               !isPaid &&
                 !isPart &&
                 !isOver &&
-                'bg-blue-50/80 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800 hover:bg-blue-100',
+                'bg-blue-50/80 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800 hover:bg-blue-100 dark:hover:bg-blue-900/60',
               showTrash && 'cursor-default'
             )}
           >
@@ -3333,8 +3797,8 @@ export function AccountantFees() {
       })}
       {!showTrash && row.advanceBalance > 0 && (
         <span
-          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-semibold bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800 whitespace-nowrap tabular-nums"
-          title="Advance wallet credit available for this student"
+          className="inline-flex items-center gap-1 min-h-[32px] lg:min-h-0 px-2 lg:px-1.5 py-0.5 rounded-md border text-[11px] lg:text-[10px] font-semibold bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800 whitespace-nowrap tabular-nums"
+          title="Advance credit available"
         >
           <Wallet className="h-2.5 w-2.5 shrink-0" />
           Adv Rs {row.advanceBalance.toLocaleString()}
@@ -3361,7 +3825,7 @@ export function AccountantFees() {
 
   const columns: Column<FeeTableRow>[] = [
     {
-      header: 'Student & Classroom',
+      header: 'Student',
       accessorKey: 'studentName',
       sortable: true,
       cell: (row) => {
@@ -3379,11 +3843,11 @@ export function AccountantFees() {
             disabled={row.isUnlinkedStudent}
             title={
               row.isUnlinkedStudent
-                ? 'Student profile record is missing (historical/unlinked fee records)'
+                ? 'Unlinked historical record'
                 : `View profile of ${row.studentName}`
             }
             className={cn(
-              'flex items-center gap-3 text-left rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 group/stu',
+              'flex items-center gap-2.5 text-left rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 group/stu min-w-0',
               row.isUnlinkedStudent && 'cursor-default'
             )}
             aria-label={`View profile of ${row.studentName}`}
@@ -3402,13 +3866,13 @@ export function AccountantFees() {
                 {row.isUnlinkedStudent && (
                   <span
                     className="px-1.5 py-0.5 text-[9px] font-bold uppercase rounded border bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800"
-                    title="Student profile row no longer exists in users table"
+                    title="Student profile missing"
                   >
                     Unlinked
                   </span>
                 )}
               </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                 {row.className} {stu?.regNo ? `• ${stu.regNo}` : ''}
               </div>
             </div>
@@ -3417,22 +3881,22 @@ export function AccountantFees() {
       },
     },
     {
-      header: showTrash ? 'Fee Type & Period' : 'Fee Heads & Period',
+      header: showTrash ? 'Type & Period' : 'Heads & Period',
       accessorKey: 'periodDisplay',
       sortable: true,
       cell: (row) => (
-        <div>
-          <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold">
+        <div className="min-w-0">
+          <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold whitespace-nowrap">
             {row.periodDisplay || `${row.month} ${row.year}`}
             {!showTrash && row.recordCount > 1 && (
               <span className="ml-1.5 text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                ({row.recordCount} heads)
+                ({row.recordCount})
               </span>
             )}
           </div>
           {showTrash ? (
             <div className="font-semibold text-slate-800 dark:text-slate-200 text-xs capitalize mt-0.5">
-              {row.feeType} Fee {row.concessionType && row.concessionType !== 'None' ? `(${row.concessionType})` : ''}
+              {row.feeType} {row.concessionType && row.concessionType !== 'None' ? `(${row.concessionType})` : ''}
             </div>
           ) : (
             renderHeadPills(row)
@@ -3441,16 +3905,16 @@ export function AccountantFees() {
       ),
     },
     {
-      header: 'Fee Breakdown',
+      header: 'Amounts',
       accessorKey: 'totalFee',
       sortable: true,
       cell: (row) => (
-        <div>
+        <div className="whitespace-nowrap">
           <div className="text-xs font-semibold text-slate-900 dark:text-white tabular-nums">
             Total: Rs {Number(row.totalFee || 0).toLocaleString()}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-            Paid: Rs {Number(row.paid || 0).toLocaleString()} &bull; Balance:{' '}
+            Paid: Rs {Number(row.paid || 0).toLocaleString()} &bull; Due:{' '}
             <span className={cn(
               'font-bold',
               Number(row.balance || 0) > 0
@@ -3464,7 +3928,7 @@ export function AccountantFees() {
       ),
     },
     {
-      header: 'Payment Status',
+      header: 'Status',
       accessorKey: 'status',
       sortable: true,
       cell: (row) => {
@@ -3472,7 +3936,7 @@ export function AccountantFees() {
         return (
           <span
             className={cn(
-              'px-2 py-0.5 text-[10px] font-bold uppercase rounded-md border inline-block',
+              'px-2 py-0.5 text-[10px] font-bold uppercase rounded-md border inline-block whitespace-nowrap',
               row.status === 'paid' && 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800',
               row.status === 'partial' && 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800',
               row.status === 'pending' && !isOverdue && 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800',
@@ -3494,19 +3958,19 @@ export function AccountantFees() {
             <Button
               size="sm"
               onClick={() => handleRestoreRecord(row.primaryRecord)}
-              className="min-h-[44px] md:min-h-[32px] md:h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1.5 ml-auto"
+              className="min-h-[44px] lg:min-h-[32px] lg:h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1.5 ml-auto"
             >
               <RotateCcw className="h-3.5 w-3.5" /> Restore
             </Button>
           );
         }
         return (
-          <div className="flex items-center justify-end gap-1">
+          <div className="flex items-center justify-end gap-1 whitespace-nowrap">
             {row.balance > 0 ? (
               <Button
                 size="sm"
                 onClick={() => openPaymentModal(row.primaryRecord)}
-                className="min-h-[44px] md:min-h-[32px] md:h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-xs"
+                className="min-h-[44px] lg:min-h-[32px] lg:h-8 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-sm"
               >
                 Collect
               </Button>
@@ -3515,8 +3979,8 @@ export function AccountantFees() {
                 size="sm"
                 variant="outline"
                 onClick={() => openPaymentModal(row.primaryRecord)}
-                className="min-h-[44px] md:min-h-[32px] md:h-8 px-2.5 rounded-xl border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-emerald-300 hover:text-emerald-700 dark:hover:text-emerald-400 font-semibold text-xs"
-                title="Collect another fee head (e.g. Other Charges)"
+                className="min-h-[44px] lg:min-h-[32px] lg:h-8 px-2.5 rounded-xl border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-emerald-300 hover:text-emerald-700 dark:hover:text-emerald-400 font-semibold text-xs"
+                title="Collect another fee head"
               >
                 + Pay
               </Button>
@@ -3540,11 +4004,11 @@ export function AccountantFees() {
                       requirePhone: true,
                     })
                   }
-                  className="min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-[32px] md:h-8 md:w-8 p-0 rounded-xl text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 disabled:opacity-40"
+                  className="min-h-[44px] min-w-[44px] lg:min-h-[32px] lg:min-w-[32px] lg:h-8 lg:w-8 p-0 rounded-xl text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 disabled:opacity-40"
                   title={
                     stu?.whatsappPhone || stu?.phone
                       ? getWhatsAppActionLabel('Send fee reminder via')
-                      : 'No phone number on file for this student/parent'
+                      : 'No phone number'
                   }
                   aria-label={`Send fee reminder via WhatsApp to ${row.studentName}`}
                 >
@@ -3566,11 +4030,11 @@ export function AccountantFees() {
                       recipientName: row.studentName,
                     })
                   }
-                  className="min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-[32px] md:h-8 md:w-8 p-0 rounded-xl text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 disabled:opacity-40"
+                  className="min-h-[44px] min-w-[44px] lg:min-h-[32px] lg:min-w-[32px] lg:h-8 lg:w-8 p-0 rounded-xl text-sky-600 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 disabled:opacity-40"
                   title={
                     stu?.whatsappPhone || stu?.phone
-                      ? 'Send SMS fee reminder fallback'
-                      : 'No phone number on file for this student/parent'
+                      ? 'Send SMS reminder'
+                      : 'No phone number'
                   }
                   aria-label={`Send SMS fee reminder to ${row.studentName}`}
                 >
@@ -3586,8 +4050,8 @@ export function AccountantFees() {
                 setVoucherStudent(stu);
                 setIsVoucherOpen(true);
               }}
-              className="min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-[32px] md:h-8 md:w-8 p-0 rounded-xl text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-              title="2-Part A5 Challan (School & Parent) / 80mm Thermal Slip"
+              className="min-h-[44px] min-w-[44px] lg:min-h-[32px] lg:min-w-[32px] lg:h-8 lg:w-8 p-0 rounded-xl text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+              title="Print challan / receipt"
               aria-label={`Print fee challan for ${row.studentName}`}
             >
               <Printer className="h-4 w-4" />
@@ -3596,8 +4060,8 @@ export function AccountantFees() {
               size="sm"
               variant="ghost"
               onClick={() => handleTrashButtonClick(row)}
-              className="min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-[32px] md:h-8 md:w-8 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-              title={row.recordCount > 1 ? 'Select challan to move to Trash' : 'Move to Trash'}
+              className="min-h-[44px] min-w-[44px] lg:min-h-[32px] lg:min-w-[32px] lg:h-8 lg:w-8 p-0 rounded-xl text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+              title={row.recordCount > 1 ? 'Select challan to trash' : 'Move to Trash'}
               aria-label={`Move fee record for ${row.studentName} to trash`}
             >
               <Trash2 className="h-4 w-4" />
@@ -3610,69 +4074,64 @@ export function AccountantFees() {
 
   if (isLoading) {
     return (
-      <div className="space-y-6 animate-pulse pb-16">
-        <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="space-y-4 sm:space-y-5 animate-pulse pb-16">
+        <Skeleton className="h-20 w-full rounded-2xl" />
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           {[1, 2, 3, 4].map((i) => (
-            <Skeleton key={i} className="h-28 rounded-2xl" />
+            <Skeleton key={i} className="h-24 rounded-2xl" />
           ))}
         </div>
-        <Skeleton className="h-16 w-full rounded-2xl" />
+        <Skeleton className="h-14 w-full rounded-2xl" />
         <Skeleton className="h-96 w-full rounded-2xl" />
       </div>
     );
   }
 
   return (
-    <div className="space-y-6 pb-16">
-      {/* Header */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col gap-4">
-        <div className="min-w-0 w-full flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="min-w-0">
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-              Student Fee Collection &amp; Ledger
-            </h1>
-            <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">
-              Tuition, sibling bundles, bulk challans, late fines &amp; advance credits.
-            </p>
-          </div>
+    <div className="space-y-4 sm:space-y-5 pb-16 min-w-0">
+      {/* Compact Executive Header */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:px-5 sm:py-4 shadow-sm flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 min-w-0">
+        <div className="flex items-center justify-between gap-3 min-w-0">
+          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight truncate">
+            Student Fee Collection
+          </h1>
           {!isVicePrincipal && (
             <Link
               to="/accountant/erp?tab=student_fees"
-              className="inline-flex items-center gap-1.5 self-start sm:self-center px-3 py-1.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800 hover:bg-indigo-100/80 dark:hover:bg-indigo-950/70 transition-colors shrink-0"
+              className="lg:hidden inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-xl text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 shrink-0 whitespace-nowrap"
             >
-              <span>Student Fee History</span>
+              <span>History</span>
               <ArrowRight className="h-3.5 w-3.5 shrink-0" />
             </Link>
           )}
         </div>
 
-        <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full">
+        <div className="flex items-center gap-2 overflow-x-auto pb-0.5 lg:pb-0 lg:flex-wrap lg:justify-end -mx-1 px-1 lg:mx-0 lg:px-0 min-w-0">
           <Button
             onClick={() => setIsBulkOpen(true)}
-            className="col-span-2 sm:col-span-1 min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
+            className="min-h-[44px] lg:min-h-[36px] lg:h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <Layers className="h-4 w-4 shrink-0" /> <span>Bulk Challans</span>
           </Button>
           <Button
             onClick={() => setIsFamilyOpen(true)}
             variant="outline"
-            className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl text-xs font-semibold border-indigo-200 text-indigo-700 dark:border-indigo-800 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
+            className="min-h-[44px] lg:min-h-[36px] lg:h-9 px-3.5 rounded-xl text-xs font-semibold border-indigo-200 text-indigo-700 dark:border-indigo-800 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
-            <Users className="h-4 w-4 shrink-0" /> <span>Family Collection</span>
+            <Users className="h-4 w-4 shrink-0" /> <span>Family</span>
           </Button>
           <Button
             onClick={() => setIsExitOpen(true)}
             variant="outline"
-            className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl text-xs font-semibold border-rose-200 text-rose-700 dark:border-rose-800 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
+            className="min-h-[44px] lg:min-h-[36px] lg:h-9 px-3.5 rounded-xl text-xs font-semibold border-rose-200 text-rose-700 dark:border-rose-800 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
-            <UserMinus className="h-4 w-4 shrink-0" /> <span>Exit Settlement</span>
+            <UserMinus className="h-4 w-4 shrink-0" /> <span>Exit</span>
           </Button>
           <Button
             onClick={() => setShowTrash((v) => !v)}
             variant={showTrash ? 'default' : 'outline'}
             className={cn(
-              'min-h-[44px] h-auto py-2.5 px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0',
+              'min-h-[44px] lg:min-h-[36px] lg:h-9 px-3.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0',
               !showTrash && 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
             )}
           >
@@ -3681,24 +4140,29 @@ export function AccountantFees() {
           <Button
             onClick={handleRunDefaulterAgent}
             variant="outline"
-            className="min-h-[44px] h-auto py-2.5 px-3 sm:px-4 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-normal leading-tight text-center min-w-0"
+            className="min-h-[44px] lg:min-h-[36px] lg:h-9 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
-            <Bot className="h-4 w-4 text-indigo-500 shrink-0" /> <span>Overdue Audit</span>
+            <Bot className="h-4 w-4 text-indigo-500 shrink-0" /> <span>Audit</span>
           </Button>
+          {!isVicePrincipal && (
+            <Link
+              to="/accountant/erp?tab=student_fees"
+              className="hidden lg:inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800 hover:bg-indigo-100/80 dark:hover:bg-indigo-950/70 transition-colors shrink-0 whitespace-nowrap"
+            >
+              <span>Fee History</span>
+              <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+            </Link>
+          )}
         </div>
       </div>
 
-      {/* Month-End Missing Monthly Challans Prompt */}
+      {/* Missing Monthly Challans Prompt */}
       {missingCurrentMonthCount > 0 && !showTrash && (
-        <div className="p-4 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3 text-xs text-amber-900 dark:text-amber-200">
-            <AlertTriangle className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0" />
+        <div className="px-4 py-3 rounded-2xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs text-amber-900 dark:text-amber-200 min-w-0">
+            <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
             <span>
-              <strong>{missingCurrentMonthCount} active students</strong> do not have{' '}
-              <strong>
-                {bulkMonth} {bulkYear}
-              </strong>{' '}
-              monthly fee challans generated yet.
+              <strong>{missingCurrentMonthCount}</strong> missing <strong>{bulkMonth} {bulkYear}</strong> challans.
             </span>
           </div>
           <Button
@@ -3707,9 +4171,9 @@ export function AccountantFees() {
               setBulkClassId('__ALL__');
               setIsBulkOpen(true);
             }}
-            className="min-h-[44px] px-4 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold shrink-0"
+            className="min-h-[44px] lg:min-h-[34px] px-4 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold shrink-0 whitespace-nowrap"
           >
-            Generate {bulkMonth} Challans
+            Generate {bulkMonth}
           </Button>
         </div>
       )}
@@ -3720,63 +4184,58 @@ export function AccountantFees() {
         </div>
       )}
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0 overflow-hidden">
-          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Total Invoiced</p>
-          <h3 className="text-lg sm:text-xl xl:text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums truncate">{formatRs(totalInvoiced)}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">{billableFees.length} challans</p>
+      {/* Balanced KPI Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0 overflow-hidden">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">Invoiced</p>
+          <h3 className="text-base sm:text-xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums truncate">{formatRs(totalInvoiced)}</h3>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums truncate">{billableFees.length} challans</p>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0 overflow-hidden">
-          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Collected</p>
-          <h3 className="text-lg sm:text-xl xl:text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums truncate">{formatRs(totalCollected)}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-            {totalAdvanceCredit > 0
-              ? `Advance Credit: ${formatRs(totalAdvanceCredit)}`
-              : 'Cash & bank applied'}
-          </p>
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0 overflow-hidden">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">Collected</p>
+          <h3 className="text-base sm:text-xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums truncate">{formatRs(totalCollected)}</h3>
+          {totalAdvanceCredit > 0 && (
+            <p className="text-[11px] text-indigo-600 dark:text-indigo-400 mt-0.5 tabular-nums truncate">
+              Adv: {formatRs(totalAdvanceCredit)}
+            </p>
+          )}
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0 overflow-hidden">
-          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Pending Dues</p>
-          <h3 className="text-lg sm:text-xl xl:text-2xl font-bold text-rose-600 dark:text-rose-400 mt-1 tabular-nums truncate">{formatRs(totalPending)}</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Outstanding balance</p>
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0 overflow-hidden">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">Pending</p>
+          <h3 className="text-base sm:text-xl font-bold text-rose-600 dark:text-rose-400 mt-1 tabular-nums truncate">{formatRs(totalPending)}</h3>
         </div>
 
-        <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0 overflow-hidden">
-          <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Recovery Rate</p>
-          <h3 className="text-lg sm:text-xl xl:text-2xl font-bold text-indigo-600 dark:text-indigo-400 mt-1 tabular-nums truncate">{recoveryRate}%</h3>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Of invoiced total</p>
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0 overflow-hidden">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider truncate">Recovery</p>
+          <h3 className="text-base sm:text-xl font-bold text-indigo-600 dark:text-indigo-400 mt-1 tabular-nums truncate">{recoveryRate}%</h3>
         </div>
       </div>
 
       {/* Trash Mode Indicator Banner */}
       {showTrash && (
-        <div className="p-4 rounded-2xl bg-rose-50/90 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3 text-xs text-rose-900 dark:text-rose-200">
-            <Trash2 className="h-5 w-5 text-rose-600 dark:text-rose-400 shrink-0" />
-            <div>
-              <p className="font-bold">Trash ({deletedFees.length})</p>
-              <p className="text-[11px] text-rose-700 dark:text-rose-300 mt-0.5">
-                Excluded from totals and balances. Restore anytime.
-              </p>
-            </div>
+        <div className="px-4 py-3 rounded-2xl bg-rose-50/90 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs text-rose-900 dark:text-rose-200 min-w-0">
+            <Trash2 className="h-4 w-4 text-rose-600 dark:text-rose-400 shrink-0" />
+            <span className="font-semibold">
+              Trash ({deletedFees.length}) — excluded from totals.
+            </span>
           </div>
           <Button
             type="button"
             variant="outline"
             onClick={() => setShowTrash(false)}
-            className="min-h-[44px] px-4 rounded-xl text-xs font-semibold border-rose-300 dark:border-rose-700 text-rose-800 dark:text-rose-200 hover:bg-rose-100 dark:hover:bg-rose-900/40 shrink-0"
+            className="min-h-[44px] lg:min-h-[34px] px-4 rounded-xl text-xs font-semibold border-rose-300 dark:border-rose-700 text-rose-800 dark:text-rose-200 hover:bg-rose-100 dark:hover:bg-rose-900/40 shrink-0"
           >
-            Exit Trash View
+            Exit Trash
           </Button>
         </div>
       )}
 
-      {/* Mobile Fee Cards (md:hidden) */}
-      <div className="md:hidden space-y-3">
-        <div className="bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-2.5">
+      {/* Mobile & Tablet Fee Cards (lg:hidden) */}
+      <div className="lg:hidden space-y-3 min-w-0">
+        <div className="bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-2.5 min-w-0">
           <SearchBar
             value={mobileSearch}
             onChange={(val) => {
@@ -3785,16 +4244,17 @@ export function AccountantFees() {
             }}
             placeholder={
               showTrash
-                ? 'Search trash records...'
-                : 'Search student, RegNo, phone, CNIC, voucher...'
+                ? 'Search trash...'
+                : 'Search student, RegNo, phone, voucher...'
             }
             ariaLabel="Search fee records"
             accentColor="emerald"
             showResultCount
             resultCount={mobileFilteredFees.length}
             totalCount={tableData.length}
+            inputClassName="text-base sm:text-sm"
           />
-          <div className="grid grid-cols-1 min-[380px]:grid-cols-2 gap-2">
+          <div className="flex items-center gap-2 overflow-x-auto pb-0.5 -mx-0.5 px-0.5">
             <select
               aria-label="Filter fee status"
               value={mobileStatusFilter}
@@ -3802,11 +4262,11 @@ export function AccountantFees() {
                 setMobileStatusFilter(e.target.value);
                 setMobilePage(1);
               }}
-              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              className="min-h-[44px] shrink-0 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
             >
-              <option value="all">Status: All ({tableData.length})</option>
+              <option value="all">All Status</option>
               <option value="paid">Paid</option>
-              <option value="partial">Partial Payment</option>
+              <option value="partial">Partial</option>
               <option value="pending">Pending</option>
               <option value="overdue">Overdue</option>
             </select>
@@ -3817,17 +4277,15 @@ export function AccountantFees() {
                 setMobileClassFilter(e.target.value);
                 setMobilePage(1);
               }}
-              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              className="min-h-[44px] shrink-0 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
             >
-              <option value="all">Class: All</option>
+              <option value="all">All Classes</option>
               {classes.map((cls) => (
                 <option key={cls.id} value={cls.id}>
                   {cls.name}{cls.section ? ` (${cls.section})` : ''}
                 </option>
               ))}
             </select>
-          </div>
-          <div className="grid grid-cols-2 gap-2">
             <select
               aria-label="Sort fee records"
               value={mobileSortBy}
@@ -3835,30 +4293,30 @@ export function AccountantFees() {
                 setMobileSortBy(e.target.value as 'date_desc' | 'student_asc' | 'balance_desc' | 'total_desc');
                 setMobilePage(1);
               }}
-              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              className="min-h-[44px] shrink-0 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
             >
-              <option value="date_desc">Sort: Latest</option>
-              <option value="student_asc">Sort: Student A–Z</option>
-              <option value="balance_desc">Sort: Highest Due</option>
-              <option value="total_desc">Sort: Highest Total</option>
+              <option value="date_desc">Latest</option>
+              <option value="student_asc">A–Z</option>
+              <option value="balance_desc">Highest Due</option>
+              <option value="total_desc">Highest Total</option>
             </select>
             <Button
               type="button"
               variant="outline"
               onClick={handleMobileExportCsv}
-              className="min-h-[44px] px-3 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
+              className="min-h-[44px] shrink-0 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
-              <Download className="h-4 w-4 shrink-0" /> Export CSV
+              <Download className="h-4 w-4 shrink-0" /> CSV
             </Button>
           </div>
         </div>
 
         {mobilePaginatedFees.length === 0 ? (
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-8 text-center text-xs text-slate-500 dark:text-slate-400">
-            No matching fee records found.
+            No fee records found.
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 min-w-0">
             {mobilePaginatedFees.map((row) => {
               const stu = studentById.get(row.studentId) || null;
               const canWhatsApp = Boolean(!showTrash && row.balance > 0 && (stu?.whatsappPhone || stu?.phone));
@@ -3926,7 +4384,7 @@ export function AccountantFees() {
                         </span>
                         {!showTrash && row.recordCount > 1 && (
                           <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                            {row.recordCount} heads combined
+                            {row.recordCount} heads
                           </span>
                         )}
                       </div>
@@ -3987,7 +4445,7 @@ export function AccountantFees() {
                         <Button
                           size="sm"
                           onClick={() => openPaymentModal(row.primaryRecord)}
-                          className="col-span-2 min-h-[44px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-xs flex items-center justify-center gap-1.5"
+                          className="col-span-2 min-h-[44px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-1.5"
                         >
                           <Receipt className="h-4 w-4 shrink-0" /> Collect
                         </Button>
@@ -3998,7 +4456,7 @@ export function AccountantFees() {
                           onClick={() => openPaymentModal(row.primaryRecord)}
                           className="col-span-2 min-h-[44px] px-3 rounded-xl border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs flex items-center justify-center gap-1.5"
                         >
-                          <Receipt className="h-4 w-4 shrink-0" /> + Collect Other Fee
+                          <Receipt className="h-4 w-4 shrink-0" /> + Pay Other
                         </Button>
                       )}
                       {row.balance > 0 && (
@@ -4111,12 +4569,12 @@ export function AccountantFees() {
         )}
       </div>
 
-      {/* Desktop DataTable */}
-      <div className="hidden md:block">
+      {/* Desktop DataTable (lg+) */}
+      <div className="hidden lg:block min-w-0">
         <DataTable
           data={tableData}
           columns={columns}
-          searchPlaceholder={showTrash ? 'Search soft-deleted trash records...' : 'Search fee records by student, class, or month...'}
+          searchPlaceholder={showTrash ? 'Search trash...' : 'Search student, class, month, voucher...'}
           searchKeys={[
             'studentName',
             'regNo',
@@ -4140,7 +4598,7 @@ export function AccountantFees() {
               label: 'Status',
               options: [
                 { label: 'Paid', value: 'paid' },
-                { label: 'Partial Payment', value: 'partial' },
+                { label: 'Partial', value: 'partial' },
                 { label: 'Pending', value: 'pending' },
                 { label: 'Overdue', value: 'overdue' },
               ],
@@ -4157,7 +4615,7 @@ export function AccountantFees() {
         />
       </div>
 
-      {/* Payment Processing Modal (Executive 2-Column Speed-Counter Layout) */}
+      {/* Payment Processing Modal */}
       <AppModal
         isOpen={!!selectedFee}
         onClose={() => {
@@ -4165,10 +4623,10 @@ export function AccountantFees() {
           setIsNewTypedCharge(false);
           setCollectTypeNotice(null);
         }}
-        title="Record Fee Payment Receipt"
+        title="Collect Fee"
         subtitle={
           selectedFee
-            ? `${selectedFee.studentName} (${selectedFee.className}) — ${FEE_HEAD_LABELS[collectPaymentType]} • ${selectedFee.month} ${selectedFee.year}`
+            ? `${selectedFee.studentName} • ${selectedFee.className} • ${selectedFee.month} ${selectedFee.year}`
             : ''
         }
         maxWidth="3xl"
@@ -4179,7 +4637,9 @@ export function AccountantFees() {
               const numericPay = paymentAmount === '' ? 0 : Math.max(0, Number(paymentAmount) || 0);
               const excessToAdvance = !isNewTypedCharge ? Math.max(0, numericPay - netDueAfterCredit) : 0;
               const remainingAdvance = Math.max(0, studentAdvanceBalance - advanceApplied);
-              const clearArrearsTarget = Math.max(netDueAfterCredit, arrearsSummary.arrearsAmount);
+              const realBilledArrearsAmt =
+                arrearsSummary.billedPendingBalance ?? arrearsSummary.arrearsAmount;
+              const clearArrearsTarget = Math.max(netDueAfterCredit, realBilledArrearsAmt);
               const halfTarget = Math.max(0, Math.round(netDueAfterCredit / 2));
               const isTuitionHead = collectPaymentType === 'monthly';
               const activePaid = isNewTypedCharge ? 0 : resolveReceivedAmount(selectedFee);
@@ -4219,7 +4679,7 @@ export function AccountantFees() {
                   <div
                     role="tablist"
                     aria-label="Fee collection mode"
-                    className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700"
+                    className="flex overflow-x-auto sm:grid sm:grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700"
                   >
                     <button
                       type="button"
@@ -4227,7 +4687,7 @@ export function AccountantFees() {
                       aria-selected={collectMode === 'current'}
                       onClick={() => setCollectMode('current')}
                       className={cn(
-                        'min-h-[40px] px-2 py-1.5 rounded-lg text-xs font-bold transition-colors truncate',
+                        'min-h-[44px] sm:min-h-[40px] shrink-0 px-3 sm:px-2 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap',
                         collectMode === 'current'
                           ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-sm'
                           : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -4241,7 +4701,7 @@ export function AccountantFees() {
                       aria-selected={collectMode === 'advance'}
                       onClick={() => setCollectMode('advance')}
                       className={cn(
-                        'min-h-[40px] px-2 py-1.5 rounded-lg text-xs font-bold transition-colors truncate',
+                        'min-h-[44px] sm:min-h-[40px] shrink-0 px-3 sm:px-2 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap',
                         collectMode === 'advance'
                           ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-400 shadow-sm'
                           : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -4255,7 +4715,7 @@ export function AccountantFees() {
                       aria-selected={collectMode === 'previous_dues'}
                       onClick={() => setCollectMode('previous_dues')}
                       className={cn(
-                        'min-h-[40px] px-2 py-1.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center justify-center gap-1.5 truncate',
+                        'min-h-[44px] sm:min-h-[40px] shrink-0 px-3 sm:px-2 py-1.5 rounded-lg text-xs font-bold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap',
                         collectMode === 'previous_dues'
                           ? 'bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-400 shadow-sm'
                           : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -4271,20 +4731,20 @@ export function AccountantFees() {
                   </div>
 
                   {collectMode === 'advance' ? (
-                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-                      <div className="lg:col-span-7 p-4 rounded-xl bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-200/80 dark:border-indigo-800/70 space-y-3">
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start min-w-0">
+                      <div className="lg:col-span-7 p-4 rounded-xl bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-200/80 dark:border-indigo-800/70 space-y-3 min-w-0">
                         <div className="flex items-center justify-between gap-2">
                           <h3 className="text-xs font-extrabold uppercase tracking-wider text-indigo-800 dark:text-indigo-300">
-                            Advance Fee — Pay Future Month Early
+                            Advance Fee
                           </h3>
                           {studentAdvanceBalance > 0 && (
-                            <span className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 tabular-nums">
+                            <span className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 tabular-nums whitespace-nowrap">
                               Wallet: {formatRs(studentAdvanceBalance)}
                             </span>
                           )}
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <div>
+                          <div className="min-w-0">
                             <label htmlFor="adv-target-month" className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1">
                               Target Month *
                             </label>
@@ -4292,14 +4752,14 @@ export function AccountantFees() {
                               id="adv-target-month"
                               value={advanceTargetMonth}
                               onChange={(e) => setAdvanceTargetMonth(e.target.value)}
-                              className="w-full min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white"
+                              className="w-full min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                             >
                               {COLLECT_MONTHS.map((m) => (
                                 <option key={m} value={m}>{m}</option>
                               ))}
                             </select>
                           </div>
-                          <div>
+                          <div className="min-w-0">
                             <label htmlFor="adv-target-year" className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1">
                               Target Year *
                             </label>
@@ -4311,29 +4771,29 @@ export function AccountantFees() {
                               required
                               value={advanceTargetYear}
                               onChange={(e) => setAdvanceTargetYear(e.target.value)}
-                              className="w-full min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold tabular-nums text-slate-900 dark:text-white"
+                              className="w-full min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                             />
                           </div>
                         </div>
                         <div>
                           <label htmlFor="adv-note" className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1">
-                            Note (Optional)
+                            Note
                           </label>
                           <input
                             id="adv-note"
                             type="text"
                             value={advanceNote}
                             onChange={(e) => setAdvanceNote(e.target.value)}
-                            placeholder={`e.g. Early tuition payment for ${advanceTargetMonth} ${advanceTargetYear}`}
-                            className="w-full min-h-[40px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white"
+                            placeholder="Optional note"
+                            className="w-full min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                           />
                         </div>
                         <p className="text-[11px] text-indigo-700 dark:text-indigo-300">
-                          Stored in Advance Wallet Credit and auto-adjusted when the <strong>{advanceTargetMonth} {advanceTargetYear}</strong> challan is generated.
+                          Auto-applied to <strong>{advanceTargetMonth} {advanceTargetYear}</strong> challan.
                         </p>
                       </div>
 
-                      <div className="lg:col-span-5 p-4 rounded-xl bg-slate-50/90 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-3">
+                      <div className="lg:col-span-5 p-4 rounded-xl bg-slate-50/90 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-3 min-w-0">
                         <div>
                           <label htmlFor="adv-amount" className="text-xs font-bold text-slate-800 dark:text-slate-100 block mb-1">
                             Advance Amount (Rs) *
@@ -4346,7 +4806,7 @@ export function AccountantFees() {
                             max={MAX_FEE_AMOUNT}
                             value={advanceAmount}
                             onChange={(e) => setAdvanceAmount(e.target.value === '' ? '' : Number(e.target.value))}
-                            className="w-full min-h-[48px] rounded-xl bg-white dark:bg-slate-900 border-2 border-indigo-500/50 px-3 text-lg font-extrabold tabular-nums text-slate-900 dark:text-white"
+                            className="w-full min-h-[48px] rounded-xl bg-white dark:bg-slate-900 border-2 border-indigo-500/50 px-3 text-lg font-extrabold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                           />
                         </div>
                         <div>
@@ -4360,7 +4820,7 @@ export function AccountantFees() {
                             max={todayLocalYmd()}
                             value={paymentDate}
                             onChange={(e) => setPaymentDate(e.target.value)}
-                            className="w-full min-h-[42px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+                            className="w-full min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                           />
                         </div>
                         <div className="grid grid-cols-2 gap-2">
@@ -4368,12 +4828,13 @@ export function AccountantFees() {
                             <button
                               key={m}
                               type="button"
+                              aria-pressed={paymentMethod === m}
                               onClick={() => setPaymentMethod(m)}
                               className={cn(
-                                'min-h-[44px] rounded-xl border text-xs font-bold',
+                                'min-h-[44px] px-2 rounded-xl border text-xs font-bold transition-colors whitespace-nowrap',
                                 paymentMethod === m
-                                  ? 'bg-emerald-600 text-white border-emerald-600'
-                                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-300 dark:hover:border-emerald-700'
                               )}
                             >
                               {m === 'cash' ? 'Cash Box' : 'Bank Deposit'}
@@ -4383,11 +4844,11 @@ export function AccountantFees() {
                       </div>
                     </div>
                   ) : collectMode === 'previous_dues' ? (
-                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-                      <div className="lg:col-span-7 p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-3">
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start min-w-0">
+                      <div className="lg:col-span-7 p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-3 min-w-0">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200">
-                            Unpaid Previous Months (Oldest-First Allocation)
+                            Previous Dues (Oldest First)
                           </h3>
                           {prevDueInvoices.length > 0 && (
                             <button
@@ -4400,7 +4861,7 @@ export function AccountantFees() {
                                   allSel ? '' : roundMoney(prevDueInvoices.reduce((s, r) => s + r.balance, 0))
                                 );
                               }}
-                              className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline"
+                              className="min-h-[32px] px-2 text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:underline"
                             >
                               {prevDueInvoices.every((r) => selectedPrevFeeIds.includes(r.fee.id)) ? 'Clear All' : 'Select All'}
                             </button>
@@ -4408,7 +4869,7 @@ export function AccountantFees() {
                         </div>
                         {prevDueInvoices.length === 0 ? (
                           <div className="p-6 text-center rounded-xl border border-dashed border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                            No unpaid previous months found for this student.
+                            No unpaid previous dues.
                           </div>
                         ) : (
                           <div className="space-y-2">
@@ -4419,7 +4880,7 @@ export function AccountantFees() {
                                 <label
                                   key={row.fee.id}
                                   className={cn(
-                                    'flex items-start justify-between gap-3 p-3 rounded-xl border cursor-pointer text-xs transition-colors',
+                                    'flex items-start justify-between gap-3 p-3 rounded-xl border cursor-pointer text-xs transition-colors min-w-0',
                                     checked
                                       ? 'border-amber-400 dark:border-amber-700 bg-amber-50/60 dark:bg-amber-950/25'
                                       : 'border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-800/30'
@@ -4446,9 +4907,9 @@ export function AccountantFees() {
                                         {row.fee.month} {row.fee.year} &middot; {FEE_HEAD_LABELS[normalizeCollectFeeType(row.fee.feeType)]}
                                       </p>
                                       <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                                        Fee: {formatRs(row.historicalTotal)}
-                                        {row.lateFine > 0 ? ` (incl. fine ${formatRs(row.lateFine)})` : ''}
-                                        {' · '}Paid: {formatRs(row.paid)}
+                                        {formatRs(row.historicalTotal)}
+                                        {row.lateFine > 0 ? ` (+${formatRs(row.lateFine)} fine)` : ''}
+                                        {' · '}Paid {formatRs(row.paid)}
                                       </p>
                                       {checked && preview && preview.willApply > 0 && (
                                         <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 mt-0.5 tabular-nums">
@@ -4467,10 +4928,10 @@ export function AccountantFees() {
                         )}
                       </div>
 
-                      <div className="lg:col-span-5 p-4 rounded-xl bg-slate-50/90 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-3">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="text-slate-600 dark:text-slate-300 font-semibold">Selected Arrears Total:</span>
-                          <span className="font-extrabold text-rose-600 dark:text-rose-400 tabular-nums">{formatRs(selectedPrevTotal)}</span>
+                      <div className="lg:col-span-5 p-4 rounded-xl bg-slate-50/90 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-3 min-w-0">
+                        <div className="flex items-center justify-between text-xs gap-2">
+                          <span className="text-slate-600 dark:text-slate-300 font-semibold">Selected Total</span>
+                          <span className="font-extrabold text-rose-600 dark:text-rose-400 tabular-nums whitespace-nowrap">{formatRs(selectedPrevTotal)}</span>
                         </div>
                         <div>
                           <label htmlFor="prev-dues-amount" className="text-xs font-bold text-slate-800 dark:text-slate-100 block mb-1">
@@ -4484,11 +4945,11 @@ export function AccountantFees() {
                             max={MAX_FEE_AMOUNT}
                             value={prevDuesAmount}
                             onChange={(e) => setPrevDuesAmount(e.target.value === '' ? '' : Number(e.target.value))}
-                            className="w-full min-h-[48px] rounded-xl bg-white dark:bg-slate-900 border-2 border-amber-500/50 px-3 text-lg font-extrabold tabular-nums text-slate-900 dark:text-white"
+                            className="w-full min-h-[48px] rounded-xl bg-white dark:bg-slate-900 border-2 border-amber-500/50 px-3 text-lg font-extrabold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
                           />
                           {prevRemAlloc > 0 && (
                             <p className="mt-1.5 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 tabular-nums">
-                              Excess &rarr; Advance Wallet: +{formatRs(prevRemAlloc)}
+                              Excess &rarr; Advance: +{formatRs(prevRemAlloc)}
                             </p>
                           )}
                         </div>
@@ -4503,7 +4964,7 @@ export function AccountantFees() {
                             max={todayLocalYmd()}
                             value={paymentDate}
                             onChange={(e) => setPaymentDate(e.target.value)}
-                            className="w-full min-h-[42px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+                            className="w-full min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                           />
                         </div>
                         <div className="grid grid-cols-2 gap-2">
@@ -4511,12 +4972,13 @@ export function AccountantFees() {
                             <button
                               key={m}
                               type="button"
+                              aria-pressed={paymentMethod === m}
                               onClick={() => setPaymentMethod(m)}
                               className={cn(
-                                'min-h-[44px] rounded-xl border text-xs font-bold',
+                                'min-h-[44px] px-2 rounded-xl border text-xs font-bold transition-colors whitespace-nowrap',
                                 paymentMethod === m
-                                  ? 'bg-emerald-600 text-white border-emerald-600'
-                                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-300 dark:hover:border-emerald-700'
                               )}
                             >
                               {m === 'cash' ? 'Cash Box' : 'Bank Deposit'}
@@ -4526,19 +4988,14 @@ export function AccountantFees() {
                       </div>
                     </div>
                   ) : (
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-                    {/* Left Column: 1. Payment Type, 2. Breakdown, 3. Policy & Fine */}
-                    <div className="lg:col-span-7 space-y-4">
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start min-w-0">
+                    {/* Left Column */}
+                    <div className="lg:col-span-7 space-y-3.5 min-w-0">
                       {isCurrentFullyPaid && (
-                        <div className="p-3.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50/80 dark:bg-emerald-950/35 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
-                          <div className="text-emerald-900 dark:text-emerald-200">
-                            <p className="font-bold">
-                              {selectedFee.month} {selectedFee.year} fee is already paid.
-                            </p>
-                            <p className="text-[11px] mt-0.5 opacity-90">
-                              Duplicate collection for the same month is blocked. Collect advance for {nextMonthSuggestion.month} {nextMonthSuggestion.year}?
-                            </p>
-                          </div>
+                        <div className="p-3 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50/80 dark:bg-emerald-950/35 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                          <span className="font-bold text-emerald-900 dark:text-emerald-200">
+                            {selectedFee.month} {selectedFee.year} is already paid.
+                          </span>
                           <Button
                             type="button"
                             size="sm"
@@ -4547,17 +5004,17 @@ export function AccountantFees() {
                               setAdvanceTargetYear(nextMonthSuggestion.year);
                               setCollectMode('advance');
                             }}
-                            className="min-h-[38px] px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shrink-0"
+                            className="min-h-[44px] sm:min-h-[36px] px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold shrink-0 whitespace-nowrap"
                           >
-                            Collect Advance ({nextMonthSuggestion.month}) &rarr;
+                            Advance ({nextMonthSuggestion.month}) &rarr;
                           </Button>
                         </div>
                       )}
-                      {/* Section 1: Payment Type & Fee Head */}
-                      <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-2.5">
+                      {/* Fee Head */}
+                      <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-2.5 min-w-0">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <h3 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-                            1. Payment Type &amp; Fee Head
+                            Fee Head
                           </h3>
                           <span
                             className={cn(
@@ -4567,12 +5024,12 @@ export function AccountantFees() {
                                 : 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
                             )}
                           >
-                            {isNewTypedCharge ? 'New Separate Entry' : 'Existing Challan'}
+                            {isNewTypedCharge ? 'New Entry' : 'Existing Challan'}
                           </span>
                         </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                          <div className={cn(!isNewTypedCharge && 'sm:col-span-2')}>
+                          <div className={cn('min-w-0', !isNewTypedCharge && 'sm:col-span-2')}>
                             <label
                               htmlFor="collect-payment-type"
                               className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1"
@@ -4587,7 +5044,7 @@ export function AccountantFees() {
                                   e.target.value as CollectPaymentType
                                 )
                               }
-                              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                             >
                               {(['monthly', 'annual', 'admission', 'other'] as const).map((headKey) => {
                                 const info = collectHeadStatusMap[headKey];
@@ -4605,6 +5062,45 @@ export function AccountantFees() {
                               })}
                             </select>
                             {(() => {
+                              const selectedCycleMonth = selectedFee.month || effectiveCycle.month;
+                              const selectedCycleYear = String(selectedFee.year || effectiveCycle.year);
+                              const isAnnualActive = isAnnualChargeActiveForCycle(
+                                launchConfig,
+                                selectedCycleMonth,
+                                selectedCycleYear
+                              );
+                              const isOtherActive = isOtherChargeActiveForCycle(
+                                launchConfig,
+                                selectedCycleMonth,
+                                selectedCycleYear
+                              );
+                              if (isAnnualActive && isOtherActive) return null;
+                              return (
+                                <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+                                  {!isAnnualActive && (
+                                    <span>
+                                      Annual:{' '}
+                                      <strong className="font-semibold text-amber-700 dark:text-amber-400">
+                                        {launchConfig.annualCharges.enabled
+                                          ? formatScheduledChargeStatus(launchConfig.annualCharges)
+                                          : 'Inactive (schedule in Settings)'}
+                                      </strong>
+                                    </span>
+                                  )}
+                                  {!isOtherActive && (
+                                    <span>
+                                      Other:{' '}
+                                      <strong className="font-semibold text-amber-700 dark:text-amber-400">
+                                        {launchConfig.otherCharges.enabled
+                                          ? formatScheduledChargeStatus(launchConfig.otherCharges)
+                                          : 'Inactive (schedule in Settings)'}
+                                      </strong>
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })()}
+                            {(() => {
                               const openHeads = FEE_HEAD_ORDER.filter(
                                 (k) => collectHeadStatusMap[k].unpaidCount > 0
                               );
@@ -4615,18 +5111,17 @@ export function AccountantFees() {
                               );
                               return (
                                 <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                                  Total open across <strong>{openHeads.length} heads</strong>:{' '}
+                                  {openHeads.length} open heads:{' '}
                                   <strong className="text-rose-600 dark:text-rose-400">
                                     Rs {combinedDue.toLocaleString()}
-                                  </strong>{' '}
-                                  — switch Payment Type above to collect any head without duplicates.
+                                  </strong>
                                 </p>
                               );
                             })()}
                           </div>
 
                           {isNewTypedCharge && (
-                            <div>
+                            <div className="min-w-0">
                               <label
                                 htmlFor="collect-custom-base"
                                 className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1"
@@ -4645,8 +5140,8 @@ export function AccountantFees() {
                                     e.target.value === '' ? '' : Math.max(0, Number(e.target.value) || 0)
                                   )
                                 }
-                                placeholder="e.g. 3000"
-                                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold tabular-nums text-slate-900 dark:text-white"
+                                placeholder="3000"
+                                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                               />
                             </div>
                           )}
@@ -4658,15 +5153,15 @@ export function AccountantFees() {
                               htmlFor="collect-charge-note"
                               className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1"
                             >
-                              Description / Purpose (Optional)
+                              Note
                             </label>
                             <input
                               id="collect-charge-note"
                               type="text"
                               value={collectNote}
                               onChange={(e) => setCollectNote(e.target.value)}
-                              placeholder="e.g. Exam fee, uniform, diary, or session charge"
-                              className="w-full min-h-[40px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs text-slate-900 dark:text-white placeholder:text-slate-400"
+                              placeholder="Optional note"
+                              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                             />
                           </div>
                         )}
@@ -4685,18 +5180,18 @@ export function AccountantFees() {
                         )}
                       </div>
 
-                      {/* Section 2: Invoice Breakdown */}
-                      <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-1.5 text-xs">
+                      {/* Breakdown */}
+                      <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-1.5 text-xs min-w-0">
                         <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 mb-1 border-b border-slate-200/70 dark:border-slate-700/70">
                           <h3 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-                            2. Invoice Breakdown
+                            Breakdown
                           </h3>
                           <Link
                             to={`/${roleBasePath}/student-ledger/${encodeURIComponent(selectedFee.studentId)}`}
                             onClick={() => setSelectedFee(null)}
                             className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline whitespace-nowrap"
                           >
-                            <span>Student Fee Ledger</span>
+                            <span>Ledger</span>
                             <ArrowRight className="h-3 w-3 shrink-0" />
                           </Link>
                         </div>
@@ -4732,7 +5227,7 @@ export function AccountantFees() {
                         )}
                         {activePaid > 0 && (
                           <div className="flex flex-wrap justify-between gap-2 text-emerald-600 dark:text-emerald-400">
-                            <span>Paid Till Date:</span>
+                            <span>Paid:</span>
                             <span className="tabular-nums whitespace-nowrap">
                               - Rs {activePaid.toLocaleString()}
                             </span>
@@ -4740,7 +5235,7 @@ export function AccountantFees() {
                         )}
                         {!isNewTypedCharge && advanceApplied > 0 && (
                           <div className="flex flex-wrap justify-between gap-2 text-indigo-600 dark:text-indigo-400">
-                            <span>Advance Credit Applied:</span>
+                            <span>Advance Credit:</span>
                             <span className="tabular-nums whitespace-nowrap">
                               - Rs {advanceApplied.toLocaleString()}
                             </span>
@@ -4749,8 +5244,8 @@ export function AccountantFees() {
                         <div className="flex flex-wrap justify-between gap-2 border-t border-slate-200 dark:border-slate-700 pt-1.5 font-extrabold text-slate-900 dark:text-white">
                           <span>
                             {!isNewTypedCharge && advanceApplied > 0
-                              ? 'Net Due After Credit:'
-                              : 'Net Payable Balance:'}
+                              ? 'Net Due:'
+                              : 'Payable:'}
                           </span>
                           <span className="text-rose-600 dark:text-rose-400 tabular-nums whitespace-nowrap text-sm">
                             Rs {(!isNewTypedCharge && advanceApplied > 0 ? netDueAfterCredit : liveCollectBreakdown.balance).toLocaleString()}
@@ -4758,32 +5253,32 @@ export function AccountantFees() {
                         </div>
                       </div>
 
-                      {/* Section 3: Adjustments & Policy */}
-                      <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-3">
+                      {/* Adjustments */}
+                      <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-3 min-w-0">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <h3 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-                            3. Adjustments &amp; Policy
+                            Adjustments
                           </h3>
                           {!canWaiveFee && (
                             <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300">
-                              Overrides require Admin/Principal (fees.waive)
+                              Requires fees.waive
                             </span>
                           )}
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <div className="sm:col-span-2">
+                          <div className="min-w-0">
                             <label
                               htmlFor="collect-discount-policy"
                               className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1"
                             >
-                              Discount Policy {(!isTuitionHead || isNewTypedCharge) ? '(Tuition Only)' : ''}
+                              Discount{(!isTuitionHead || isNewTypedCharge) ? ' (Tuition)' : ''}
                             </label>
                             <select
                               id="collect-discount-policy"
                               disabled={!isTuitionHead || isNewTypedCharge || !canWaiveFee}
                               value={isTuitionHead && !isNewTypedCharge ? selectedDiscountPolicy : 'None'}
                               onChange={(e) => handleDiscountPolicyChange(e.target.value)}
-                              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white disabled:opacity-50"
+                              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-semibold text-slate-900 dark:text-white disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                             >
                               {DISCOUNT_POLICIES.map((p) => (
                                 <option key={p} value={p}>
@@ -4792,12 +5287,12 @@ export function AccountantFees() {
                               ))}
                             </select>
                           </div>
-                          <div className="sm:col-span-2">
+                          <div className="min-w-0">
                             <label
                               htmlFor="collect-late-fine"
                               className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1"
                             >
-                              Late Fee Fine {isFineSuggested ? '(08th Cutoff)' : ''}
+                              Late Fine {isFineSuggested ? '(Past Due)' : ''}
                             </label>
                             <div className="flex items-center gap-2">
                               <input
@@ -4810,14 +5305,14 @@ export function AccountantFees() {
                                   setIsFineWaived(false);
                                   setLateFineInput(Number(e.target.value) || 0);
                                 }}
-                                className="w-full min-w-0 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold tabular-nums text-slate-900 dark:text-white disabled:opacity-50"
+                                className="w-full min-w-0 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-bold tabular-nums text-slate-900 dark:text-white disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                               />
                               <Button
                                 type="button"
                                 variant="outline"
                                 disabled={!canWaiveFee || !isTuitionHead}
                                 onClick={handleToggleWaiveFine}
-                                className="min-h-[44px] px-4 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 shrink-0 disabled:opacity-50"
+                                className="min-h-[44px] px-3 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 shrink-0 disabled:opacity-50 whitespace-nowrap"
                               >
                                 {isFineWaived ? 'Re-Apply' : 'Waive'}
                               </Button>
@@ -4826,54 +5321,56 @@ export function AccountantFees() {
                         </div>
 
                         {concessionAvailable && isTuitionHead && !isNewTypedCharge && (
-                          <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-700 dark:text-emerald-300 flex items-start gap-2">
-                            <Sparkles className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
-                            <div>
-                              <p className="font-bold">Concession Policy Active</p>
-                              <p className="text-[11px] mt-0.5">{concessionAvailable.reason}</p>
-                            </div>
+                          <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+                            <Sparkles className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                            <span>{concessionAvailable.reason}</span>
                           </div>
                         )}
 
                         {!isNewTypedCharge && studentAdvanceBalance > 0 && (
                           <div className="p-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-indigo-800 dark:text-indigo-200">
-                            <div className="flex items-start gap-2 min-w-0">
-                              <Wallet className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
-                              <div className="min-w-0">
-                                <span>
-                                  Advance Credit: <strong className="tabular-nums whitespace-nowrap">Rs {studentAdvanceBalance.toLocaleString()}</strong>
-                                </span>
-                                <p className="text-[11px] text-indigo-700 dark:text-indigo-300 mt-0.5">
-                                  Remaining After: <strong className="tabular-nums whitespace-nowrap">Rs {remainingAdvance.toLocaleString()}</strong>
-                                </p>
-                              </div>
+                            <div className="flex items-center gap-2 min-w-0">
+                              <Wallet className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                              <span className="tabular-nums truncate">
+                                Credit: <strong>Rs {studentAdvanceBalance.toLocaleString()}</strong> (Left: <strong>Rs {remainingAdvance.toLocaleString()}</strong>)
+                              </span>
                             </div>
                             <Button
                               type="button"
                               size="sm"
                               variant={useAdvanceCredit ? 'default' : 'outline'}
                               onClick={() => setUseAdvanceCredit((prev) => !prev)}
-                              className="min-h-[44px] md:min-h-[34px] w-full sm:w-auto px-3 text-xs font-semibold rounded-xl shrink-0"
+                              className="min-h-[44px] sm:min-h-[34px] w-full sm:w-auto px-3 text-xs font-semibold rounded-xl shrink-0"
                             >
-                              {useAdvanceCredit ? 'Credit Applied' : 'Apply Credit'}
+                              {useAdvanceCredit ? 'Applied' : 'Apply Credit'}
                             </Button>
                           </div>
                         )}
 
-                        {!isNewTypedCharge && isTuitionHead && arrearsSummary.unpaidMonths.length > 0 && (
-                          <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300">
-                            <p className="font-bold tabular-nums">
-                              Past Arrears: Rs {arrearsSummary.arrearsAmount.toLocaleString()} ({arrearsSummary.unpaidMonths.length} unpaid month{arrearsSummary.unpaidMonths.length === 1 ? '' : 's'})
-                            </p>
+                        {!isNewTypedCharge &&
+                          isTuitionHead &&
+                          ((arrearsSummary.billedMonths?.length ?? 0) > 0 ||
+                            (arrearsSummary.unbilledMonthsCount ?? 0) > 0) && (
+                          <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300 space-y-0.5">
+                            {(arrearsSummary.billedMonths?.length ?? 0) > 0 && (
+                              <p className="font-bold tabular-nums">
+                                Arrears: Rs {(arrearsSummary.billedPendingBalance ?? 0).toLocaleString()} ({arrearsSummary.billedMonths?.length} mo)
+                              </p>
+                            )}
+                            {(arrearsSummary.unbilledMonthsCount ?? 0) > 0 && (
+                              <p className="text-[11px] font-medium opacity-90 tabular-nums">
+                                Unbilled est.: Rs {(arrearsSummary.unbilledArrearsAmount ?? 0).toLocaleString()} ({arrearsSummary.unbilledMonthsCount} mo)
+                              </p>
+                            )}
                           </div>
                         )}
                       </div>
                     </div>
 
-                    {/* Right Column: 4. Amount & Wallet Mode */}
-                    <div className="lg:col-span-5 p-4 rounded-xl bg-slate-50/90 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-4">
+                    {/* Right Column: Payment */}
+                    <div className="lg:col-span-5 p-4 rounded-xl bg-slate-50/90 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 space-y-3.5 min-w-0">
                       <h3 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-                        4. Payment Amount &amp; Wallet
+                        Payment
                       </h3>
 
                       <div>
@@ -4899,7 +5396,7 @@ export function AccountantFees() {
                             type="button"
                             onClick={() => setPaymentAmount(netDueAfterCredit)}
                             className={cn(
-                              'px-3 py-1.5 min-h-[38px] rounded-lg text-[11px] font-bold border transition-colors tabular-nums whitespace-nowrap',
+                              'px-3 py-1.5 min-h-[40px] sm:min-h-[36px] rounded-lg text-[11px] font-bold border transition-colors tabular-nums whitespace-nowrap',
                               Number(paymentAmount) === netDueAfterCredit
                                 ? 'bg-emerald-600 text-white border-emerald-600'
                                 : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
@@ -4911,7 +5408,7 @@ export function AccountantFees() {
                             type="button"
                             onClick={() => setPaymentAmount(halfTarget)}
                             className={cn(
-                              'px-3 py-1.5 min-h-[38px] rounded-lg text-[11px] font-bold border transition-colors tabular-nums whitespace-nowrap',
+                              'px-3 py-1.5 min-h-[40px] sm:min-h-[36px] rounded-lg text-[11px] font-bold border transition-colors tabular-nums whitespace-nowrap',
                               Number(paymentAmount) === halfTarget && halfTarget !== netDueAfterCredit
                                 ? 'bg-emerald-600 text-white border-emerald-600'
                                 : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
@@ -4919,15 +5416,15 @@ export function AccountantFees() {
                           >
                             Half (Rs {halfTarget.toLocaleString()})
                           </button>
-                          {!isNewTypedCharge && isTuitionHead && arrearsSummary.arrearsAmount > 0 && (
+                          {!isNewTypedCharge && isTuitionHead && realBilledArrearsAmt > 0 && (
                             <button
                               type="button"
                               onClick={() => setPaymentAmount(clearArrearsTarget)}
                               className={cn(
-                                'px-3 py-1.5 min-h-[38px] rounded-lg text-[11px] font-bold border transition-colors tabular-nums whitespace-nowrap',
+                                'px-3 py-1.5 min-h-[40px] sm:min-h-[36px] rounded-lg text-[11px] font-bold border transition-colors tabular-nums whitespace-nowrap',
                                 Number(paymentAmount) === clearArrearsTarget && clearArrearsTarget > netDueAfterCredit
                                   ? 'bg-amber-600 text-white border-amber-600'
-                                  : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-100'
+                                  : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/60'
                               )}
                             >
                               Clear Arrears (Rs {clearArrearsTarget.toLocaleString()})
@@ -4937,7 +5434,7 @@ export function AccountantFees() {
                         {excessToAdvance > 0 && (
                           <p className="mt-2 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5 tabular-nums">
                             <Wallet className="h-3.5 w-3.5 shrink-0" />
-                            Excess &rarr; Advance Wallet: +Rs {excessToAdvance.toLocaleString()}
+                            Excess &rarr; Advance: +Rs {excessToAdvance.toLocaleString()}
                           </p>
                         )}
                       </div>
@@ -4956,22 +5453,19 @@ export function AccountantFees() {
                           max={todayLocalYmd()}
                           value={paymentDate}
                           onChange={(e) => setPaymentDate(e.target.value)}
-                          className="w-full min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          className="w-full min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
-                        <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
-                          Defaults to today; backdate if entering yesterday&apos;s cash (future dates blocked).
-                        </p>
                       </div>
 
                       <div>
                         <span className="text-xs font-bold text-slate-800 dark:text-slate-100 block mb-1.5">
-                          Payment Wallet Mode *
+                          Wallet *
                         </span>
                         <div className="grid grid-cols-2 gap-2">
                           {(
                             [
-                              { value: 'cash', label: 'Cash Box', sub: 'Cash Wallet' },
-                              { value: 'bank', label: 'Bank Deposit', sub: 'Bank Wallet' },
+                              { value: 'cash', label: 'Cash Box' },
+                              { value: 'bank', label: 'Bank Deposit' },
                             ] as const
                           ).map((opt) => {
                             const active = paymentMethod === opt.value;
@@ -4979,23 +5473,16 @@ export function AccountantFees() {
                               <button
                                 key={opt.value}
                                 type="button"
+                                aria-pressed={active}
                                 onClick={() => setPaymentMethod(opt.value)}
                                 className={cn(
-                                  'min-h-[48px] px-3 py-2 rounded-xl border text-left transition-all',
+                                  'min-h-[44px] px-3 py-2 rounded-xl border text-center transition-all text-xs font-bold whitespace-nowrap',
                                   active
-                                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
                                     : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-300 dark:hover:border-emerald-700'
                                 )}
                               >
-                                <span className="block text-xs font-bold leading-tight whitespace-nowrap">{opt.label}</span>
-                                <span
-                                  className={cn(
-                                    'block text-[10px] leading-tight mt-0.5 whitespace-nowrap',
-                                    active ? 'text-emerald-100' : 'text-slate-400 dark:text-slate-400'
-                                  )}
-                                >
-                                  {opt.sub}
-                                </span>
+                                {opt.label}
                               </button>
                             );
                           })}
@@ -5075,22 +5562,22 @@ export function AccountantFees() {
       <AppModal
         isOpen={!!receiptSuccess}
         onClose={() => setReceiptSuccess(null)}
-        title="Fee Receipt Confirmed!"
-        subtitle={receiptSuccess ? `Voucher ${receiptSuccess.receiptNo} recorded` : ''}
+        title="Receipt Confirmed"
+        subtitle={receiptSuccess ? receiptSuccess.receiptNo : ''}
         maxWidth="lg"
       >
         {receiptSuccess && (
           <div className="space-y-4">
             <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 flex items-start sm:items-center gap-3">
-              <CheckCircle2 className="h-7 w-7 sm:h-8 sm:w-8 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <CheckCircle2 className="h-7 w-7 text-emerald-600 dark:text-emerald-400 shrink-0" />
               <div className="min-w-0">
                 <p className="text-sm font-extrabold text-emerald-900 dark:text-emerald-200 tabular-nums">
-                  Rs {receiptSuccess.amountCollected.toLocaleString()} Collected ({receiptSuccess.method.toUpperCase()})
+                  Rs {receiptSuccess.amountCollected.toLocaleString()} ({receiptSuccess.method.toUpperCase()})
                 </p>
                 <p className="text-xs text-emerald-700 dark:text-emerald-300 mt-0.5 tabular-nums">
-                  Student: {receiptSuccess.fee.studentName} &bull; Remaining Due: Rs {receiptSuccess.fee.balance.toLocaleString()}
+                  {receiptSuccess.fee.studentName} &bull; Due: Rs {receiptSuccess.fee.balance.toLocaleString()}
                   {receiptSuccess.advanceCreated > 0
-                    ? ` • Advance Credit: Rs ${receiptSuccess.advanceCreated.toLocaleString()}`
+                    ? ` • Adv: Rs ${receiptSuccess.advanceCreated.toLocaleString()}`
                     : ''}
                 </p>
               </div>
@@ -5102,10 +5589,10 @@ export function AccountantFees() {
                 variant="outline"
                 disabled={isSharingPdf}
                 onClick={() => void handleSharePostPaymentPdf(receiptSuccess)}
-                className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-bold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 bg-indigo-50/70 dark:bg-indigo-950/30 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 flex items-center justify-center gap-1.5 whitespace-normal text-center"
+                className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-bold border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 bg-indigo-50/70 dark:bg-indigo-950/30 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 flex items-center justify-center gap-1.5"
               >
                 <Share2 className="h-4 w-4 shrink-0" />
-                {isSharingPdf ? 'Preparing PDF...' : 'Share PDF Receipt'}
+                {isSharingPdf ? 'Preparing...' : 'Share PDF'}
               </Button>
               <Button
                 type="button"
@@ -5116,9 +5603,9 @@ export function AccountantFees() {
                   setReceiptSuccess(null);
                   setIsVoucherOpen(true);
                 }}
-                className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-bold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-normal text-center"
+                className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-bold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
               >
-                <Printer className="h-4 w-4 shrink-0" /> Print 2-Part A5 / 80mm Slip
+                <Printer className="h-4 w-4 shrink-0" /> Print Slip
               </Button>
               {(receiptSuccess.student?.whatsappPhone || receiptSuccess.student?.phone) && (
                 <Button
@@ -5133,9 +5620,9 @@ export function AccountantFees() {
                       requirePhone: true,
                     });
                   }}
-                  className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-normal text-center"
+                  className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5"
                 >
-                  <MessageCircle className="h-4 w-4 shrink-0" /> Send WhatsApp Receipt
+                  <MessageCircle className="h-4 w-4 shrink-0" /> WhatsApp
                 </Button>
               )}
               <Button
@@ -5150,12 +5637,11 @@ export function AccountantFees() {
         )}
       </AppModal>
 
-      {/* Bulk Class / All-Classes Challan Generation Modal */}
+      {/* Bulk Challans Modal */}
       <AppModal
         isOpen={isBulkOpen}
         onClose={() => setIsBulkOpen(false)}
-        title="Bulk Class & Month-End Challan Generator"
-        subtitle="Uses Class Fee Templates + Student Concession Policies with duplicate-safe index"
+        title="Bulk Challans"
         maxWidth="lg"
       >
         <form onSubmit={handleBulkClassGenerate} className="space-y-4">
@@ -5164,18 +5650,18 @@ export function AccountantFees() {
               htmlFor="bulk-class-scope"
               className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5"
             >
-              Target Class Scope
+              Class Scope
             </label>
             <select
               id="bulk-class-scope"
               value={bulkClassId}
               onChange={(e) => setBulkClassId(e.target.value)}
-              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
             >
-              <option value="__ALL__">All Active Classes ({classes.length} Classes)</option>
+              <option value="__ALL__">All Classes ({classes.length})</option>
               {classes.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.name} - Section {c.section} (Template: Rs {(c.defaultMonthlyFee ?? 2500).toLocaleString()})
+                  {c.name} - {c.section} (Rs {(c.defaultMonthlyFee ?? 2500).toLocaleString()})
                 </option>
               ))}
             </select>
@@ -5193,7 +5679,7 @@ export function AccountantFees() {
                 id="bulk-month-select"
                 value={bulkMonth}
                 onChange={(e) => setBulkMonth(e.target.value)}
-                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
               >
                 {MONTH_OPTIONS.map((m) => (
                   <option key={m} value={m}>
@@ -5213,7 +5699,7 @@ export function AccountantFees() {
                 id="bulk-year-select"
                 value={bulkYear}
                 onChange={(e) => setBulkYear(e.target.value)}
-                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
               >
                 {yearOptions.map((yr) => (
                   <option key={yr} value={yr}>
@@ -5236,7 +5722,7 @@ export function AccountantFees() {
                 min={0}
                 value={bulkDefaultFee}
                 onChange={(e) => setBulkDefaultFee(e.target.value)}
-                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold tabular-nums text-slate-900 dark:text-white"
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
               />
             </div>
           </div>
@@ -5249,7 +5735,7 @@ export function AccountantFees() {
                 onChange={(e) => setBulkIncludeAnnual(e.target.checked)}
                 className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
               />
-              <span>Include Annual Charges (once/year, auto-skips already billed)</span>
+              <span>Include Annual Charges (once/yr)</span>
             </label>
             <label className="flex items-center gap-2.5 min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
               <input
@@ -5258,69 +5744,64 @@ export function AccountantFees() {
                 onChange={(e) => setBulkIncludeOther(e.target.checked)}
                 className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
               />
-              <span>Include Other Charges (this cycle, auto-skips already billed)</span>
+              <span>Include Other Charges (this cycle)</span>
             </label>
           </div>
 
-          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1.5 text-xs tabular-nums">
+          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1 text-xs tabular-nums">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-slate-600 dark:text-slate-300">
-                Need Generation:{' '}
+                To Generate:{' '}
                 <strong className={cn(bulkScopeStats.needGenerationCount > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400')}>
                   {bulkScopeStats.needGenerationCount}
                 </strong>{' '}
-                <span className="text-slate-400">/ {bulkScopeStats.scopedStudentsCount} active</span>
+                <span className="text-slate-500 dark:text-slate-400">/ {bulkScopeStats.scopedStudentsCount}</span>
               </span>
               <span className="text-slate-600 dark:text-slate-300">
-                Ready to Print:{' '}
-                <strong className="text-indigo-600 dark:text-indigo-400">{bulkScopeStats.readyToPrintCount}</strong> unpaid
+                Unpaid:{' '}
+                <strong className="text-indigo-600 dark:text-indigo-400">{bulkScopeStats.readyToPrintCount}</strong>
               </span>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
               <span>
-                Est. New Batch Total:{' '}
+                Est. Total:{' '}
                 <strong className="text-slate-800 dark:text-slate-200">
                   Rs. {bulkScopeStats.estimatedTotal.toLocaleString()}
                 </strong>
                 {bulkScopeStats.estimatedAdvanceCredit > 0 && (
                   <span className="ml-1.5 text-indigo-600 dark:text-indigo-400 font-semibold">
-                    (after -Rs. {bulkScopeStats.estimatedAdvanceCredit.toLocaleString()} advance credit)
+                    (-Rs. {bulkScopeStats.estimatedAdvanceCredit.toLocaleString()} adv)
                   </span>
                 )}
               </span>
               {(bulkIncludeAnnual || bulkIncludeOther) && (
                 <span>
-                  {bulkIncludeAnnual ? `Annual: ${bulkScopeStats.annualToBillCount} bill / ${bulkScopeStats.annualSkippedCount} skip` : ''}
+                  {bulkIncludeAnnual ? `Annual: ${bulkScopeStats.annualToBillCount}/${bulkScopeStats.annualSkippedCount} skip` : ''}
                   {bulkIncludeAnnual && bulkIncludeOther ? ' • ' : ''}
-                  {bulkIncludeOther ? `Other: ${bulkScopeStats.otherToBillCount} bill / ${bulkScopeStats.otherSkippedCount} skip` : ''}
+                  {bulkIncludeOther ? `Other: ${bulkScopeStats.otherToBillCount}/${bulkScopeStats.otherSkippedCount} skip` : ''}
                 </span>
               )}
             </div>
           </div>
 
           <div className="space-y-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
-            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 sm:mr-1 shrink-0">
-                Export / Print:
-              </span>
-              <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={handleBatchPrintClassChallans}
-                  className="min-h-[44px] w-full sm:w-auto px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
-                >
-                  <Printer className="h-4 w-4 shrink-0" /> Batch Print Unpaid ({bulkScopeStats.readyToPrintCount})
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => void handleBatchDownloadPythonPdf()}
-                  className="min-h-[44px] w-full sm:w-auto px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5"
-                >
-                  <FileDown className="h-4 w-4 shrink-0" /> Download A4 PDF
-                </Button>
-              </div>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleBatchPrintClassChallans}
+                className="min-h-[44px] flex-1 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap"
+              >
+                <Printer className="h-4 w-4 shrink-0" /> Print Unpaid ({bulkScopeStats.readyToPrintCount})
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => void handleBatchDownloadPythonPdf()}
+                className="min-h-[44px] flex-1 px-3.5 rounded-xl text-xs font-semibold border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center gap-1.5 whitespace-nowrap"
+              >
+                <FileDown className="h-4 w-4 shrink-0" /> A4 PDF
+              </Button>
             </div>
             <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-2 border-t border-slate-100/80 dark:border-slate-800/80">
               <Button
@@ -5334,15 +5815,15 @@ export function AccountantFees() {
               <Button
                 type="submit"
                 disabled={isSubmitting}
-                className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-semibold"
+                className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-semibold whitespace-nowrap"
               >
-                {isSubmitting ? 'Generating...' : 'Generate Challans'}
+                {isSubmitting ? 'Generating...' : 'Generate'}
               </Button>
               <Button
                 type="button"
                 disabled={isSubmitting}
                 onClick={() => runBulkGeneration(true)}
-                className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+                className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
               >
                 <Printer className="h-4 w-4 shrink-0" />
                 {isSubmitting ? 'Working...' : 'Generate & Print'}
@@ -5359,21 +5840,15 @@ export function AccountantFees() {
           setActiveFamilyBundle(null);
           setIsFamilyOpen(false);
         }}
-        title="Family Fee Collection (Sibling Bundles)"
-        subtitle="Grouped by Father CNIC / Contact Number with consolidated FAM receipt"
+        title="Family Collection"
         maxWidth="lg"
       >
         {activeFamilyBundle ? (
           <form onSubmit={handleConfirmFamilyBundlePayment} className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 text-xs">
-              <div className="min-w-0">
-                <p className="font-bold text-indigo-900 dark:text-indigo-200">
-                  Guardian: {activeFamilyBundle.guardianName}
-                </p>
-                <p className="text-[11px] text-indigo-700 dark:text-indigo-300">
-                  Adjust sibling pay amounts or late fines before confirming bundle voucher.
-                </p>
-              </div>
+              <p className="font-bold text-indigo-900 dark:text-indigo-200 min-w-0 truncate">
+                {activeFamilyBundle.guardianName}
+              </p>
               <Button
                 type="button"
                 size="sm"
@@ -5381,31 +5856,33 @@ export function AccountantFees() {
                 onClick={() => setActiveFamilyBundle(null)}
                 className="min-h-[44px] w-full sm:w-auto px-3.5 rounded-xl text-xs font-semibold border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-indigo-200"
               >
-                &larr; Back to Families
+                &larr; Families
               </Button>
             </div>
 
             {/* Step 2 Wallet Selector */}
             <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-slate-800/40 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
-              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">Collection Wallet Mode:</span>
-              <div className="flex flex-wrap gap-2 w-full sm:w-auto">
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">Wallet:</span>
+              <div className="grid grid-cols-2 gap-2 w-full sm:w-auto">
                 <Button
                   type="button"
                   size="sm"
+                  aria-pressed={familyPaymentMethod === 'cash'}
                   variant={familyPaymentMethod === 'cash' ? 'default' : 'outline'}
                   onClick={() => setFamilyPaymentMethod('cash')}
-                  className="min-h-[44px] flex-1 sm:flex-initial px-3.5 text-xs font-semibold rounded-xl"
+                  className="min-h-[44px] px-3.5 text-xs font-semibold rounded-xl whitespace-nowrap"
                 >
                   Cash Box
                 </Button>
                 <Button
                   type="button"
                   size="sm"
+                  aria-pressed={familyPaymentMethod === 'bank'}
                   variant={familyPaymentMethod === 'bank' ? 'default' : 'outline'}
                   onClick={() => setFamilyPaymentMethod('bank')}
-                  className="min-h-[44px] flex-1 sm:flex-initial px-3.5 text-xs font-semibold rounded-xl"
+                  className="min-h-[44px] px-3.5 text-xs font-semibold rounded-xl whitespace-nowrap"
                 >
-                  Bank Account
+                  Bank Deposit
                 </Button>
               </div>
             </div>
@@ -5415,6 +5892,8 @@ export function AccountantFees() {
                 const priorFine = Math.max(0, Number(r.fee.lateFine) || 0);
                 const baseDueExclFine = Math.max(0, (r.fee.totalFee || 0) - priorFine - resolveReceivedAmount(r.fee));
                 const totalRowDue = baseDueExclFine + (Number(r.lateFine) || 0);
+                const payInputId = `fam-pay-${r.fee.id}`;
+                const fineInputId = `fam-fine-${r.fee.id}`;
                 return (
                   <div
                     key={r.fee.id}
@@ -5426,18 +5905,19 @@ export function AccountantFees() {
                         {r.fee.month} {r.fee.year}
                       </p>
                       <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 mt-1 tabular-nums">
-                        Base Due: Rs {baseDueExclFine.toLocaleString()} + Fine: Rs {(Number(r.lateFine) || 0).toLocaleString()} ={' '}
+                        Rs {baseDueExclFine.toLocaleString()} + {Number(r.lateFine) || 0} ={' '}
                         <span className="text-rose-600 dark:text-rose-400 font-bold whitespace-nowrap">
-                          Total Due: Rs {totalRowDue.toLocaleString()}
+                          Rs {totalRowDue.toLocaleString()}
                         </span>
                       </p>
                     </div>
                     <div className="sm:col-span-4 min-w-0">
-                      <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                      <label htmlFor={payInputId} className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
                         Pay (Rs)
                       </label>
                       <div className="flex items-center gap-1.5">
                         <input
+                          id={payInputId}
                           type="number"
                           min={0}
                           value={r.payAmount}
@@ -5452,7 +5932,7 @@ export function AccountantFees() {
                                 : null
                             );
                           }}
-                          className="w-full min-w-0 min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 text-xs font-bold tabular-nums text-slate-900 dark:text-white"
+                          className="w-full min-w-0 min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 text-base sm:text-sm font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
                         <Button
                           type="button"
@@ -5475,10 +5955,11 @@ export function AccountantFees() {
                       </div>
                     </div>
                     <div className="sm:col-span-3 min-w-0">
-                      <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
-                        Late Fine (Rs)
+                      <label htmlFor={fineInputId} className="text-[11px] font-bold text-slate-600 dark:text-slate-300 block mb-1">
+                        Fine (Rs)
                       </label>
                       <input
+                        id={fineInputId}
                         type="number"
                         min={0}
                         value={r.lateFine}
@@ -5501,7 +5982,7 @@ export function AccountantFees() {
                               : null
                           );
                         }}
-                        className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 text-xs font-bold tabular-nums text-slate-900 dark:text-white"
+                        className="w-full min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 text-base sm:text-sm font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       />
                     </div>
                   </div>
@@ -5511,15 +5992,15 @@ export function AccountantFees() {
 
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
               <div className="text-sm font-extrabold text-emerald-700 dark:text-emerald-300 tabular-nums">
-                Bundle Total: Rs{' '}
+                Total: Rs{' '}
                 {activeFamilyBundle.rows.reduce((s, r) => s + (Number(r.payAmount) || 0), 0).toLocaleString()}
               </div>
               <Button
                 type="submit"
                 disabled={isSubmitting}
-                className="min-h-[44px] w-full sm:w-auto px-5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold flex items-center justify-center"
+                className="min-h-[44px] w-full sm:w-auto px-5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold flex items-center justify-center whitespace-nowrap"
               >
-                {isSubmitting ? 'Processing...' : 'Confirm Family Voucher'}
+                {isSubmitting ? 'Processing...' : 'Confirm Voucher'}
               </Button>
             </div>
           </form>
@@ -5530,24 +6011,25 @@ export function AccountantFees() {
               <SearchBar
                 value={familySearch}
                 onChange={setFamilySearch}
-                placeholder="Search guardian, student, RegNo, phone, or CNIC..."
+                placeholder="Search guardian, student, phone, CNIC..."
                 ariaLabel="Search families"
                 accentColor="emerald"
                 showResultCount
                 resultCount={familyRows.length}
                 totalCount={families.length}
                 className="flex-1 min-w-0"
+                inputClassName="text-base sm:text-sm"
               />
               <Button
                 type="button"
                 variant={familyPendingOnly ? 'default' : 'outline'}
                 onClick={() => setFamilyPendingOnly((v) => !v)}
                 className={cn(
-                  'min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-semibold shrink-0',
+                  'min-h-[44px] w-full sm:w-auto px-4 rounded-xl text-xs font-semibold shrink-0 whitespace-nowrap',
                   !familyPendingOnly && 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
                 )}
               >
-                {familyPendingOnly ? 'Showing Pending Only' : 'Pending Only'}
+                {familyPendingOnly ? 'Pending Only' : 'All Families'}
               </Button>
             </div>
 
@@ -5557,8 +6039,8 @@ export function AccountantFees() {
                   <Users className="h-8 w-8 text-slate-300 dark:text-slate-600" />
                   <p className="text-xs font-medium">
                     {families.length === 0
-                      ? 'No active student families found.'
-                      : 'No families match your current filter.'}
+                      ? 'No families found.'
+                      : 'No matching families.'}
                   </p>
                   {(familySearch || familyPendingOnly) && (
                     <Button
@@ -5570,7 +6052,7 @@ export function AccountantFees() {
                       }}
                       className="min-h-[44px] px-4 rounded-xl text-xs font-semibold mt-1"
                     >
-                      Reset Filters
+                      Reset
                     </Button>
                   )}
                 </div>
@@ -5582,7 +6064,7 @@ export function AccountantFees() {
                   >
                     <div className="min-w-0">
                       <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                        {fam.guardianName} ({fam.members.length} {fam.members.length === 1 ? 'Child' : 'Children'})
+                        {fam.guardianName} ({fam.members.length})
                       </p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
                         {fam.members.map((m) => m.name).join(', ')} {fam.phone ? `• ${formatPkPhone(fam.phone)}` : ''}
@@ -5595,7 +6077,7 @@ export function AccountantFees() {
                           pendingSum > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'
                         )}
                       >
-                        {pendingSum > 0 ? `Rs ${pendingSum.toLocaleString()} Due` : 'Cleared'}
+                        {pendingSum > 0 ? `Rs ${pendingSum.toLocaleString()}` : 'Cleared'}
                       </span>
                       {pendingSum > 0 && (
                         <Button
@@ -5603,7 +6085,7 @@ export function AccountantFees() {
                           onClick={() => openFamilyBundleDialog(fam.members, fam.guardianName)}
                           className="min-h-[44px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
                         >
-                          Review &amp; Collect
+                          Collect
                         </Button>
                       )}
                     </div>
@@ -5615,15 +6097,14 @@ export function AccountantFees() {
         )}
       </AppModal>
 
-      {/* Student Exit Clearance Settlement Modal */}
+      {/* Exit Settlement Modal */}
       <AppModal
         isOpen={isExitOpen}
         onClose={() => {
           setIsExitOpen(false);
           setExitStudentSearch('');
         }}
-        title="Student Exit Clearance & SLC Settlement"
-        subtitle="Settle pending dues + optional SLC certificate fee before marking student Left"
+        title="Exit Settlement"
         maxWidth="md"
       >
         <form onSubmit={handleExitSettlement} className="space-y-4">
@@ -5632,30 +6113,31 @@ export function AccountantFees() {
               htmlFor="exit-student-select"
               className="text-xs font-semibold text-slate-700 dark:text-slate-200 block"
             >
-              Select Active Student *
+              Student *
             </label>
             <SearchBar
               value={exitStudentSearch}
               onChange={setExitStudentSearch}
-              placeholder="Filter student by name, RegNo, phone, CNIC..."
+              placeholder="Search student, RegNo, phone, CNIC..."
               ariaLabel="Filter active students for exit clearance"
               accentColor="emerald"
               clearOnEscape
               showResultCount
               resultCount={filteredExitStudents.length}
               totalCount={activeEnrolledStudents.length}
+              inputClassName="text-base sm:text-sm"
             />
             <select
               id="exit-student-select"
               required
               value={exitStudentId}
               onChange={(e) => setExitStudentId(e.target.value)}
-              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-semibold text-slate-900 dark:text-white"
+              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
             >
               <option value="">
                 {filteredExitStudents.length === 0
-                  ? '— No matching active students —'
-                  : `— Choose Student (${filteredExitStudents.length}) —`}
+                  ? '— No matches —'
+                  : `— Select (${filteredExitStudents.length}) —`}
               </option>
               {filteredExitStudents.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -5675,16 +6157,16 @@ export function AccountantFees() {
             return (
               <div className="space-y-2">
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs flex flex-wrap justify-between gap-2 text-slate-700 dark:text-slate-200">
-                  <span>Unpaid Existing Dues:</span>
+                  <span>Pending Dues</span>
                   <span className="font-bold text-rose-600 dark:text-rose-400 tabular-nums whitespace-nowrap">
                     Rs {exitPendingTotal.toLocaleString()}
                   </span>
                 </div>
                 {exitAdv > 0 && (
-                  <div className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 text-xs flex items-start gap-2 text-indigo-800 dark:text-indigo-200">
-                    <Wallet className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
-                    <span>
-                      Student has <strong>Rs {exitAdv.toLocaleString()}</strong> in Advance Wallet credit. A clearance note will be logged and sent to the parent so any refundable balance can be issued via Student Fee History.
+                  <div className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 text-xs flex items-center gap-2 text-indigo-800 dark:text-indigo-200">
+                    <Wallet className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                    <span className="tabular-nums">
+                      Advance credit: <strong>Rs {exitAdv.toLocaleString()}</strong> (refund in Fee History if needed).
                     </span>
                   </div>
                 )}
@@ -5698,7 +6180,7 @@ export function AccountantFees() {
                 htmlFor="exit-slc-fee"
                 className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5"
               >
-                SLC / Clearance Fee (Rs)
+                SLC Fee (Rs)
               </label>
               <input
                 id="exit-slc-fee"
@@ -5706,7 +6188,7 @@ export function AccountantFees() {
                 min={0}
                 value={exitSlcFee}
                 onChange={(e) => setExitSlcFee(e.target.value)}
-                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-bold tabular-nums text-slate-900 dark:text-white"
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-bold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
               />
             </div>
             <div>
@@ -5714,16 +6196,16 @@ export function AccountantFees() {
                 htmlFor="exit-wallet-mode"
                 className="text-xs font-semibold text-slate-700 dark:text-slate-200 block mb-1.5"
               >
-                Wallet Mode
+                Wallet
               </label>
               <select
                 id="exit-wallet-mode"
                 value={exitPayMode}
                 onChange={(e) => setExitPayMode(e.target.value as 'cash' | 'bank')}
-                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
+                className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
               >
                 <option value="cash">Cash Box</option>
-                <option value="bank">Bank Account</option>
+                <option value="bank">Bank Deposit</option>
               </select>
             </div>
           </div>
@@ -5740,9 +6222,9 @@ export function AccountantFees() {
             <Button
               type="submit"
               disabled={isSubmitting || !exitStudentId}
-              className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center justify-center"
+              className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center justify-center whitespace-nowrap"
             >
-              {isSubmitting ? 'Settling...' : 'Settle All & Mark Left'}
+              {isSubmitting ? 'Settling...' : 'Settle & Mark Left'}
             </Button>
           </div>
         </form>
@@ -5752,10 +6234,10 @@ export function AccountantFees() {
       <AppModal
         isOpen={!!trashGroupTarget}
         onClose={() => setTrashGroupTarget(null)}
-        title="Select Fee Challan to Move to Trash"
+        title="Select Challan to Trash"
         subtitle={
           trashGroupTarget
-            ? `${trashGroupTarget.studentName} has ${trashGroupTarget.recordCount} separate fee head records`
+            ? `${trashGroupTarget.studentName} • ${trashGroupTarget.recordCount} heads`
             : ''
         }
         maxWidth="md"
@@ -5770,11 +6252,11 @@ export function AccountantFees() {
                   className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between gap-3 text-xs"
                 >
                   <div className="min-w-0">
-                    <p className="font-bold text-slate-900 dark:text-white">
-                      {headLabel} Fee &bull; {rec.month} {rec.year}
+                    <p className="font-bold text-slate-900 dark:text-white truncate">
+                      {headLabel} &bull; {rec.month} {rec.year}
                     </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
-                      {rec.voucherNo || rec.id.slice(0, 8)} &bull; Total Rs {sanitizeMoney(rec.totalFee).toLocaleString()} &bull; Paid Rs {resolveReceivedAmount(rec).toLocaleString()}
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5 truncate">
+                      {rec.voucherNo || rec.id.slice(0, 8)} &bull; Rs {sanitizeMoney(rec.totalFee).toLocaleString()} &bull; Paid {resolveReceivedAmount(rec).toLocaleString()}
                     </p>
                   </div>
                   <Button
@@ -5785,7 +6267,7 @@ export function AccountantFees() {
                       setTrashGroupTarget(null);
                       setTrashTargetFee(rec);
                     }}
-                    className="min-h-[38px] px-3 rounded-xl border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-semibold shrink-0"
+                    className="min-h-[44px] sm:min-h-[38px] px-3 rounded-xl border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-semibold shrink-0"
                   >
                     <Trash2 className="h-3.5 w-3.5 mr-1" /> Select
                   </Button>
@@ -5797,7 +6279,7 @@ export function AccountantFees() {
                 type="button"
                 variant="outline"
                 onClick={() => setTrashGroupTarget(null)}
-                className="min-h-[40px] px-4 rounded-xl text-xs font-semibold"
+                className="min-h-[44px] sm:min-h-[40px] w-full sm:w-auto px-4 rounded-xl text-xs font-semibold"
               >
                 Cancel
               </Button>
@@ -5813,51 +6295,75 @@ export function AccountantFees() {
           setTrashTargetFee(null);
           setConfirmPaidDelete(false);
         }}
-        title="Move Fee Challan to Trash?"
-        subtitle="Soft-deleted challans can be restored anytime from the Trash Audit view"
+        title="Move Challan to Trash?"
+        subtitle="Restorable from Trash."
         maxWidth="sm"
       >
         {trashTargetFee && (
           <div className="space-y-4">
             <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1.5 text-xs">
               <div className="flex flex-wrap justify-between gap-2">
-                <span className="text-slate-500 dark:text-slate-400">Student:</span>
+                <span className="text-slate-500 dark:text-slate-400">Student</span>
                 <span className="font-bold text-slate-900 dark:text-white text-right">{trashTargetFee.studentName}</span>
               </div>
               <div className="flex flex-wrap justify-between gap-2">
-                <span className="text-slate-500 dark:text-slate-400">Period / Voucher:</span>
+                <span className="text-slate-500 dark:text-slate-400">Voucher</span>
                 <span className="font-mono font-semibold text-slate-800 dark:text-slate-200 text-right">
                   {trashTargetFee.month} {trashTargetFee.year} ({trashTargetFee.voucherNo || trashTargetFee.id.slice(0, 8)})
                 </span>
               </div>
               <div className="flex flex-wrap justify-between gap-2">
-                <span className="text-slate-500 dark:text-slate-400">Total Fee / Balance:</span>
+                <span className="text-slate-500 dark:text-slate-400">Total / Due</span>
                 <span className="font-extrabold text-rose-600 dark:text-rose-400 text-right tabular-nums">
                   Rs {Number(trashTargetFee.totalFee || 0).toLocaleString()} (Due: Rs {Number(trashTargetFee.balance || 0).toLocaleString()})
                 </span>
               </div>
             </div>
 
-            {sanitizeMoney(trashTargetFee.paid) > 0 && (
-              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-2 text-xs text-amber-900 dark:text-amber-200">
-                <div className="flex items-start gap-2">
-                  <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                  <span>
-                    <strong>Warning:</strong> This voucher already has{' '}
-                    <strong>Rs {Number(trashTargetFee.paid || 0).toLocaleString()}</strong> collected. Moving it to Trash will reverse its posted GL journal.
-                  </span>
+            {(() => {
+              const trashPaidAmt = roundMoney(resolveReceivedAmount(trashTargetFee));
+              const trashHasAppliedAdv =
+                (trashTargetFee.payments || []).some((p) => p.method === 'advance') ||
+                (trashTargetFee.description || '').toLowerCase().includes('[applied') ||
+                Boolean(trashTargetFee.appliedToFeeIds?.length);
+              const trashHasRefunds =
+                (trashTargetFee.payments || []).some((p) => Number(p.amount) < 0) ||
+                (trashTargetFee.description || '').toLowerCase().includes('[refund');
+              if (trashPaidAmt <= 0 && !trashHasAppliedAdv && !trashHasRefunds) return null;
+              return (
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-2 text-xs text-amber-900 dark:text-amber-200">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      {trashPaidAmt > 0 && (
+                        <p>
+                          <strong>Rs {trashPaidAmt.toLocaleString()}</strong> collected — GL journal will reverse.
+                        </p>
+                      )}
+                      {trashHasAppliedAdv && (
+                        <p>
+                          <strong>Advance linked</strong> — verify linked invoices.
+                        </p>
+                      )}
+                      {trashHasRefunds && (
+                        <p>
+                          <strong>Refund entries</strong> present — verify reconciliation.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <label className="flex items-center gap-2.5 min-h-[44px] cursor-pointer font-semibold pt-1">
+                    <input
+                      type="checkbox"
+                      checked={confirmPaidDelete}
+                      onChange={(e) => setConfirmPaidDelete(e.target.checked)}
+                      className="h-4 w-4 rounded border-amber-400 shrink-0"
+                    />
+                    <span>Confirm moving paid/linked voucher to Trash</span>
+                  </label>
                 </div>
-                <label className="flex items-center gap-2.5 min-h-[44px] cursor-pointer font-semibold pt-1">
-                  <input
-                    type="checkbox"
-                    checked={confirmPaidDelete}
-                    onChange={(e) => setConfirmPaidDelete(e.target.checked)}
-                    className="h-4 w-4 rounded border-amber-400 shrink-0"
-                  />
-                  <span>I confirm moving this paid voucher to Trash</span>
-                </label>
-              </div>
-            )}
+              );
+            })()}
 
             <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
               <Button
@@ -5873,7 +6379,16 @@ export function AccountantFees() {
               </Button>
               <Button
                 type="button"
-                disabled={isDeletingFee || (sanitizeMoney(trashTargetFee.paid) > 0 && !confirmPaidDelete)}
+                disabled={
+                  isDeletingFee ||
+                  ((roundMoney(resolveReceivedAmount(trashTargetFee)) > 0 ||
+                    (trashTargetFee.payments || []).some((p) => p.method === 'advance') ||
+                    (trashTargetFee.description || '').toLowerCase().includes('[applied') ||
+                    Boolean(trashTargetFee.appliedToFeeIds?.length) ||
+                    (trashTargetFee.payments || []).some((p) => Number(p.amount) < 0) ||
+                    (trashTargetFee.description || '').toLowerCase().includes('[refund')) &&
+                    !confirmPaidDelete)
+                }
                 onClick={handleConfirmSoftDelete}
                 className="min-h-[44px] w-full sm:w-auto px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
               >

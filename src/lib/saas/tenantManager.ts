@@ -1273,6 +1273,88 @@ export async function updateActiveTenantIdentity(patch: {
   return updated;
 }
 
+export async function updateActiveTenantFinanceLaunch(
+  financeLaunch: Record<string, unknown>
+): Promise<SaaSTenant> {
+  const actor = assertTenantSelfWriteRoleOrHeadless(
+    ['admin', 'principal', 'superadmin'],
+    'update finance launch schedule'
+  );
+  const activeId =
+    actor?.role && actor.role !== 'superadmin' && actor.tenantId
+      ? normalizeTenantId(actor.tenantId)
+      : getActiveTenantId();
+
+  const nowIso = new Date().toISOString();
+  const rawPrevCache = readJsonCache<SaaSTenant[] | null>(TENANTS_CACHE_KEY, null);
+  const cached = rawPrevCache || [getDefaultTenantRecord(DEFAULT_TENANT_ID)];
+  const existing = cached.find((t) => normalizeTenantId(t.id) === activeId);
+  const base = existing || getTenantRecordById(activeId);
+
+  const nextMetadata: Record<string, unknown> = {
+    ...(base.metadata && typeof base.metadata === 'object' ? base.metadata : {}),
+    financeLaunch,
+  };
+
+  const updated: SaaSTenant = {
+    ...base,
+    id: activeId,
+    metadata: nextMetadata,
+    updatedAt: nowIso,
+  };
+
+  const nextCache = existing
+    ? cached.map((t) => (normalizeTenantId(t.id) === activeId ? updated : t))
+    : [...cached, updated];
+  writeJsonCache(TENANTS_CACHE_KEY, nextCache);
+
+  const rollbackCache = () => {
+    if (rawPrevCache === null) {
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.removeItem(TENANTS_CACHE_KEY);
+        } catch {
+          /* ignore */
+        }
+      }
+    } else {
+      writeJsonCache(TENANTS_CACHE_KEY, rawPrevCache);
+    }
+  };
+
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      const { data, error } = await client
+        .from('saas_tenants')
+        .update({
+          metadata: nextMetadata,
+          updated_at: nowIso,
+        })
+        .eq('id', activeId)
+        .select()
+        .single();
+      if (error) {
+        rollbackCache();
+        throw new Error(error.message || 'Failed to save fee cycle settings to Supabase.');
+      }
+      if (data) {
+        const mapped = tenantFromRow(data);
+        writeJsonCache(
+          TENANTS_CACHE_KEY,
+          nextCache.map((t) => (normalizeTenantId(t.id) === mapped.id ? mapped : t))
+        );
+        return mapped;
+      }
+    } catch (err) {
+      rollbackCache();
+      throw err instanceof Error ? err : new Error('Failed to save fee cycle settings.');
+    }
+  }
+
+  return updated;
+}
+
 export async function updateActiveTenantMetadata(
   patch: Record<string, unknown>
 ): Promise<SaaSTenant> {

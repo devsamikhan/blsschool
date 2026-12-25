@@ -247,13 +247,13 @@ describe('Unified Finance Engine, SaaS Isolation & 32 Bounded AI Agents', () => 
       const feb2027 = new Date('2027-02-28T10:00:00Z');
       const mar2027 = new Date('2027-03-01T10:00:00Z');
 
-      expect(generateNextRegNo([], 'Class 5', nov2026)).toBe('BLS-25-0001');
-      expect(generateNextRegNo([], 'PG', nov2026)).toBe('BLS-2PG-0001');
-      expect(generateNextRegNo([], 'Nursery', feb2027)).toBe('BLS-2Nursery-0001');
-      expect(generateNextRegNo([], 'Class 5', mar2027)).toBe('BLS-35-0001');
+      expect(generateNextRegNo([], 'Class 5', nov2026)).toBe('BLS-27-0001');
+      expect(generateNextRegNo([], 'PG', nov2026)).toBe('BLS-27-0001');
+      expect(generateNextRegNo([], 'Nursery', feb2027)).toBe('BLS-27-0001');
+      expect(generateNextRegNo([], 'Class 5', mar2027)).toBe('BLS-27-0001');
 
       const regNo = generateNextRegNo([], '9th (A)', nov2026);
-      expect(regNo).toBe('BLS-29-0001');
+      expect(regNo).toBe('BLS-27-0001');
 
       const res = await admitStudentWithInitialFees({
         regNo,
@@ -315,6 +315,17 @@ describe('Unified Finance Engine, SaaS Isolation & 32 Bounded AI Agents', () => 
     });
 
     it('enforces immutable attendance lock after submit and delivers parent absentee notifications', async () => {
+      const tenant = 'bls-esakhel-main';
+      const currentUsers = reactiveStore.getCollection<User>('users', tenant);
+      reactiveStore.setCollection(
+        'users',
+        [
+          ...currentUsers.filter((u) => u.id !== 'stu-1' && u.id !== 'stu-2'),
+          { id: 'stu-1', name: 'Ali', role: 'student', status: 'active', classId: 'cls-5a', regNo: 'BLS-25-0001', schoolId: 'BLS-25-0001', tenantId: tenant } as User,
+          { id: 'stu-2', name: 'Zara', role: 'student', status: 'active', classId: 'cls-5a', regNo: 'BLS-25-0002', schoolId: 'BLS-25-0002', tenantId: tenant } as User,
+        ],
+        tenant
+      );
       const savedAttendance = await createAttendance({
         classId: 'cls-5a',
         className: 'Class 5',

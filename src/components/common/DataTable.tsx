@@ -159,7 +159,7 @@ export function DataTable<T extends object>({
 
   const handleExportCSV = () => {
     if (sortedData.length === 0) {
-      toast.error('No records available to export');
+      toast.error('No records to export');
       return;
     }
     const headers = columns.map((c) => escapeCsvCell(String(c.header))).join(',');
@@ -188,7 +188,7 @@ export function DataTable<T extends object>({
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
-    toast.success(`${exportFilename}.csv downloaded successfully!`);
+    toast.success(`${exportFilename}.csv downloaded`);
   };
 
   const renderCellContent = (col: Column<T>, row: T) =>
@@ -442,10 +442,18 @@ export function DataTable<T extends object>({
         {/* Pagination Bar */}
         <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-4 sm:px-5 py-3 bg-slate-50/50 dark:bg-slate-800/30 border-t border-slate-200 dark:border-slate-800">
           <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5 text-xs text-slate-600 dark:text-slate-400">
-            <span className="text-center sm:text-left">
-              Showing <span className="font-semibold text-slate-800 dark:text-slate-200">{sortedData.length === 0 ? 0 : (safePage - 1) * currentPageSize + 1}</span> to{' '}
-              <span className="font-semibold text-slate-800 dark:text-slate-200">{Math.min(safePage * currentPageSize, sortedData.length)}</span> of{' '}
-              <span className="font-semibold text-slate-800 dark:text-slate-200">{sortedData.length}</span> entries
+            <span className="text-center sm:text-left tabular-nums">
+              <span className="hidden sm:inline">Showing </span>
+              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                {sortedData.length === 0 ? 0 : (safePage - 1) * currentPageSize + 1}
+              </span>
+              –
+              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                {Math.min(safePage * currentPageSize, sortedData.length)}
+              </span>{' '}
+              of{' '}
+              <span className="font-semibold text-slate-800 dark:text-slate-200">{sortedData.length}</span>
+              <span className="hidden sm:inline"> entries</span>
             </span>
             <label className="inline-flex items-center gap-1.5">
               <span className="sr-only">Rows per page</span>
@@ -456,7 +464,7 @@ export function DataTable<T extends object>({
                   setCurrentPageSize(Number(e.target.value));
                   setCurrentPage(1);
                 }}
-                className="h-9 min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="h-10 sm:h-9 min-h-[40px] sm:min-h-[36px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 text-xs font-semibold text-slate-700 dark:text-slate-200 tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500"
               >
                 {pageSizeOptions.map((opt) => (
                   <option key={opt} value={opt}>
@@ -479,7 +487,7 @@ export function DataTable<T extends object>({
             >
               <ChevronLeft className="h-4 w-4" />
             </Button>
-            <span className="text-xs font-semibold px-2 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+            <span className="text-xs font-semibold px-2 text-slate-700 dark:text-slate-300 whitespace-nowrap tabular-nums">
               Page {safePage} of {totalPages}
             </span>
             <Button

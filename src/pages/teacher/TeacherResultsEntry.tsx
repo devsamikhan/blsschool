@@ -1,23 +1,24 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
-import { User, Class, ExamResult } from '../../types';
+import { User, Class, ExamResult, AttendanceRecord } from '../../types';
 import {
   getTeacherClasses,
   getAllClasses,
   getAllUsers,
   getAllExamResults,
+  getAllAttendance,
   createExamResult,
   updateExamResult,
-  createParentNotification,
 } from '../../lib/api';
+import { autoGrade, autoStanding } from '@/lib/grading';
 import { BLS_OFFICIAL_SUBJECTS } from '../../lib/constants';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 import { Label } from '../../components/ui/label';
 import { SearchBar } from '@/components/common/SearchBar';
 import { smartSearchFilter } from '@/lib/search/smartSearch';
-import { Save, ArrowLeft, Trophy, Loader2 } from 'lucide-react';
+import { Save, ArrowLeft, Trophy, Loader2, Lock } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { cn } from '../../lib/utils';
@@ -34,6 +35,7 @@ export default function TeacherResultsEntry() {
   const [students, setStudents] = useState<User[]>([]);
   const [candidateSearch, setCandidateSearch] = useState<string>('');
   const [existingResults, setExistingResults] = useState<ExamResult[]>([]);
+  const [approvedAttendance, setApprovedAttendance] = useState<AttendanceRecord[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
@@ -94,10 +96,11 @@ export default function TeacherResultsEntry() {
   const fetchData = useCallback(async () => {
     if (!user) return;
     try {
-      const [tClasses, allClasses, allResults] = await Promise.all([
+      const [tClasses, allClasses, allResults, allAttendance] = await Promise.all([
         getTeacherClasses(user.id),
         getAllClasses(),
         getAllExamResults(),
+        getAllAttendance().catch(() => [] as AttendanceRecord[]),
       ]);
 
       const mapped = tClasses.map(tc => {
@@ -107,6 +110,11 @@ export default function TeacherResultsEntry() {
 
       setAssignedClasses(mapped);
       setExistingResults(allResults);
+      setApprovedAttendance(
+        allAttendance.filter(
+          (rec) => rec.classId !== '__TEACHER_ATTENDANCE__' && rec.approvalStatus === 'approved'
+        )
+      );
     } catch {
       toast.error('Failed to load data');
     } finally {
@@ -185,11 +193,17 @@ export default function TeacherResultsEntry() {
 
     setIsSaving(true);
     try {
-      const [allUsers, allResults] = await Promise.all([
+      const [allUsers, allResults, allAttendance] = await Promise.all([
         getAllUsers(),
         getAllExamResults(),
+        getAllAttendance().catch(() => [] as AttendanceRecord[]),
       ]);
       setExistingResults(allResults);
+      setApprovedAttendance(
+        allAttendance.filter(
+          (rec) => rec.classId !== '__TEACHER_ATTENDANCE__' && rec.approvalStatus === 'approved'
+        )
+      );
       const filtered = allUsers.filter(
         (u) => u.role === 'student' && u.status === 'active' && u.classId === classId
       );
@@ -198,6 +212,7 @@ export default function TeacherResultsEntry() {
     } catch {
       toast.error('Failed to load students');
     } finally {
+      setIsSaving(false);
       setIsLoading(false);
     }
   };
@@ -207,16 +222,46 @@ export default function TeacherResultsEntry() {
     setMarksData(buildInitialMarks(students, selectedSubject, session, existingResults, defaultTotalMarks));
   }, [selectedClass, selectedSubject, session, students, existingResults, buildInitialMarks, defaultTotalMarks]);
 
-  const calculateGrade = (obtained: number, total: number) => {
-    if (total <= 0) return 'F';
-    const p = (obtained / total) * 100;
-    if (p >= 90) return 'A+';
-    if (p >= 80) return 'A';
-    if (p >= 70) return 'B';
-    if (p >= 60) return 'C';
-    if (p >= 50) return 'D';
-    return 'F';
-  };
+  const computeStudentApprovedAttendance = useCallback(
+    (studentId: string): { percent: number; hasRecords: boolean } => {
+      const byDate = new Map<string, 'present' | 'absent' | 'late' | 'leave'>();
+      for (const rec of approvedAttendance) {
+        if (!rec?.date || rec.approvalStatus !== 'approved') continue;
+        const entry = rec.records?.find((r) => r.studentId === studentId);
+        if (!entry) continue;
+        byDate.set(rec.date, entry.status);
+      }
+      const total = byDate.size;
+      if (total === 0) return { percent: 0, hasRecords: false };
+      let attended = 0;
+      for (const status of byDate.values()) {
+        if (status === 'present' || status === 'late') attended += 1;
+      }
+      return { percent: Math.round((attended / total) * 100), hasRecords: true };
+    },
+    [approvedAttendance]
+  );
+
+  const publishedStudentIds = useMemo(() => {
+    const normalizedSession = session.trim().toLowerCase();
+    const set = new Set<string>();
+    for (const r of existingResults) {
+      if (
+        r.isPublished === true &&
+        r.classId === selectedClass &&
+        r.session.trim().toLowerCase() === normalizedSession
+      ) {
+        set.add(r.studentId);
+      }
+    }
+    return set;
+  }, [existingResults, selectedClass, session]);
+
+  const hasAnyPublishedForSession = publishedStudentIds.size > 0;
+  const allStudentsPublished =
+    students.length > 0 && students.every((s) => publishedStudentIds.has(s.id));
+
+  const calculateGrade = (obtained: number, total: number) => autoGrade(obtained, total);
 
   const handleDefaultTotalChange = (value: string) => {
     setDefaultTotalMarks(value);
@@ -224,6 +269,10 @@ export default function TeacherResultsEntry() {
     setMarksData((prev) => {
       const next: typeof prev = {};
       Object.entries(prev).forEach(([sid, entry]) => {
+        if (publishedStudentIds.has(sid)) {
+          next[sid] = entry;
+          return;
+        }
         const hasObtained = entry.obtained.trim() !== '';
         const obs = parseFloat(entry.obtained) || 0;
         next[sid] = {
@@ -246,6 +295,7 @@ export default function TeacherResultsEntry() {
   }, [students, candidateSearch]);
 
   const handleMarkChange = (studentId: string, field: string, value: string) => {
+    if (publishedStudentIds.has(studentId)) return;
     setMarksData(prev => {
       const current = prev[studentId] || { obtained: '', total: defaultTotalMarks || '100', grade: '-', remarks: '' };
       const updated = { ...current, [field]: value };
@@ -271,12 +321,18 @@ export default function TeacherResultsEntry() {
     }
 
     const enteredStudents = students.filter((s) => {
+      if (publishedStudentIds.has(s.id)) return false;
       const val = marksData[s.id]?.obtained;
       return val !== undefined && val.trim() !== '' && !isNaN(Number(val));
     });
 
+    if (allStudentsPublished) {
+      toast.error('Published by Principal — edits locked.');
+      return;
+    }
+
     if (enteredStudents.length === 0) {
-      toast.error('Please enter marks for at least one student before submitting.');
+      toast.error('Please enter marks for at least one unpublished student before submitting.');
       return;
     }
 
@@ -296,10 +352,6 @@ export default function TeacherResultsEntry() {
 
     setIsSaving(true);
     try {
-      const clsObj = assignedClasses.find((c) => c.id === selectedClass);
-      const clsLabel = clsObj
-        ? `${clsObj.name}${clsObj.section ? ` (${clsObj.section})` : ''}`
-        : undefined;
       const normalizedSession = cleanSession.toLowerCase();
       const normalizedSubject = selectedSubject.trim().toLowerCase();
 
@@ -307,7 +359,8 @@ export default function TeacherResultsEntry() {
         const data = marksData[student.id];
         const obt = parseFloat(data.obtained);
         const tot = parseFloat(data.total) || 100;
-        const grade = calculateGrade(obt, tot);
+        const grade = autoGrade(obt, tot);
+        const attendanceCalc = computeStudentApprovedAttendance(student.id);
 
         const subjectExam = {
           subject: selectedSubject,
@@ -319,6 +372,10 @@ export default function TeacherResultsEntry() {
         const existing = existingResults.find(
           (r) => r.studentId === student.id && r.session.trim().toLowerCase() === normalizedSession
         );
+
+        if (existing?.isPublished === true) {
+          throw new Error(`Results for ${student.name} are already published by Principal and locked.`);
+        }
 
         if (existing) {
           const existingExams = Array.isArray(existing.exams) ? existing.exams : [];
@@ -333,52 +390,42 @@ export default function TeacherResultsEntry() {
 
           const aggObt = mergedExams.reduce((sum, ex) => sum + (Number(ex.obtainedMarks) || 0), 0);
           const aggTot = mergedExams.reduce((sum, ex) => sum + (Number(ex.totalMarks) || 0), 0);
-          const standing: ExamResult['standing'] =
-            aggTot > 0 && aggObt / aggTot >= 0.4 ? 'PROMOTED' : 'HELD';
+          const pct = aggTot > 0 ? (aggObt / aggTot) * 100 : 0;
+          const standing: ExamResult['standing'] = autoStanding(pct);
 
           await updateExamResult(existing.id, {
             classId: selectedClass,
             session: cleanSession,
             exams: mergedExams,
+            attendance: attendanceCalc.percent,
             standing,
+            isPublished: false,
             remarks: data.remarks?.trim() || existing.remarks || 'Performance recorded.',
           });
         } else {
+          const pct = tot > 0 ? (obt / tot) * 100 : 0;
           const payload: Omit<ExamResult, 'id'> = {
             studentId: student.id,
             classId: selectedClass,
             session: cleanSession,
             exams: [subjectExam],
-            attendance: 95,
+            attendance: attendanceCalc.percent,
             rank: 'N/A',
-            standing: tot > 0 && obt / tot >= 0.4 ? 'PROMOTED' : 'HELD',
+            standing: autoStanding(pct),
             remarks: data.remarks?.trim() || 'Performance recorded.',
+            isPublished: false,
             createdAt: new Date().toISOString(),
           };
           await createExamResult(payload);
         }
-
-        await createParentNotification({
-          studentId: student.id,
-          studentName: student.name,
-          studentRegNo: student.regNo,
-          classId: selectedClass,
-          className: clsLabel,
-          title: `Exam Result Updated: ${selectedSubject}`,
-          message: `${cleanSession} — ${selectedSubject}: ${obt}/${tot} (${grade}).${
-            data.remarks?.trim() ? ` Remarks: ${data.remarks.trim()}` : ''
-          }`,
-          type: 'result',
-          senderName: user?.name || 'Teacher',
-          senderRole: 'teacher',
-          channel: 'push',
-          isRead: false,
-          createdAt: new Date().toISOString(),
-        });
+        // IMPORTANT: Do NOT send parent result notifications on teacher draft save.
+        // Parents are strictly excluded until Principal publishes the result (isPublished: true).
       });
 
       await Promise.all(promises);
-      toast.success(`Saved ${enteredStudents.length} student result(s) for ${selectedSubject}!`);
+      toast.success(
+        `Saved ${enteredStudents.length} unpublished draft result(s) for ${selectedSubject}. Waiting for Principal review & publish.`
+      );
       navigate('/teacher/dashboard');
     } catch {
       toast.error('Failed to submit results');
@@ -491,7 +538,7 @@ export default function TeacherResultsEntry() {
               )}
               <Button
                 onClick={handleSaveResults}
-                disabled={isLoading || isSaving || students.length === 0}
+                disabled={isLoading || isSaving || students.length === 0 || allStudentsPublished}
                 className="hidden md:inline-flex font-semibold text-sm px-6 min-h-[44px] rounded-xl shrink-0"
               >
                 {isSaving ? (
@@ -506,6 +553,21 @@ export default function TeacherResultsEntry() {
               </Button>
             </div>
           </div>
+
+          {/* Read-Only Published Results Banner */}
+          {hasAnyPublishedForSession && (
+            <div className="mx-4 sm:mx-6 mt-4 p-3.5 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+              <Lock className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <p className="font-bold">Published by Principal — edits locked</p>
+                <p className="text-[11px] opacity-90">
+                  {allStudentsPublished
+                    ? `All ${publishedStudentIds.size} student result(s) in "${session.trim()}" have been published and are strictly read-only.`
+                    : `${publishedStudentIds.size} of ${students.length} student result(s) in "${session.trim()}" are published and locked.`}
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* Candidate Search Bar (preserves unsaved marks in hidden rows) */}
           {students.length > 0 && (
@@ -559,17 +621,26 @@ export default function TeacherResultsEntry() {
                 };
                 const rollLabel = s.regNo || s.schoolId || 'STU-ID';
                 const isLast = index >= filteredStudents.length - 1;
+                const isRowPublished = publishedStudentIds.has(s.id);
+                const attInfo = computeStudentApprovedAttendance(s.id);
 
                 return (
-                  <div key={s.id} className="p-4 space-y-3 bg-white dark:bg-slate-900">
+                  <div key={s.id} className={cn('p-4 space-y-3 bg-white dark:bg-slate-900', isRowPublished && 'bg-amber-50/30 dark:bg-amber-950/10')}>
                     {/* Student Header + Auto Grade Badge */}
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 flex-1">
-                        <div className="text-sm font-bold text-slate-900 dark:text-white break-words">
-                          {s.name}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-sm font-bold text-slate-900 dark:text-white break-words">
+                            {s.name}
+                          </span>
+                          {isRowPublished && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 border border-amber-200 dark:border-amber-800">
+                              <Lock className="h-2.5 w-2.5" /> Published
+                            </span>
+                          )}
                         </div>
                         <div className="text-xs text-slate-500 dark:text-slate-400 font-mono mt-0.5 break-all">
-                          ID: {rollLabel}
+                          ID: {rollLabel} &bull; Att: {attInfo.hasRecords ? `${attInfo.percent}%` : 'N/A'}
                         </div>
                       </div>
                       <div className="flex flex-col items-center shrink-0">
@@ -602,6 +673,7 @@ export default function TeacherResultsEntry() {
                           inputMode="decimal"
                           enterKeyHint={isLast ? 'done' : 'next'}
                           min={0}
+                          disabled={isRowPublished}
                           value={rowData.obtained}
                           onChange={(e) => handleMarkChange(s.id, 'obtained', e.target.value)}
                           onKeyDown={(e) => {
@@ -628,6 +700,7 @@ export default function TeacherResultsEntry() {
                           inputMode="decimal"
                           tabIndex={-1}
                           min={1}
+                          disabled={isRowPublished}
                           value={rowData.total}
                           onChange={(e) => handleMarkChange(s.id, 'total', e.target.value)}
                           className="min-h-[44px] w-full text-center text-base not-italic font-semibold rounded-xl opacity-85 scroll-mb-32 scroll-mt-20"
@@ -642,6 +715,7 @@ export default function TeacherResultsEntry() {
                         Remarks
                       </Label>
                       <Input
+                        disabled={isRowPublished}
                         value={rowData.remarks}
                         onChange={(e) => handleMarkChange(s.id, 'remarks', e.target.value)}
                         className="min-h-[44px] w-full text-base not-italic rounded-xl scroll-mb-32 scroll-mt-20"
@@ -666,7 +740,7 @@ export default function TeacherResultsEntry() {
             >
               <Button
                 onClick={handleSaveResults}
-                disabled={isLoading || isSaving || students.length === 0}
+                disabled={isLoading || isSaving || students.length === 0 || allStudentsPublished}
                 className="font-semibold text-sm w-full min-h-[44px] rounded-xl"
               >
                 {isSaving ? (
@@ -718,11 +792,23 @@ export default function TeacherResultsEntry() {
                     </td>
                   </tr>
                 ) : (
-                  filteredStudents.map((s, index) => (
-                    <tr key={s.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors">
+                  filteredStudents.map((s, index) => {
+                    const isRowPublished = publishedStudentIds.has(s.id);
+                    const attInfo = computeStudentApprovedAttendance(s.id);
+                    return (
+                    <tr key={s.id} className={cn('hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors', isRowPublished && 'bg-amber-50/30 dark:bg-amber-950/10')}>
                       <td className="px-6 py-5">
-                        <div className="text-sm font-semibold text-slate-900 dark:text-white">{s.name}</div>
-                        <div className="lms-meta">ID: {s.regNo || s.schoolId}</div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-semibold text-slate-900 dark:text-white">{s.name}</span>
+                          {isRowPublished && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 border border-amber-200 dark:border-amber-800">
+                              <Lock className="h-2.5 w-2.5" /> Published
+                            </span>
+                          )}
+                        </div>
+                        <div className="lms-meta">
+                          ID: {s.regNo || s.schoolId} &bull; Att: {attInfo.hasRecords ? `${attInfo.percent}%` : 'N/A'}
+                        </div>
                       </td>
                       <td className="px-8 py-6 text-center">
                         <Input
@@ -733,6 +819,7 @@ export default function TeacherResultsEntry() {
                           inputMode="decimal"
                           enterKeyHint={index < filteredStudents.length - 1 ? 'next' : 'done'}
                           min={0}
+                          disabled={isRowPublished}
                           value={marksData[s.id]?.obtained ?? ''}
                           onChange={(e) => handleMarkChange(s.id, 'obtained', e.target.value)}
                           onKeyDown={(e) => {
@@ -754,6 +841,7 @@ export default function TeacherResultsEntry() {
                           inputMode="decimal"
                           tabIndex={-1}
                           min={1}
+                          disabled={isRowPublished}
                           value={marksData[s.id]?.total ?? (defaultTotalMarks || '100')}
                           onChange={(e) => handleMarkChange(s.id, 'total', e.target.value)}
                           className="w-24 mx-auto text-center not-italic opacity-70"
@@ -771,6 +859,7 @@ export default function TeacherResultsEntry() {
                       </td>
                       <td className="px-8 py-6">
                         <Input
+                          disabled={isRowPublished}
                           value={marksData[s.id]?.remarks ?? ''}
                           onChange={(e) => handleMarkChange(s.id, 'remarks', e.target.value)}
                           className="min-w-[200px] not-italic"
@@ -778,7 +867,8 @@ export default function TeacherResultsEntry() {
                         />
                       </td>
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>

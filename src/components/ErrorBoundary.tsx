@@ -32,27 +32,31 @@ export class ErrorBoundary extends Component<Props, State> {
   public render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen flex items-center justify-center bg-slate-950 p-6 text-white text-center">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl p-8 max-w-md w-full shadow-2xl space-y-5 animate-in zoom-in-95 duration-200">
-            <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center mx-auto">
-              <ShieldAlert className="h-7 w-7" />
+        <div className="min-h-[100dvh] flex items-center justify-center bg-slate-50 dark:bg-slate-950 p-4 sm:p-6 text-slate-900 dark:text-white text-center">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 max-w-md w-full min-w-0 shadow-xl space-y-5 animate-in zoom-in-95 duration-200">
+            <div className="w-12 h-12 rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/20 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto shrink-0">
+              <ShieldAlert className="h-6 w-6" />
             </div>
-            <div>
-              <h2 className="text-xl font-bold tracking-tight text-white">Temporary Rendering Issue</h2>
-              <p className="text-slate-400 text-xs mt-1 leading-relaxed">
-                The application encountered a transient state glitch. Click below to refresh and restore your view.
+            <div className="min-w-0 space-y-1">
+              <h2 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+                Something went wrong
+              </h2>
+              <p className="text-slate-600 dark:text-slate-400 text-xs sm:text-sm leading-relaxed">
+                Reload the page to continue.
               </p>
             </div>
-            {this.state.error && (
-              <div className="bg-slate-950/80 border border-white/5 p-3 rounded-xl text-[11px] font-mono text-amber-300/80 text-left overflow-x-auto max-h-24">
+            {this.state.error?.message && (
+              <div className="bg-slate-100 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 p-3 rounded-xl text-[11px] font-mono text-amber-800 dark:text-amber-300/90 text-left overflow-x-auto max-h-24 break-words">
                 {this.state.error.message}
               </div>
             )}
             <button
+              type="button"
               onClick={this.handleReset}
-              className="w-full h-11 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/20 transition-all active:scale-95"
+              className="w-full min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-sm transition-colors active:scale-[0.99] focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900"
             >
-              <RotateCcw className="h-4 w-4" /> Refresh & Recover Page
+              <RotateCcw className="h-4 w-4 shrink-0" />
+              <span>Reload Page</span>
             </button>
           </div>
         </div>

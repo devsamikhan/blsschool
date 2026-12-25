@@ -187,11 +187,11 @@ export function ClassManagement() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!resolvedClassName) {
-      toast.error('Please enter a valid class name.');
+      toast.error('Enter a class name.');
       return;
     }
     if (duplicateClassExists) {
-      toast.error(`Class ${resolvedClassName} (${formData.section}) already exists in this campus.`);
+      toast.error(`${resolvedClassName} (${formData.section}) already exists.`);
       return;
     }
     const parsedMax = Number(formData.maxStudents);
@@ -200,9 +200,7 @@ export function ClassManagement() {
       parsedMax < MIN_CLASS_CAPACITY ||
       parsedMax > MAX_CLASS_CAPACITY
     ) {
-      toast.error(
-        `Maximum enrollment capacity must be a whole number between ${MIN_CLASS_CAPACITY} and ${MAX_CLASS_CAPACITY}.`
-      );
+      toast.error(`Capacity must be ${MIN_CLASS_CAPACITY}–${MAX_CLASS_CAPACITY}.`);
       return;
     }
     const parsedDueDay = Math.min(28, Math.max(1, parseInt(formData.dueDayOfMonth, 10) || 8));
@@ -222,14 +220,14 @@ export function ClassManagement() {
       setIsSaving(true);
       if (editingClass) {
         await updateClass(editingClass.id, payload);
-        toast.success(`Class ${resolvedClassName} (${formData.section}) updated successfully.`);
+        toast.success(`${resolvedClassName} (${formData.section}) updated.`);
       } else {
         const newClass = {
           ...payload,
           createdAt: new Date().toISOString(),
         } as Omit<Class, 'id'>;
         await createClass(newClass);
-        toast.success(`Class ${resolvedClassName} (${formData.section}) created successfully.`);
+        toast.success(`${resolvedClassName} (${formData.section}) created.`);
       }
       setIsModalOpen(false);
     } catch {
@@ -243,11 +241,11 @@ export function ClassManagement() {
     const activeStudentCount = users.filter((u) => u.role === 'student' && !u.isArchived && u.classId === cls.id).length;
     const archivedStudentCount = users.filter((u) => u.role === 'student' && u.isArchived && u.classId === cls.id).length;
     if (activeStudentCount > 0) {
-      toast.error(`Cannot delete class because it has ${activeStudentCount} active student(s) enrolled.`);
+      toast.error(`Cannot delete: ${activeStudentCount} active student(s) enrolled.`);
       return;
     }
     if (archivedStudentCount > 0) {
-      toast.error(`Cannot delete class because it has ${archivedStudentCount} archived student record(s) linked for historical integrity.`);
+      toast.error(`Cannot delete: ${archivedStudentCount} archived student(s) linked.`);
       return;
     }
     setConfirmLinkedDelete(false);
@@ -274,7 +272,7 @@ export function ClassManagement() {
       deleteImpact.examCount > 0 ||
       deleteImpact.homeworkCount > 0;
     if (hasLinkedHistory && !confirmLinkedDelete) {
-      toast.error('Please acknowledge the linked academic records warning before deleting.');
+      toast.error('Confirm the linked records warning first.');
       return;
     }
     try {
@@ -343,6 +341,32 @@ export function ClassManagement() {
     return map;
   }, [classes, users, teacherClasses]);
 
+  const studentCountByClassId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const u of users) {
+      if (u.role === 'student' && !u.isArchived && u.classId) {
+        map.set(u.classId, (map.get(u.classId) || 0) + 1);
+      }
+    }
+    return map;
+  }, [users]);
+
+  const classKpis = useMemo(() => {
+    let totalStudents = 0;
+    let totalCapacity = 0;
+    for (const cls of classes) {
+      totalStudents += studentCountByClassId.get(cls.id) || 0;
+      totalCapacity += cls.maxStudents || 30;
+    }
+    const occupancy = totalCapacity > 0 ? Math.min(100, Math.round((totalStudents / totalCapacity) * 100)) : 0;
+    return {
+      classCount: classes.length,
+      totalStudents,
+      totalCapacity,
+      occupancy,
+    };
+  }, [classes, studentCountByClassId]);
+
   const filteredClasses = useMemo(() => {
     if (!search.trim()) return classes;
     return classes.filter((cls) => {
@@ -376,45 +400,89 @@ export function ClassManagement() {
     !isPromoting;
 
   return (
-    <div className="space-y-6 pb-12">
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4">
-        <div className="min-w-0 flex-1">
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">Class Management</h1>
-          <p className="text-slate-500 dark:text-slate-400 font-medium text-xs sm:text-sm mt-1">Manage classes, capacities, and fee defaults.</p>
+    <div className="space-y-4 sm:space-y-5 pb-12 min-w-0">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 sm:gap-4">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight leading-tight">
+            Class Management
+          </h1>
         </div>
-        <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2 w-full xl:w-auto">
+        <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
           <Button
             variant="outline"
             onClick={() => openRolloverModal('promote')}
-            className="flex items-center justify-center gap-2 rounded-xl min-h-[44px] h-auto py-2 px-4 w-full sm:w-auto border-emerald-200 text-emerald-700 dark:border-emerald-800 dark:text-emerald-300 text-xs font-semibold"
+            className="flex-1 sm:flex-initial items-center justify-center gap-2 rounded-xl min-h-[44px] px-4 border-emerald-200 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-950/40 text-xs font-semibold"
           >
-            <ArrowRightLeft className="h-4 w-4 shrink-0" /> Session Rollover
+            <ArrowRightLeft className="h-4 w-4 shrink-0" />
+            <span className="whitespace-nowrap">Session Rollover</span>
           </Button>
           <Button
             onClick={() => handleOpenModal()}
-            className="flex items-center justify-center gap-2 rounded-xl min-h-[44px] h-auto py-2 px-6 w-full sm:w-auto bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm text-xs font-semibold"
+            className="flex-1 sm:flex-initial items-center justify-center gap-2 rounded-xl min-h-[44px] px-5 bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm text-xs font-semibold"
           >
-            <Plus className="h-4 w-4 shrink-0" /> Add Class
+            <Plus className="h-4 w-4 shrink-0" />
+            <span className="whitespace-nowrap">Add Class</span>
           </Button>
         </div>
       </div>
 
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm flex gap-4">
+      {/* KPI Summary */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-sm min-w-0">
+          <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <span className="truncate">Classes</span>
+            <BookOpen className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+          </div>
+          <div className="mt-1.5 text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tabular-nums">
+            {isLoading ? '—' : classKpis.classCount}
+          </div>
+        </div>
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-sm min-w-0">
+          <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <span className="truncate">Students</span>
+            <Users className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          </div>
+          <div className="mt-1.5 text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tabular-nums">
+            {isLoading ? '—' : classKpis.totalStudents}
+          </div>
+        </div>
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-sm min-w-0">
+          <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <span className="truncate">Capacity</span>
+            <GraduationCap className="h-4 w-4 text-violet-600 dark:text-violet-400 shrink-0" />
+          </div>
+          <div className="mt-1.5 text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tabular-nums">
+            {isLoading ? '—' : classKpis.totalCapacity}
+          </div>
+        </div>
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-sm min-w-0">
+          <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <span className="truncate">Occupancy</span>
+            <Tag className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
+          </div>
+          <div className="mt-1.5 text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tabular-nums">
+            {isLoading ? '—' : `${classKpis.occupancy}%`}
+          </div>
+        </div>
+      </div>
+
+      {/* Search Bar */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 sm:p-3.5 shadow-sm">
         <SearchBar
           value={search}
           onChange={setSearch}
-          placeholder="Search classes, sections, or teachers..."
+          placeholder="Search class or teacher..."
           ariaLabel="Search classes"
           enableShortcut
           showResultCount
           resultCount={filteredClasses.length}
           totalCount={classes.length}
-          className="flex-1 max-w-md"
+          className="w-full sm:max-w-md"
         />
       </div>
 
       {isLoading ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-6">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5 sm:gap-4">
           {[1, 2, 3, 4].map((i) => (
             <Skeleton key={i} className="h-52 rounded-2xl" />
           ))}
@@ -424,11 +492,11 @@ export function ClassManagement() {
           <EmptyState
             icon={BookOpen}
             topic="classes"
-            title={search ? 'No Matching Classes' : 'No Classes Created Yet'}
+            title={search ? 'No matching classes' : 'No classes yet'}
             description={
               search
-                ? `No classes match "${search}". Clear the search filter or add a new class.`
-                : 'Create your first classroom section to enroll students and assign faculty.'
+                ? `No results for "${search}".`
+                : 'Add a class to start enrolling students.'
             }
             action={
               search ? (
@@ -436,50 +504,50 @@ export function ClassManagement() {
                   Clear Search
                 </Button>
               ) : (
-                <Button onClick={() => handleOpenModal()} className="min-h-[44px] rounded-xl px-5 text-xs font-semibold">
-                  <Plus className="h-4 w-4 mr-1.5" /> Add First Class
+                <Button onClick={() => handleOpenModal()} className="min-h-[44px] rounded-xl px-5 text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white">
+                  <Plus className="h-4 w-4 mr-1.5" /> Add Class
                 </Button>
               )
             }
           />
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-6">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5 sm:gap-4">
           {filteredClasses.map((cls) => {
-            const studentCount = users.filter((u) => u.role === 'student' && !u.isArchived && u.classId === cls.id).length;
-            const progressPercentage = Math.min(100, Math.round((studentCount / (cls.maxStudents || 30)) * 100));
+            const studentCount = studentCountByClassId.get(cls.id) || 0;
+            const maxSeats = cls.maxStudents || 30;
+            const progressPercentage = Math.min(100, Math.round((studentCount / maxSeats) * 100));
             const alloc = classAllocationMap.get(cls.id) || { teacherNames: [], subjectCount: 0 };
             return (
-              <div key={cls.id} className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 overflow-hidden hover:shadow-md transition-shadow flex flex-col justify-between">
-                <div className="p-4 sm:p-5 space-y-3">
+              <div key={cls.id} className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 overflow-hidden hover:shadow-md hover:border-indigo-200 dark:hover:border-slate-700 transition-all flex flex-col justify-between min-w-0">
+                <div className="p-4 space-y-3">
                   <div className="flex justify-between items-start gap-2">
-                    <div className="min-w-0">
-                      <h3 className="text-xl font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-1.5">
-                        <span>{cls.name}</span>
+                    <div className="min-w-0 flex-1 pt-1">
+                      <h3 className="text-lg font-extrabold text-slate-900 dark:text-white flex flex-wrap items-center gap-1.5 leading-snug">
+                        <span className="truncate">{cls.name}</span>
                         {cls.section && (
-                          <span className="px-2 py-0.5 rounded-md text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800">
+                          <span className="px-2 py-0.5 rounded-md text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800">
                             {cls.section}
                           </span>
                         )}
                       </h3>
-                      <p className="text-xs text-slate-500 mt-1 dark:text-slate-400 tabular-nums">
-                        {cls.createdAt && !Number.isNaN(new Date(cls.createdAt).getTime()) ? new Date(cls.createdAt).toLocaleDateString() : '—'}
-                      </p>
                     </div>
-                    <div className="flex bg-slate-50 rounded-xl border border-slate-200 p-0.5 dark:bg-slate-800/60 dark:border-slate-700 shrink-0">
+                    <div className="flex items-center bg-slate-50 rounded-xl border border-slate-200 p-0.5 dark:bg-slate-800/60 dark:border-slate-700 shrink-0">
                       <button
                         type="button"
                         onClick={() => handleOpenModal(cls)}
+                        aria-label={`Edit ${cls.name}${cls.section ? ` ${cls.section}` : ''}`}
+                        title="Edit"
                         className="h-11 w-11 min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-500 hover:text-indigo-600 hover:bg-white rounded-lg dark:text-slate-400 dark:hover:text-indigo-400 dark:hover:bg-slate-700 transition-colors"
-                        title="Edit Class"
                       >
                         <Edit2 className="h-4 w-4" />
                       </button>
                       <button
                         type="button"
                         onClick={() => requestDelete(cls)}
+                        aria-label={`Delete ${cls.name}${cls.section ? ` ${cls.section}` : ''}`}
+                        title="Delete"
                         className="h-11 w-11 min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-500 hover:text-rose-600 hover:bg-white rounded-lg dark:text-slate-400 dark:hover:text-rose-400 dark:hover:bg-slate-700 transition-colors"
-                        title="Delete Class"
                       >
                         <Trash2 className="h-4 w-4" />
                       </button>
@@ -487,27 +555,29 @@ export function ClassManagement() {
                   </div>
 
                   <div className="space-y-2.5">
-                    <div className="flex justify-between items-center text-sm tabular-nums">
-                      <div className="flex items-center text-slate-600 dark:text-slate-300 text-xs font-medium">
-                        <Users className="h-4 w-4 mr-1.5 text-slate-400" /> Students
-                      </div>
-                      <span className="font-bold text-slate-900 dark:text-white text-xs">{studentCount} / {cls.maxStudents}</span>
+                    <div className="flex justify-between items-center text-xs tabular-nums">
+                      <span className="flex items-center text-slate-600 dark:text-slate-300 font-medium">
+                        <Users className="h-3.5 w-3.5 mr-1.5 text-slate-400 shrink-0" /> Enrolled
+                      </span>
+                      <span className="font-bold text-slate-900 dark:text-white">
+                        {studentCount} / {maxSeats}
+                      </span>
                     </div>
 
-                    <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-2 overflow-hidden">
+                    <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden">
                       <div
-                        className={`h-2 rounded-full transition-all ${progressPercentage >= 90 ? 'bg-rose-500' : progressPercentage >= 75 ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                        className={`h-1.5 rounded-full transition-all ${progressPercentage >= 90 ? 'bg-rose-500' : progressPercentage >= 75 ? 'bg-amber-500' : 'bg-emerald-500'}`}
                         style={{ width: `${progressPercentage}%` }}
                       />
                     </div>
 
                     <div className="rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-800 p-2.5 space-y-1.5 text-[11px]">
-                      <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center justify-between gap-2 min-w-0">
                         <span className="text-slate-500 dark:text-slate-400 inline-flex items-center gap-1 shrink-0">
                           <GraduationCap className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
-                          Faculty:
+                          Faculty
                         </span>
-                        <span className="font-semibold text-slate-800 dark:text-slate-200 text-right truncate">
+                        <span className="font-semibold text-slate-800 dark:text-slate-200 text-right truncate min-w-0 flex-1">
                           {alloc.teacherNames.length > 0
                             ? alloc.teacherNames.slice(0, 2).join(', ') +
                               (alloc.teacherNames.length > 2 ? ` +${alloc.teacherNames.length - 2}` : '')
@@ -515,18 +585,18 @@ export function ClassManagement() {
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
+                        <span className="text-slate-500 dark:text-slate-400 inline-flex items-center gap-1 shrink-0">
                           <Tag className="h-3.5 w-3.5 text-violet-500 shrink-0" />
-                          Subjects:
+                          Subjects
                         </span>
                         <span className="font-bold text-slate-800 dark:text-slate-200 tabular-nums">
-                          {alloc.subjectCount} Subject{alloc.subjectCount === 1 ? '' : 's'}
+                          {alloc.subjectCount}
                         </span>
                       </div>
                     </div>
 
                     <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                      <span>Default Monthly:</span>
+                      <span>Monthly Fee</span>
                       <span className="font-bold text-emerald-600 dark:text-emerald-400">
                         Rs. {(cls.defaultMonthlyFee ?? 2500).toLocaleString()}
                       </span>
@@ -534,17 +604,17 @@ export function ClassManagement() {
                   </div>
                 </div>
 
-                <div className="px-4 sm:px-5 pb-4 grid grid-cols-2 gap-2">
+                <div className="px-4 pb-4 grid grid-cols-2 gap-2">
                   <Link
                     to={`/admin/users?classId=${encodeURIComponent(cls.id)}`}
-                    className="min-h-[44px] px-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 hover:border-indigo-200 dark:hover:border-indigo-800 text-xs font-semibold text-indigo-600 dark:text-indigo-400 flex items-center justify-center gap-1 transition-colors"
+                    className="min-h-[44px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 hover:border-indigo-200 dark:hover:border-indigo-800 text-xs font-semibold text-indigo-600 dark:text-indigo-400 flex items-center justify-center gap-1 transition-colors"
                   >
                     <span className="truncate">Roster</span>
                     <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
                   </Link>
                   <Link
                     to={`/admin/student-cards?classId=${encodeURIComponent(cls.id)}`}
-                    className="min-h-[44px] px-2 rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-xs font-semibold text-emerald-700 dark:text-emerald-300 flex items-center justify-center gap-1 transition-colors"
+                    className="min-h-[44px] px-2.5 rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-xs font-semibold text-emerald-700 dark:text-emerald-300 flex items-center justify-center gap-1 transition-colors"
                   >
                     <span className="truncate">ID Cards</span>
                     <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
@@ -556,16 +626,15 @@ export function ClassManagement() {
         </div>
       )}
 
-      {/* Executive Form Modal */}
+      {/* Class Form Modal */}
       <AppModal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
-        title={editingClass ? 'Edit Class Structure' : 'Add New Academic Class'}
-        subtitle="Classroom Management"
+        title={editingClass ? 'Edit Class' : 'Add Class'}
         maxWidth="md"
       >
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
               <label className="form-label">Class Name</label>
               <select
@@ -578,10 +647,10 @@ export function ClassManagement() {
                     setCustomClassName('');
                   }
                 }}
-                className="form-select"
+                className="form-select text-base sm:text-sm"
               >
                 {CLASS_NAMES.map(n => <option key={n} value={n}>{n}</option>)}
-                <option value={OTHER_CLASS_VALUE}>Other (Enter Custom Class Name...)</option>
+                <option value={OTHER_CLASS_VALUE}>Other (Custom Name)</option>
               </select>
               {formData.name === OTHER_CLASS_VALUE && (
                 <input
@@ -589,14 +658,19 @@ export function ClassManagement() {
                   type="text"
                   value={customClassName}
                   onChange={e => setCustomClassName(e.target.value)}
-                  className="form-input mt-2"
-                  placeholder="Enter custom class name (e.g. 9th, 10th, O-Level, Hifz)"
+                  className="form-input mt-2 text-base sm:text-sm"
+                  placeholder="e.g. 9th, 10th, O-Level"
                 />
               )}
             </div>
             <div>
-              <label className="form-label">Academic Section</label>
-              <select required value={formData.section} onChange={e => setFormData({ ...formData, section: e.target.value })} className="form-select">
+              <label className="form-label">Section</label>
+              <select
+                required
+                value={formData.section}
+                onChange={e => setFormData({ ...formData, section: e.target.value })}
+                className="form-select text-base sm:text-sm"
+              >
                 {SECTIONS.map(s => <option key={s} value={s}>{s}</option>)}
               </select>
             </div>
@@ -606,13 +680,13 @@ export function ClassManagement() {
             <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex items-start gap-2 text-xs text-amber-800 dark:text-amber-300">
               <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
               <p>
-                A classroom for <strong>{resolvedClassName} ({formData.section})</strong> already exists. Choose a different section to avoid duplicate rosters.
+                <strong>{resolvedClassName} ({formData.section})</strong> already exists. Choose another section.
               </p>
             </div>
           )}
 
           <div>
-            <label className="form-label">Maximum Enrollment Capacity</label>
+            <label className="form-label">Max Capacity ({MIN_CLASS_CAPACITY}–{MAX_CLASS_CAPACITY})</label>
             <input
               required
               type="number"
@@ -620,65 +694,62 @@ export function ClassManagement() {
               max={MAX_CLASS_CAPACITY}
               value={formData.maxStudents}
               onChange={e => setFormData({ ...formData, maxStudents: e.target.value })}
-              className="form-input"
-              placeholder="e.g. 30"
+              className="form-input text-base sm:text-sm tabular-nums"
+              placeholder="30"
             />
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-              Valid range: {MIN_CLASS_CAPACITY}–{MAX_CLASS_CAPACITY} students per classroom.
-            </p>
           </div>
 
           <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700 space-y-3">
             <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
-              Default Fee Structure
+              Fee Defaults
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">Monthly Tuition (Rs)</label>
+                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">Monthly (Rs)</label>
                 <input
                   type="number"
                   min="0"
                   value={formData.defaultMonthlyFee}
                   onChange={e => setFormData({ ...formData, defaultMonthlyFee: e.target.value })}
-                  className="form-input min-h-[44px] h-11 text-sm sm:text-xs"
+                  className="form-input min-h-[44px] h-11 text-base sm:text-sm tabular-nums"
                   placeholder="2500"
                 />
               </div>
               <div>
-                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">Admission Fee (Rs)</label>
+                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">Admission (Rs)</label>
                 <input
                   type="number"
                   min="0"
                   value={formData.defaultAdmissionFee}
                   onChange={e => setFormData({ ...formData, defaultAdmissionFee: e.target.value })}
-                  className="form-input min-h-[44px] h-11 text-sm sm:text-xs"
+                  className="form-input min-h-[44px] h-11 text-base sm:text-sm tabular-nums"
                   placeholder="3000"
                 />
               </div>
               <div>
-                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">Annual Charges (Rs)</label>
+                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">Annual (Rs)</label>
                 <input
                   type="number"
                   min="0"
                   value={formData.defaultAnnualCharges}
                   onChange={e => setFormData({ ...formData, defaultAnnualCharges: e.target.value })}
-                  className="form-input min-h-[44px] h-11 text-sm sm:text-xs"
+                  className="form-input min-h-[44px] h-11 text-base sm:text-sm tabular-nums"
                   placeholder="2000"
                 />
               </div>
               <div>
-                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">Other Charges (Rs)</label>
+                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">Other (Rs)</label>
                 <input
                   type="number"
                   min="0"
                   value={formData.defaultOtherCharges}
                   onChange={e => setFormData({ ...formData, defaultOtherCharges: e.target.value })}
-                  className="form-input min-h-[44px] h-11 text-sm sm:text-xs"
+                  className="form-input min-h-[44px] h-11 text-base sm:text-sm tabular-nums"
                   placeholder="0"
                 />
               </div>
               <div>
-                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">Fee Due Day (1-28)</label>
+                <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">Due Day (1–28)</label>
                 <input
                   type="number"
                   min="1"
@@ -689,29 +760,32 @@ export function ClassManagement() {
                     const clamped = Math.min(28, Math.max(1, parseInt(formData.dueDayOfMonth, 10) || 8));
                     setFormData(prev => ({ ...prev, dueDayOfMonth: String(clamped) }));
                   }}
-                  className="form-input min-h-[44px] h-11 text-sm sm:text-xs"
+                  className="form-input min-h-[44px] h-11 text-base sm:text-sm tabular-nums"
                   placeholder="8"
                 />
               </div>
               <div>
                 <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">
-                  Late Fine After Day {Math.min(28, Math.max(1, parseInt(formData.dueDayOfMonth, 10) || 8))}
+                  Late Fine (Rs)
                 </label>
                 <input
                   type="number"
                   min="0"
                   value={formData.defaultLateFine}
                   onChange={e => setFormData({ ...formData, defaultLateFine: e.target.value })}
-                  className="form-input min-h-[44px] h-11 text-sm sm:text-xs"
+                  aria-label={`Late fine after day ${Math.min(28, Math.max(1, parseInt(formData.dueDayOfMonth, 10) || 8))}`}
+                  className="form-input min-h-[44px] h-11 text-base sm:text-sm tabular-nums"
                   placeholder="300"
                 />
               </div>
             </div>
           </div>
 
-          <div className="flex flex-wrap justify-end gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
-            <Button type="button" variant="outline" onClick={() => setIsModalOpen(false)} className="rounded-xl min-h-[44px] h-11 px-5 font-semibold">Cancel</Button>
-            <Button type="submit" disabled={isSaving || duplicateClassExists} className="rounded-xl min-h-[44px] h-11 px-6 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold shadow-lg shadow-indigo-600/20">
+          <div className="flex flex-wrap justify-end gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+            <Button type="button" variant="outline" onClick={() => setIsModalOpen(false)} className="rounded-xl min-h-[44px] h-11 px-5 text-xs font-semibold">
+              Cancel
+            </Button>
+            <Button type="submit" disabled={isSaving || duplicateClassExists} className="rounded-xl min-h-[44px] h-11 px-6 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold shadow-sm">
               {isSaving ? 'Saving...' : 'Save Class'}
             </Button>
           </div>
@@ -722,8 +796,7 @@ export function ClassManagement() {
       <AppModal
         isOpen={!!deleteTarget}
         onClose={() => !isDeleting && setDeleteTarget(null)}
-        title="Delete Classroom"
-        subtitle="Confirm permanent removal of empty class section"
+        title="Delete Class"
         maxWidth="sm"
       >
         {deleteTarget && (
@@ -732,46 +805,46 @@ export function ClassManagement() {
               <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
               <div className="space-y-1">
                 <p>
-                  Are you sure you want to delete <span className="font-bold">{deleteTarget.name} ({deleteTarget.section})</span>? This action cannot be undone.
+                  Delete <span className="font-bold">{deleteTarget.name} ({deleteTarget.section})</span>? This cannot be undone.
                 </p>
                 {(classAllocationMap.get(deleteTarget.id)?.subjectCount || 0) > 0 && (
                   <p className="font-semibold">
-                    Existing faculty subject allocations for this class will also be unlinked cleanly.
+                    Teacher allocations will be unlinked.
                   </p>
                 )}
               </div>
             </div>
             {deleteImpact.loading ? (
               <p className="text-[11px] text-slate-500 dark:text-slate-400 px-1">
-                Checking linked attendance, exam, and homework records...
+                Checking linked records...
               </p>
             ) : (deleteImpact.attendanceCount > 0 || deleteImpact.examCount > 0 || deleteImpact.homeworkCount > 0) && (
               <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 space-y-2 text-xs text-amber-900 dark:text-amber-200">
-                <p className="font-bold">Linked Historical Records Detected:</p>
-                <ul className="list-disc pl-4 space-y-0.5">
-                  <li>{deleteImpact.attendanceCount} attendance register(s)</li>
-                  <li>{deleteImpact.examCount} exam result record(s)</li>
-                  <li>{deleteImpact.homeworkCount} homework assignment(s)</li>
+                <p className="font-bold">Linked Records</p>
+                <ul className="list-disc pl-4 space-y-0.5 tabular-nums">
+                  <li>{deleteImpact.attendanceCount} attendance</li>
+                  <li>{deleteImpact.examCount} exams</li>
+                  <li>{deleteImpact.homeworkCount} homework</li>
                 </ul>
-                <label className="flex items-start gap-2 pt-1.5 border-t border-amber-200 dark:border-amber-800 cursor-pointer font-semibold">
+                <label className="flex items-start gap-2 pt-2 border-t border-amber-200 dark:border-amber-800 cursor-pointer font-semibold min-h-[44px]">
                   <input
                     type="checkbox"
                     checked={confirmLinkedDelete}
                     onChange={(e) => setConfirmLinkedDelete(e.target.checked)}
                     className="mt-0.5 h-4 w-4 rounded border-amber-400 text-amber-600 focus:ring-amber-500 shrink-0"
                   />
-                  <span>I understand these linked records will lose their active class reference.</span>
+                  <span>Delete anyway (clears active class link).</span>
                 </label>
               </div>
             )}
-            <div className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1">
+            <div className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl border border-slate-200 dark:border-slate-700 space-y-1.5 tabular-nums">
               <div className="flex justify-between gap-2">
-                <span>Capacity:</span>
-                <span className="font-bold text-slate-900 dark:text-white text-right break-words">{deleteTarget.maxStudents} students</span>
+                <span>Capacity</span>
+                <span className="font-bold text-slate-900 dark:text-white">{deleteTarget.maxStudents}</span>
               </div>
               <div className="flex justify-between gap-2">
-                <span>Default Monthly Fee:</span>
-                <span className="font-bold text-slate-900 dark:text-white text-right break-words">Rs {(deleteTarget.defaultMonthlyFee ?? 2500).toLocaleString()}</span>
+                <span>Monthly Fee</span>
+                <span className="font-bold text-slate-900 dark:text-white">Rs. {(deleteTarget.defaultMonthlyFee ?? 2500).toLocaleString()}</span>
               </div>
             </div>
             <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
@@ -796,12 +869,11 @@ export function ClassManagement() {
         )}
       </AppModal>
 
-      {/* Bulk Class Promotion / Demotion & Annual Session Rollover Modal */}
+      {/* Session Rollover Modal */}
       <AppModal
         isOpen={isPromoteOpen}
         onClose={() => setIsPromoteOpen(false)}
-        title={isDemote ? 'Bulk Class Demotion & Rollback' : 'Bulk Class Promotion & Session Rollover'}
-        subtitle={isDemote ? 'Demote active students back to previous class' : 'Promote active students to next class'}
+        title={isDemote ? 'Demote Class' : 'Promote Class'}
         maxWidth="md"
       >
         <div className="space-y-4">
@@ -809,13 +881,13 @@ export function ClassManagement() {
             <button
               type="button"
               onClick={() => setRolloverDirection('promote')}
-              className={`flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg text-xs font-bold transition-all ${
+              className={`flex items-center justify-center gap-1.5 min-h-[44px] px-3 rounded-lg text-xs font-bold transition-all ${
                 !isDemote
                   ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 shadow-sm border border-emerald-200 dark:border-emerald-800'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <ArrowUpRight className="h-3.5 w-3.5 shrink-0" /> Promote Class
+              <ArrowUpRight className="h-3.5 w-3.5 shrink-0" /> Promote
             </button>
             <button
               type="button"
@@ -823,35 +895,30 @@ export function ClassManagement() {
                 setRolloverDirection('demote');
                 setApplyAnnualCharges(false);
               }}
-              className={`flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg text-xs font-bold transition-all ${
+              className={`flex items-center justify-center gap-1.5 min-h-[44px] px-3 rounded-lg text-xs font-bold transition-all ${
                 isDemote
                   ? 'bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-300 shadow-sm border border-amber-200 dark:border-amber-800'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <ArrowDownRight className="h-3.5 w-3.5 shrink-0" /> Demote Class
+              <ArrowDownRight className="h-3.5 w-3.5 shrink-0" /> Demote
             </button>
           </div>
 
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            {isDemote
-              ? 'Move all active students from a class back to a previous class. Annual session charges are not billed on demotion.'
-              : 'Promote all active students from one class to the next and optionally bill Annual Session Charges.'}
-          </p>
           <div className="space-y-3">
             <div>
-              <label className="form-label">{isDemote ? 'Demote From Class' : 'From Current Class'}</label>
-              <select value={sourceClassId} onChange={(e) => setSourceClassId(e.target.value)} className="form-select">
-                <option value="">-- Select Source Class --</option>
+              <label className="form-label">From</label>
+              <select value={sourceClassId} onChange={(e) => setSourceClassId(e.target.value)} className="form-select text-base sm:text-sm">
+                <option value="">Select class...</option>
                 {classes.map((c) => (
                   <option key={c.id} value={c.id}>{c.name} ({c.section})</option>
                 ))}
               </select>
             </div>
             <div>
-              <label className="form-label">{isDemote ? 'Demote To Class' : 'Promote To Class'}</label>
-              <select value={targetClassId} onChange={(e) => setTargetClassId(e.target.value)} className="form-select">
-                <option value="">-- Select Target Class --</option>
+              <label className="form-label">To</label>
+              <select value={targetClassId} onChange={(e) => setTargetClassId(e.target.value)} className="form-select text-base sm:text-sm">
+                <option value="">Select class...</option>
                 {classes.map((c) => (
                   <option key={c.id} value={c.id}>{c.name} ({c.section})</option>
                 ))}
@@ -863,53 +930,58 @@ export function ClassManagement() {
                 className={
                   sourceStudentsCount > 0
                     ? isDemote
-                      ? 'p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300 font-medium'
-                      : 'p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-300 font-medium'
+                      ? 'p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300 font-medium tabular-nums'
+                      : 'p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-300 font-medium tabular-nums'
                     : 'p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300 font-medium'
                 }
               >
                 {sourceStudentsCount > 0 ? (
                   <>
-                    <strong>{sourceStudentsCount}</strong> active student{sourceStudentsCount === 1 ? '' : 's'} in{' '}
-                    <strong>{sourceClassObj?.name} ({sourceClassObj?.section})</strong> will be{' '}
-                    {isDemote ? 'demoted' : 'promoted'}
+                    <strong>{sourceStudentsCount}</strong> active student{sourceStudentsCount === 1 ? '' : 's'}:{' '}
+                    <strong>{sourceClassObj?.name} ({sourceClassObj?.section})</strong>
                     {targetClassObj && targetClassId !== sourceClassId
-                      ? ` to ${targetClassObj.name} (${targetClassObj.section})`
-                      : ''}.
+                      ? ` → ${targetClassObj.name} (${targetClassObj.section})`
+                      : ''}
                   </>
                 ) : (
-                  <>No active students found in {sourceClassObj?.name} ({sourceClassObj?.section}) to {isDemote ? 'demote' : 'promote'}.</>
+                  <>No active students in {sourceClassObj?.name} ({sourceClassObj?.section}).</>
                 )}
               </div>
             )}
 
-            {!isDemote && (
+            {isDemote ? (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Annual charges are skipped on demotion.
+              </p>
+            ) : (
               <>
-                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer pt-1 min-h-[44px]">
+                <label className="flex items-center gap-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer min-h-[44px]">
                   <input type="checkbox" checked={applyAnnualCharges} onChange={(e) => setApplyAnnualCharges(e.target.checked)} className="h-4 w-4 rounded shrink-0" />
-                  Apply Annual Session Charges Challan on Rollover
+                  Add annual charges challan
                 </label>
                 {applyAnnualCharges && (
                   <div>
-                    <label className="form-label">Annual Charge Amount (Rs)</label>
-                    <input type="number" min="0" value={annualChargeAmount} onChange={(e) => setAnnualChargeAmount(e.target.value)} className="form-input" />
+                    <label className="form-label">Amount (Rs)</label>
+                    <input type="number" min="0" value={annualChargeAmount} onChange={(e) => setAnnualChargeAmount(e.target.value)} className="form-input text-base sm:text-sm tabular-nums" />
                   </div>
                 )}
               </>
             )}
           </div>
           <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-            <Button type="button" variant="outline" onClick={() => setIsPromoteOpen(false)} className="min-h-[44px] h-11 rounded-xl">Cancel</Button>
+            <Button type="button" variant="outline" onClick={() => setIsPromoteOpen(false)} className="min-h-[44px] h-11 rounded-xl px-4 text-xs font-semibold">
+              Cancel
+            </Button>
             <Button
               type="button"
               disabled={!canConfirmPromotion}
               onClick={async () => {
                 if (!sourceClassId || !targetClassId || sourceClassId === targetClassId) {
-                  toast.error('Please select distinct source and target classes.');
+                  toast.error('Select distinct source and target classes.');
                   return;
                 }
                 if (sourceStudentsCount === 0) {
-                  toast.error('No active students in the selected source class.');
+                  toast.error('No active students in source class.');
                   return;
                 }
                 try {
@@ -924,18 +996,18 @@ export function ClassManagement() {
                   });
                   toast.success(
                     isDemote
-                      ? `Demoted ${count} students successfully!`
-                      : `Promoted ${count} students successfully!`
+                      ? `Demoted ${count} student${count === 1 ? '' : 's'}.`
+                      : `Promoted ${count} student${count === 1 ? '' : 's'}.`
                   );
                   setIsPromoteOpen(false);
                   void fetchData(true);
                 } catch {
-                  toast.error(isDemote ? 'Bulk demotion failed.' : 'Bulk promotion failed.');
+                  toast.error(isDemote ? 'Demotion failed.' : 'Promotion failed.');
                 } finally {
                   setIsPromoting(false);
                 }
               }}
-              className={`min-h-[44px] h-auto py-2.5 px-4 rounded-xl text-white disabled:opacity-50 whitespace-normal text-center leading-tight ${
+              className={`min-h-[44px] h-11 px-5 rounded-xl text-white text-xs font-bold disabled:opacity-50 ${
                 isDemote ? 'bg-amber-600 hover:bg-amber-500' : 'bg-emerald-600 hover:bg-emerald-500'
               }`}
             >
@@ -944,8 +1016,8 @@ export function ClassManagement() {
                   ? 'Demoting...'
                   : 'Promoting...'
                 : isDemote
-                  ? `Confirm Demote & Rollback (${sourceStudentsCount})`
-                  : `Confirm Promotion (${sourceStudentsCount})`}
+                  ? `Confirm Demote (${sourceStudentsCount})`
+                  : `Confirm Promote (${sourceStudentsCount})`}
             </Button>
           </div>
         </div>

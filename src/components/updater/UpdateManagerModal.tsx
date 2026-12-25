@@ -212,7 +212,7 @@ export const UpdateManagerModal: React.FC<UpdateManagerModalProps> = ({
                 </button>
               </div>
               <p className="mt-0.5 text-xs text-slate-300 line-clamp-2">
-                {latest?.release_notes || 'A new version of BLS School is ready to install.'}
+                {latest?.release_notes || 'New version ready to install.'}
               </p>
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <Button
@@ -268,13 +268,13 @@ export const UpdateManagerModal: React.FC<UpdateManagerModalProps> = ({
                 <div className="min-w-0 flex-1">
                   <DialogTitle className="text-base sm:text-lg font-bold break-words">
                     {isMandatory
-                      ? 'Mandatory App Update Required'
+                      ? 'Update Required'
                       : hasUpdate
-                        ? 'Software Update Ready'
-                        : 'BLS School Update Center'}
+                        ? 'Update Ready'
+                        : 'Update Center'}
                   </DialogTitle>
-                  <DialogDescription className="text-xs sm:text-sm mt-0.5 break-words">
-                    {platformMeta.label} • Installed v{checkResult?.currentVersion ?? CURRENT_APP_VERSION}
+                  <DialogDescription className="text-xs sm:text-sm mt-0.5 break-words tabular-nums">
+                    {platformMeta.label} · v{checkResult?.currentVersion ?? CURRENT_APP_VERSION}
                   </DialogDescription>
                 </div>
               </div>
@@ -328,10 +328,10 @@ export const UpdateManagerModal: React.FC<UpdateManagerModalProps> = ({
 
             {/* Update Status Card */}
             {hasUpdate && latest ? (
-              <div className="rounded-2xl border border-emerald-500/25 bg-emerald-500/5 p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="rounded-2xl border border-emerald-500/25 bg-emerald-500/5 p-4 space-y-3 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <Badge className="bg-emerald-600 text-white hover:bg-emerald-600">
+                    <Badge className="bg-emerald-600 text-white hover:bg-emerald-600 tabular-nums">
                       v{latest.version}
                     </Badge>
                     <Badge variant="outline" className="capitalize">
@@ -342,7 +342,7 @@ export const UpdateManagerModal: React.FC<UpdateManagerModalProps> = ({
                     )}
                   </div>
                   {latest.file_size_bytes > 0 && (
-                    <span className="text-xs text-muted-foreground">
+                    <span className="text-xs text-muted-foreground tabular-nums">
                       {formatBytes(latest.file_size_bytes)}
                     </span>
                   )}
@@ -355,9 +355,9 @@ export const UpdateManagerModal: React.FC<UpdateManagerModalProps> = ({
                 )}
 
                 {latest.sha256 && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground font-mono">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground font-mono min-w-0">
                     <div className="flex items-center gap-1.5 min-w-0 break-all">
-                      <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                      <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
                       <span>
                         SHA-256: {latest.sha256.slice(0, 16)}...{latest.sha256.slice(-12)}
                       </span>
@@ -367,17 +367,17 @@ export const UpdateManagerModal: React.FC<UpdateManagerModalProps> = ({
                       variant="outline"
                       size="sm"
                       onClick={() => void handleCopyFullSha(latest.sha256 || '')}
-                      className="min-h-[36px] h-auto px-2.5 py-1 rounded-lg text-[11px] font-sans font-semibold shrink-0"
+                      className="min-h-[44px] sm:min-h-[36px] h-auto px-3 py-1.5 rounded-lg text-[11px] font-sans font-semibold shrink-0"
                     >
                       {copiedSha ? (
                         <>
-                          <Check className="h-3 w-3 mr-1 text-emerald-500" />
+                          <Check className="h-3 w-3 mr-1 text-emerald-600 dark:text-emerald-400" />
                           Copied
                         </>
                       ) : (
                         <>
                           <Copy className="h-3 w-3 mr-1" />
-                          Copy Full SHA-256
+                          Copy SHA-256
                         </>
                       )}
                     </Button>
@@ -385,22 +385,22 @@ export const UpdateManagerModal: React.FC<UpdateManagerModalProps> = ({
                 )}
               </div>
             ) : hasUpdate && checkResult?.pwaUpdateReady ? (
-              <div className="rounded-2xl border border-emerald-500/25 bg-emerald-500/5 p-4 space-y-2">
-                <div className="flex items-center gap-2 text-sm font-semibold text-emerald-600 dark:text-emerald-400">
+              <div className="rounded-2xl border border-emerald-500/25 bg-emerald-500/5 p-4 space-y-1.5 min-w-0">
+                <div className="flex items-center gap-2 text-sm font-semibold text-emerald-700 dark:text-emerald-400">
                   <Sparkles className="h-4 w-4 shrink-0" />
-                  <span>New Web / PWA Version Cached</span>
+                  <span>New Web / PWA Version Ready</span>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  A newer build of BLS School is ready. Reload to activate the latest features and offline cache.
+                  Reload to apply the latest build.
                 </p>
               </div>
             ) : (
-              <div className="rounded-2xl border bg-muted/30 p-4 flex items-center gap-3">
-                <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-500" />
+              <div className="rounded-2xl border bg-muted/30 p-4 flex items-center gap-3 min-w-0">
+                <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold">You are up to date</p>
-                  <p className="text-xs text-muted-foreground break-words">
-                    Running v{checkResult?.currentVersion ?? CURRENT_APP_VERSION} ({channel} channel).
+                  <p className="text-sm font-semibold">Up to date</p>
+                  <p className="text-xs text-muted-foreground break-words tabular-nums">
+                    v{checkResult?.currentVersion ?? CURRENT_APP_VERSION} · {channel}
                   </p>
                 </div>
               </div>
@@ -408,14 +408,14 @@ export const UpdateManagerModal: React.FC<UpdateManagerModalProps> = ({
 
             {/* Download / Install Progress */}
             {progress && progress.stage !== 'idle' && (
-              <div className="space-y-2 rounded-xl border bg-muted/30 p-3">
+              <div className="space-y-2 rounded-xl border bg-muted/30 p-3 min-w-0">
                 <div className="flex items-start justify-between gap-2 text-xs">
                   <span className="font-medium text-foreground min-w-0 break-words">{progress.message}</span>
-                  <span className="font-mono text-muted-foreground shrink-0">{progress.percent}%</span>
+                  <span className="font-mono tabular-nums text-muted-foreground shrink-0">{progress.percent}%</span>
                 </div>
                 <Progress value={progress.percent} className="h-2" />
                 {progress.downloadedBytes > 0 && (
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-[11px] text-muted-foreground tabular-nums">
                     {formatBytes(progress.downloadedBytes)}
                     {progress.totalBytes ? ` / ${formatBytes(progress.totalBytes)}` : ''}
                   </p>
@@ -441,7 +441,7 @@ export const UpdateManagerModal: React.FC<UpdateManagerModalProps> = ({
           </div>
 
           {/* Action Footer */}
-          <div className="shrink-0 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-2 border-t border-border/60">
+          <div className="shrink-0 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-2 pb-[max(0px,env(safe-area-inset-bottom))] border-t border-border/60">
             {!isMandatory && (
               <Button
                 type="button"

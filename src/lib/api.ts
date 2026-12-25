@@ -27,10 +27,16 @@ import {
   isAdvanceFeeRecord,
   isContraTransfer,
   isFeeOverdue,
+  resolveReceivedAmount,
   roundMoney,
   sanitizeMoney,
   todayLocalYmd,
 } from './financeEngine';
+import {
+  getFinanceLaunchConfig,
+  isExpenseOnOrAfterLaunch,
+  isFeeRecordOnOrAfterLaunch,
+} from './finance/launchConfig';
 import {
   fetchAccountingBundle,
   postJournalEntry,
@@ -48,6 +54,14 @@ import {
   hasUserPermission,
   recordUserSessionLogin,
 } from './security/rbacEngine';
+import { normalizeCompactId } from './search/smartSearch';
+
+// Local fallback matching normalizeCompactId semantics since studentIdentity.ts does not export normalizeLoginIdentifier.
+const normalizeLoginIdentifier = (value?: string | null): string =>
+  normalizeCompactId(value).toUpperCase();
+
+const isUserTombstoned = (user?: Partial<User> | null): boolean =>
+  Boolean(user && (user as { deletedAt?: string | null }).deletedAt);
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://127.0.0.1:3001';
 
@@ -72,6 +86,7 @@ const setLocalStorageData = <T>(key: string, value: T): T => {
 
 import { normalizeResource, reactiveStore, DeltaMutation } from './reactiveStore';
 import { getSupabaseClient } from './supabase/client';
+import { allocateAtomicCampusIdentifier } from './supabase/supabaseSync';
 import {
   DEFAULT_TENANT_ID,
   SUPERADMIN_TENANT_ID,
@@ -81,6 +96,7 @@ import {
   getActiveTenantId,
   getDefaultTenantRecord,
   getEffectiveTenantStatus,
+  getTenantRecordById,
   normalizeTenantId,
   setActiveTenantId,
 } from './saas/tenantManager';
@@ -1300,7 +1316,21 @@ export const createUser = async (user: Omit<User, 'id'>) => {
     requestedSchoolId!.toUpperCase() === payload.regNo!.toUpperCase();
 
   if (!requestedSchoolId || usedIds.has(requestedSchoolId.toUpperCase()) || collidesWithOwnRegNo) {
-    payload.schoolId = resolveNextUniqueSchoolId(payload.role, existingUsers, payload.regNo);
+    const rolePrefix = ROLE_PREFIX_MAP[payload.role] || 'USR';
+    const atomicSchoolId = await allocateAtomicCampusIdentifier({
+      tenantId: targetTenantId,
+      kind: `school_id_${payload.role}`,
+      prefix: rolePrefix,
+      pad: 3,
+    });
+    const atomicUpper = atomicSchoolId?.toUpperCase();
+    const atomicCollides =
+      !atomicUpper ||
+      usedIds.has(atomicUpper) ||
+      Boolean(payload.regNo && atomicUpper === payload.regNo.toUpperCase());
+    payload.schoolId = !atomicCollides && atomicSchoolId
+      ? atomicSchoolId
+      : resolveNextUniqueSchoolId(payload.role, existingUsers, payload.regNo);
   } else {
     payload.schoolId = requestedSchoolId;
   }
@@ -1438,24 +1468,96 @@ export const updateOwnProfile = async (
   }
 
   const patch: Partial<StoredUserWithParentHash> = {};
+  const pkPhoneRe = /^(\+923|923|03)\d{9}$/;
+  const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+  const otherActiveUsers = usersInBucket.filter(
+    (u) =>
+      u.id !== userId &&
+      !u.isArchived &&
+      (u.status || '').toLowerCase() !== 'inactive' &&
+      (isSuper || assertTenantIsolation(u.tenantId, targetTenantId))
+  );
+
   if (updates.name !== undefined) {
     const trimmedName = sanitizeText(String(updates.name)).trim();
     if (!trimmedName) {
       throw new Error('Name cannot be empty.');
     }
+    const isNameChanged = Boolean(
+      existing &&
+        trimmedName.toLowerCase() !== String(existing.name || '').trim().toLowerCase()
+    );
+    const canSelfRename = activeUser.role === 'admin' || activeUser.role === 'superadmin';
+    if (isNameChanged && !canSelfRename) {
+      throw new Error(
+        'Permission denied: official name cannot be changed via self-service. Please request an Admin or Principal to update your name.'
+      );
+    }
     patch.name = trimmedName;
   }
   if (updates.phone !== undefined) {
-    patch.phone = formatPkPhone(String(updates.phone));
+    const rawPhone = String(updates.phone).trim();
+    if (rawPhone !== '') {
+      const compactPhone = rawPhone.replace(/[\s\-()]+/g, '');
+      if (!pkPhoneRe.test(compactPhone)) {
+        throw new Error(
+          `Invalid Pakistani phone number "${rawPhone}". Use 03XXXXXXXXX or +923XXXXXXXXX.`
+        );
+      }
+      const formatted = formatPkPhone(compactPhone);
+      const duplicate = otherActiveUsers.find(
+        (u) =>
+          (u.phone && formatPkPhone(u.phone) === formatted) ||
+          (u.whatsappPhone && formatPkPhone(u.whatsappPhone) === formatted)
+      );
+      if (duplicate) {
+        throw new Error(`Phone number "${formatted}" is already registered to another active user.`);
+      }
+      patch.phone = formatted;
+    } else {
+      patch.phone = '';
+    }
   }
   if (updates.whatsappPhone !== undefined) {
-    patch.whatsappPhone = formatPkPhone(String(updates.whatsappPhone));
+    const rawWa = String(updates.whatsappPhone).trim();
+    if (rawWa !== '') {
+      const compactWa = rawWa.replace(/[\s\-()]+/g, '');
+      if (!pkPhoneRe.test(compactWa)) {
+        throw new Error(
+          `Invalid Pakistani WhatsApp number "${rawWa}". Use 03XXXXXXXXX or +923XXXXXXXXX.`
+        );
+      }
+      const formattedWa = formatPkPhone(compactWa);
+      const duplicateWa = otherActiveUsers.find(
+        (u) =>
+          (u.phone && formatPkPhone(u.phone) === formattedWa) ||
+          (u.whatsappPhone && formatPkPhone(u.whatsappPhone) === formattedWa)
+      );
+      if (duplicateWa) {
+        throw new Error(`WhatsApp number "${formattedWa}" is already registered to another active user.`);
+      }
+      patch.whatsappPhone = formattedWa;
+    } else {
+      patch.whatsappPhone = '';
+    }
   }
   if (updates.address !== undefined) {
     patch.address = sanitizeText(String(updates.address));
   }
   if (updates.email !== undefined) {
-    patch.email = sanitizeText(String(updates.email)).trim();
+    const rawEmail = sanitizeText(String(updates.email)).trim().toLowerCase();
+    if (rawEmail !== '') {
+      if (!emailRe.test(rawEmail)) {
+        throw new Error(`Invalid email address "${rawEmail}".`);
+      }
+      const duplicateEmail = otherActiveUsers.find(
+        (u) => u.email && String(u.email).trim().toLowerCase() === rawEmail
+      );
+      if (duplicateEmail) {
+        throw new Error(`Email address "${rawEmail}" is already registered to another active user.`);
+      }
+    }
+    patch.email = rawEmail;
   }
   if (updates.profilePic !== undefined) {
     patch.profilePic = sanitizeUrl(String(updates.profilePic));
@@ -1469,13 +1571,31 @@ export const updateOwnProfile = async (
         : '';
 
   if (nextPasswordRaw) {
-    if (updates.currentPassword !== undefined && existing) {
+    const isForcedFirstChange = Boolean(
+      existing?.mustChangePassword || activeUser.mustChangePassword
+    );
+    const hasStoredSecret = Boolean(
+      existing?.passwordHash ||
+        existing?.pinHash ||
+        (existing?.password && String(existing.password).trim() !== '') ||
+        (existing?.pin && String(existing.pin).trim() !== '')
+    );
+    if (!isForcedFirstChange && existing && hasStoredSecret) {
+      const currentRaw =
+        updates.currentPassword !== undefined ? String(updates.currentPassword).trim() : '';
+      if (!currentRaw) {
+        throw new Error('Current password is required to change your password.');
+      }
       const check = await verifyCredentialSecret(
-        String(updates.currentPassword).trim(),
+        currentRaw,
         existing.passwordHash,
         existing.password
       );
-      if (!check.matched) {
+      const pinCheck =
+        !check.matched && (existing.pinHash || existing.pin)
+          ? await verifyCredentialSecret(currentRaw, existing.pinHash, existing.pin)
+          : { matched: false };
+      if (!check.matched && !pinCheck.matched) {
         throw new Error('Current password is incorrect.');
       }
     }
@@ -1848,7 +1968,7 @@ export const updateUser = async (id: string, data: Partial<User>) => {
 export const changeOwnPassword = async (
   userId: string,
   newPassword: string,
-  options?: { deferEvent?: boolean }
+  options?: { deferEvent?: boolean; currentPassword?: string }
 ): Promise<User> => {
   const activeUser = getActiveAuthenticatedUser();
   if (!activeUser) {
@@ -1874,6 +1994,35 @@ export const changeOwnPassword = async (
   }
   if (existing && !isSuper && !assertTenantIsolation(existing.tenantId, targetTenantId)) {
     throw new Error('Cross-tenant password change denied.');
+  }
+
+  const isForcedFirstChange = Boolean(
+    existing?.mustChangePassword || activeUser.mustChangePassword
+  );
+  const hasStoredSecret = Boolean(
+    existing?.passwordHash ||
+      existing?.pinHash ||
+      (existing?.password && String(existing.password).trim() !== '') ||
+      (existing?.pin && String(existing.pin).trim() !== '')
+  );
+  if (!isForcedFirstChange && existing && hasStoredSecret) {
+    const currentRaw =
+      options?.currentPassword !== undefined ? String(options.currentPassword).trim() : '';
+    if (!currentRaw) {
+      throw new Error('Current password is required to change your password.');
+    }
+    const check = await verifyCredentialSecret(
+      currentRaw,
+      existing.passwordHash,
+      existing.password
+    );
+    const pinCheck =
+      !check.matched && (existing.pinHash || existing.pin)
+        ? await verifyCredentialSecret(currentRaw, existing.pinHash, existing.pin)
+        : { matched: false };
+    if (!check.matched && !pinCheck.matched) {
+      throw new Error('Current password is incorrect.');
+    }
   }
 
   const passwordHash = await hashCredentialSecret(trimmedNew);
@@ -1926,6 +2075,7 @@ const isActiveStudentRecord = (s?: Partial<User> | null): boolean =>
   Boolean(
     s &&
       s.role === 'student' &&
+      !isUserTombstoned(s) &&
       !s.isArchived &&
       s.status !== 'inactive' &&
       (!s.studentLifecycleStatus || s.studentLifecycleStatus === 'Active')
@@ -1934,7 +2084,8 @@ const isActiveStudentRecord = (s?: Partial<User> | null): boolean =>
 /**
  * Resolves a Student record or Student token into the linked Parent Portal session.
  * Keeps student data attached via `studentIds` & `regNo` while always logging into `'parent'`.
- * Discovers active non-archived siblings sharing the same householdId or guardian phone.
+ * Only merges active non-archived siblings sharing `householdId` or explicit `parent.studentIds`
+ * (never merges unrelated students solely by shared phone number).
  */
 export const resolveStudentToParentSession = (
   student: Partial<User> | undefined,
@@ -1942,6 +2093,9 @@ export const resolveStudentToParentSession = (
   fallbackSchoolId = '',
   fallbackName = 'Parent'
 ): User => {
+  if (isUserTombstoned(student)) {
+    throw new Error('Student account has been removed by Administrator.');
+  }
   if (student?.isArchived) {
     throw new Error('Student account has been archived by Administrator.');
   }
@@ -1956,24 +2110,12 @@ export const resolveStudentToParentSession = (
   const resolvedTenantId = normalizeTenantId(student?.tenantId || getActiveTenantId());
   const tenantUsers = allUsers.filter((u) => assertTenantIsolation(u.tenantId, resolvedTenantId));
 
-  const studentPhoneKeys = new Set(
-    [normalizePhoneKey(student?.phone), normalizePhoneKey(student?.whatsappPhone)].filter(
-      (k) => k.length >= 10
-    )
-  );
   const studentHousehold = student?.householdId?.trim() || '';
 
   const activeSiblings = tenantUsers.filter((u) => {
     if (!isActiveStudentRecord(u)) return false;
     if (student?.id && u.id === student.id) return true;
     if (studentHousehold && u.householdId?.trim() === studentHousehold) return true;
-    if (studentPhoneKeys.size > 0) {
-      const uPhone = normalizePhoneKey(u.phone);
-      const uWa = normalizePhoneKey(u.whatsappPhone);
-      if ((uPhone && studentPhoneKeys.has(uPhone)) || (uWa && studentPhoneKeys.has(uWa))) {
-        return true;
-      }
-    }
     return false;
   });
 
@@ -2009,7 +2151,9 @@ export const resolveStudentToParentSession = (
           u.studentIds.includes(student.id!)
       )
     : [];
-  const activeLinkedParent = linkedParents.find((p) => !p.isArchived && p.status !== 'inactive');
+  const activeLinkedParent = linkedParents.find(
+    (p) => !isUserTombstoned(p) && !p.isArchived && p.status !== 'inactive'
+  );
   if (linkedParents.length > 0 && !activeLinkedParent) {
     throw new Error('Parent account has been deactivated by Administrator.');
   }
@@ -2270,6 +2414,7 @@ export const loginUser = async (
   const cleanId = schoolId.trim();
   const cleanPass = password.trim();
   const cleanUpperId = cleanId.toUpperCase();
+  const cleanNormId = normalizeLoginIdentifier(cleanId);
   const cleanPhoneKey = normalizePhoneKey(cleanId);
   const isPhoneInput = looksLikePhoneInput(cleanId);
   const isSuperAdminIdentifier =
@@ -2320,6 +2465,10 @@ export const loginUser = async (
 
     // Privileged superadmin accounts require full password authentication (4-digit PIN disabled).
     if (passCheck.matched) {
+      if (isUserTombstoned(superAdmin)) {
+        recordAllRateLimits();
+        throw new Error('Account has been removed by Administrator.');
+      }
       if (superAdmin.isArchived) {
         recordAllRateLimits();
         throw new Error('Account has been archived by Administrator.');
@@ -2515,6 +2664,10 @@ export const loginUser = async (
 
       // Privileged admin accounts require full password authentication (4-digit PIN disabled).
       if (rootPassCheck.matched) {
+        if (isUserTombstoned(storedRootAdmin)) {
+          recordAllRateLimits();
+          throw new Error('Account has been removed by Administrator.');
+        }
         if (storedRootAdmin?.isArchived) {
           recordAllRateLimits();
           throw new Error('Account has been archived by Administrator.');
@@ -2602,14 +2755,19 @@ export const loginUser = async (
   let familyRegMismatchError: string | null = null;
   if (idLooksLikePhone !== passLooksLikePhone) {
     const familyPhoneKey = normalizePhoneKey(idLooksLikePhone ? cleanId : cleanPass);
-    const familyRegUpper = (idLooksLikePhone ? cleanPass : cleanId).trim().toUpperCase();
+    const familyRegRaw = (idLooksLikePhone ? cleanPass : cleanId).trim();
+    const familyRegUpper = familyRegRaw.toUpperCase();
+    const familyRegNorm = normalizeLoginIdentifier(familyRegRaw);
 
     if (familyPhoneKey.length >= 10 && familyRegUpper) {
       const regMatchedStudents = rawUsers.filter(
         (u) =>
           u.role === 'student' &&
           (u.regNo?.trim().toUpperCase() === familyRegUpper ||
-            u.schoolId?.trim().toUpperCase() === familyRegUpper)
+            u.schoolId?.trim().toUpperCase() === familyRegUpper ||
+            (familyRegNorm.length > 0 &&
+              (normalizeLoginIdentifier(u.regNo) === familyRegNorm ||
+                normalizeLoginIdentifier(u.schoolId) === familyRegNorm)))
       );
 
       if (regMatchedStudents.length > 0) {
@@ -2628,6 +2786,7 @@ export const loginUser = async (
             normalizePhoneKey(studentCandidate.whatsappPhone) === familyPhoneKey;
           const activeLinkedParentForPhone = linkedParents.find(
             (p) =>
+              !isUserTombstoned(p) &&
               !p.isArchived &&
               p.status !== 'inactive' &&
               (normalizePhoneKey(p.phone) === familyPhoneKey ||
@@ -2635,7 +2794,7 @@ export const loginUser = async (
           );
           const hasInactiveLinkedParentForPhone = linkedParents.some(
             (p) =>
-              (p.isArchived || p.status === 'inactive') &&
+              (isUserTombstoned(p) || p.isArchived || p.status === 'inactive') &&
               (normalizePhoneKey(p.phone) === familyPhoneKey ||
                 normalizePhoneKey(p.whatsappPhone) === familyPhoneKey)
           );
@@ -2647,6 +2806,10 @@ export const loginUser = async (
             continue;
           }
 
+          if (isUserTombstoned(studentCandidate)) {
+            familyBlockedError = 'Student account has been removed by Administrator.';
+            continue;
+          }
           if (studentCandidate.isArchived) {
             familyBlockedError = 'Student account has been archived by Administrator.';
             continue;
@@ -2785,7 +2948,9 @@ export const loginUser = async (
   const matchingStudents = rawUsers.filter(
     (u) =>
       u.role === 'student' &&
-      (u.regNo?.trim().toUpperCase() === cleanUpperId || matchesPhone(u))
+      (u.regNo?.trim().toUpperCase() === cleanUpperId ||
+        (cleanNormId.length > 0 && normalizeLoginIdentifier(u.regNo) === cleanNormId) ||
+        matchesPhone(u))
   );
   if (matchingStudents.length > 0) {
     let blockedSiblingError: string | null = null;
@@ -2816,6 +2981,7 @@ export const loginUser = async (
         stuPassMatch.matched;
 
       let matchedLinkedParent: User | undefined;
+      let matchedParentPassNeedsUpgrade = false;
       let blockedLinkedParentError: string | null = null;
       for (const p of linkedParents) {
         const pPass = await verifyCredentialSecret(cleanPass, p.passwordHash, p.password);
@@ -2826,11 +2992,12 @@ export const loginUser = async (
           p.parentAccessPassword
         );
         if (pPass.matched || pPin.matched || pAccessCheck.matched) {
-          if (p.isArchived || p.status === 'inactive') {
+          if (isUserTombstoned(p) || p.isArchived || p.status === 'inactive') {
             blockedLinkedParentError = 'Parent account has been deactivated by Administrator.';
             continue;
           }
           matchedLinkedParent = p;
+          matchedParentPassNeedsUpgrade = Boolean(pPass.matched && !p.passwordHash && p.password);
           break;
         }
       }
@@ -2842,6 +3009,10 @@ export const loginUser = async (
         continue;
       }
 
+      if (isUserTombstoned(studentCandidate)) {
+        blockedSiblingError = 'Student account has been removed by Administrator.';
+        continue;
+      }
       if (studentCandidate.isArchived) {
         blockedSiblingError = 'Student account has been archived by Administrator.';
         continue;
@@ -2856,6 +3027,48 @@ export const loginUser = async (
       ) {
         blockedSiblingError = `Student account lifecycle is "${studentCandidate.studentLifecycleStatus}" and portal access is disabled.`;
         continue;
+      }
+
+      // Silently auto-upgrade legacy plaintext password to salted PBKDF2 hash in the background
+      if (stuPassMatch.matched && !studentCandidate.passwordHash && studentCandidate.password) {
+        const upgradeTarget = studentCandidate;
+        const secretToHash = upgradeTarget.password || cleanPass;
+        void hashCredentialSecret(secretToHash)
+          .then((passwordHash) => {
+            reactiveStore.mutate(
+              'users',
+              'UPDATE',
+              {
+                id: upgradeTarget.id,
+                passwordHash,
+                password: '',
+                hasPassword: true,
+                tenantId: resolvedTenantId,
+              } as any,
+              { targetTenantId: resolvedTenantId }
+            );
+          })
+          .catch(() => {});
+      }
+      if (matchedLinkedParent && matchedParentPassNeedsUpgrade) {
+        const upgradeParent = matchedLinkedParent;
+        const secretToHash = upgradeParent.password || cleanPass;
+        void hashCredentialSecret(secretToHash)
+          .then((passwordHash) => {
+            reactiveStore.mutate(
+              'users',
+              'UPDATE',
+              {
+                id: upgradeParent.id,
+                passwordHash,
+                password: '',
+                hasPassword: true,
+                tenantId: resolvedTenantId,
+              } as any,
+              { targetTenantId: resolvedTenantId }
+            );
+          })
+          .catch(() => {});
       }
 
       verifiedMatches.push({ student: studentCandidate, linkedParent: matchedLinkedParent });
@@ -2940,6 +3153,9 @@ export const loginUser = async (
     (u) =>
       u.schoolId?.trim().toUpperCase() === cleanUpperId ||
       u.regNo?.trim().toUpperCase() === cleanUpperId ||
+      (cleanNormId.length > 0 &&
+        (normalizeLoginIdentifier(u.schoolId) === cleanNormId ||
+          normalizeLoginIdentifier(u.regNo) === cleanNormId)) ||
       u.email?.trim().toUpperCase() === cleanUpperId ||
       u.id?.trim().toUpperCase() === cleanUpperId ||
       matchesPhone(u)
@@ -2975,6 +3191,10 @@ export const loginUser = async (
   }
 
   if (found) {
+    if (isUserTombstoned(found)) {
+      recordAllRateLimits();
+      throw new Error('Account has been removed by Administrator.');
+    }
     if (found.isArchived) {
       recordAllRateLimits();
       throw new Error('Account has been archived by Administrator.');
@@ -3278,6 +3498,31 @@ function assertLedgerDateOpenForTenant(
   assertDateNotClosed(dateYmd, closings);
 }
 
+const FEE_MONTH_ALIASES: Record<string, string> = {
+  jan: 'january', january: 'january', '01': 'january', '1': 'january',
+  feb: 'february', february: 'february', '02': 'february', '2': 'february',
+  mar: 'march', march: 'march', '03': 'march', '3': 'march',
+  apr: 'april', april: 'april', '04': 'april', '4': 'april',
+  may: 'may', '05': 'may', '5': 'may',
+  jun: 'june', june: 'june', '06': 'june', '6': 'june',
+  jul: 'july', july: 'july', '07': 'july', '7': 'july',
+  aug: 'august', august: 'august', '08': 'august', '8': 'august',
+  sep: 'september', sept: 'september', september: 'september', '09': 'september', '9': 'september',
+  oct: 'october', october: 'october', '10': 'october',
+  nov: 'november', november: 'november', '11': 'november',
+  dec: 'december', december: 'december', '12': 'december',
+};
+
+function normalizeFeeMonthKey(raw: unknown): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[.,]+$/g, '')
+    .replace(/\s+/g, ' ');
+  if (!cleaned) return '';
+  return FEE_MONTH_ALIASES[cleaned] || cleaned;
+}
+
 export const createFeeRecord = async (data: Omit<FeeRecord, 'id'>) => {
   assertWriteRoleAllowed('feeRecords', { method: 'POST', payload: data });
   const activeUser = getActiveAuthUser();
@@ -3287,22 +3532,43 @@ export const createFeeRecord = async (data: Omit<FeeRecord, 'id'>) => {
   const targetYmd = toLocalYmd(data.payments?.[0]?.date || data.createdAt || todayLocalYmd());
   assertLedgerDateOpenForTenant(targetYmd);
 
-  // Bug 1: Prevent duplicate billable fee records for the same (studentId, month, year, feeType).
+  // Prevent duplicate billable fee records:
+  // - Normalize month aliases ('dec' / 'Dec.' / 'December' -> 'december')
+  // - For feeType === 'annual', block a second annual charge in the same calendar year regardless of month
   // Advance Credit records and miscellaneous 'other' charges are intentionally allowed multiple times.
-  const normalizedMonth = String(data.month || '').trim().toLowerCase();
+  const normalizedMonth = normalizeFeeMonthKey(data.month);
   const normalizedYear = String(data.year || '').trim();
   const normalizedHead = String(data.feeType || 'monthly').trim().toLowerCase();
   const isAdvanceDeposit =
     normalizedMonth.includes('advance') ||
     String(data.voucherNo || '').toUpperCase().startsWith('BLS-ADV');
-  if (!isAdvanceDeposit && normalizedHead !== 'other' && data.studentId && normalizedMonth && normalizedYear) {
+  if (!isAdvanceDeposit && normalizedHead !== 'other' && data.studentId && normalizedYear) {
     const activeTenantId = getActiveTenantId();
-    const existingDup = reactiveStore
+    const tenantFees = reactiveStore
       .getCollection<FeeRecord>('feeRecords', activeTenantId)
-      .find((f) => {
-        if (f.isDeleted) return false;
-        if (!assertTenantIsolation(f.tenantId, activeTenantId)) return false;
-        const fMonth = String(f.month || '').trim().toLowerCase();
+      .filter((f) => !f.isDeleted && assertTenantIsolation(f.tenantId, activeTenantId));
+
+    if (normalizedHead === 'annual') {
+      const existingAnnual = tenantFees.find(
+        (f) =>
+          !isAdvanceFeeRecord(f) &&
+          f.studentId === data.studentId &&
+          String(f.year || '').trim() === normalizedYear &&
+          String(f.feeType || '').trim().toLowerCase() === 'annual'
+      );
+      if (existingAnnual) {
+        if (existingAnnual.status === 'paid' || sanitizeMoney(existingAnnual.balance) <= 0) {
+          throw new Error(
+            `Annual fee for ${data.year} is already paid — duplicate annual charge blocked.`
+          );
+        }
+        throw new Error(
+          `Annual fee for ${data.year} already exists — collect remaining balance on the existing invoice.`
+        );
+      }
+    } else if (normalizedMonth) {
+      const existingDup = tenantFees.find((f) => {
+        const fMonth = normalizeFeeMonthKey(f.month);
         const fHead = String(f.feeType || 'monthly').trim().toLowerCase();
         return (
           f.studentId === data.studentId &&
@@ -3311,15 +3577,16 @@ export const createFeeRecord = async (data: Omit<FeeRecord, 'id'>) => {
           fHead === normalizedHead
         );
       });
-    if (existingDup) {
-      if (existingDup.status === 'paid' || sanitizeMoney(existingDup.balance) <= 0) {
+      if (existingDup) {
+        if (existingDup.status === 'paid' || sanitizeMoney(existingDup.balance) <= 0) {
+          throw new Error(
+            `${data.month} ${data.year} ${normalizedHead} fee is already paid — collect Advance Fee for next month instead.`
+          );
+        }
         throw new Error(
-          `${data.month} ${data.year} ${normalizedHead} fee is already paid — collect Advance Fee for next month instead.`
+          `${data.month} ${data.year} ${normalizedHead} challan already exists — collect remaining balance on the existing invoice.`
         );
       }
-      throw new Error(
-        `${data.month} ${data.year} ${normalizedHead} challan already exists — collect remaining balance on the existing invoice.`
-      );
     }
   }
 
@@ -3328,25 +3595,113 @@ export const createFeeRecord = async (data: Omit<FeeRecord, 'id'>) => {
 
 export const updateFeeRecord = async (id: string, data: Partial<FeeRecord>) => {
   assertWriteRoleAllowed('feeRecords', { method: 'PATCH', payload: data, resourceId: id });
+  validateDomainWritePayload('feeRecords', 'PATCH', data as Record<string, any>);
   const activeTenantId = getActiveTenantId();
   const existing = reactiveStore
     .getCollection<FeeRecord>('feeRecords', activeTenantId)
     .find((f) => f.id === id && assertTenantIsolation(f.tenantId, activeTenantId));
 
   const activeUser = getActiveAuthUser();
+  const hasWaive = Boolean(activeUser && hasUserPermission(activeUser as User, 'fees.waive'));
+  const existingReceived = existing ? resolveReceivedAmount(existing) : 0;
+  const isExistingPaid = Boolean(
+    existing &&
+      (existing.status === 'paid' ||
+        (existingReceived > 0 && existingReceived >= sanitizeMoney(existing.totalFee)))
+  );
+
+  // Immutable identity/ledger fields on existing paid vouchers
+  if (existing && isExistingPaid) {
+    if (
+      data.studentId !== undefined &&
+      String(data.studentId).trim() !== String(existing.studentId || '').trim()
+    ) {
+      throw new Error('Cannot mutate studentId on a paid fee voucher.');
+    }
+    if (
+      data.month !== undefined &&
+      normalizeFeeMonthKey(data.month) !== normalizeFeeMonthKey(existing.month)
+    ) {
+      throw new Error('Cannot mutate month on a paid fee voucher.');
+    }
+    if (
+      data.year !== undefined &&
+      String(data.year).trim() !== String(existing.year || '').trim()
+    ) {
+      throw new Error('Cannot mutate year on a paid fee voucher.');
+    }
+    if (
+      data.feeType !== undefined &&
+      String(data.feeType).trim().toLowerCase() !== String(existing.feeType || '').trim().toLowerCase()
+    ) {
+      throw new Error('Cannot mutate feeType on a paid fee voucher.');
+    }
+  }
+
+  // Validate payment entries & guard negative refund entries
+  let hasNewNegativePayment = false;
+  if (Array.isArray(data.payments)) {
+    const existingNegIds = new Set(
+      (existing?.payments || [])
+        .filter((p) => Number(p?.amount) < 0)
+        .map((p) => p.id)
+    );
+    const existingNegCount = (existing?.payments || []).filter((p) => Number(p?.amount) < 0).length;
+    let incomingNegCount = 0;
+    for (const p of data.payments) {
+      const amt = Number(p?.amount);
+      if (!Number.isFinite(amt)) {
+        throw new Error('Validation failed: payment entry amount must be a finite number.');
+      }
+      if (amt < 0) {
+        incomingNegCount += 1;
+        if (!p?.id || !existingNegIds.has(p.id)) {
+          hasNewNegativePayment = true;
+        }
+      }
+    }
+    if (incomingNegCount > existingNegCount) {
+      hasNewNegativePayment = true;
+    }
+  }
+
+  if (hasNewNegativePayment && !hasWaive) {
+    throw new Error('Permission denied: missing "fees.waive" capability to record negative refund entries.');
+  }
+
   if (activeUser) {
+    const isMarkingPaidDirectlyWithoutLedger = Boolean(
+      existing &&
+        data.status === 'paid' &&
+        existing.status !== 'paid' &&
+        (() => {
+          const nextTotal = sanitizeMoney(
+            data.totalFee !== undefined ? data.totalFee : existing.totalFee
+          );
+          const nextReceived = resolveReceivedAmount({ ...existing, ...data });
+          return nextTotal > 0 && nextReceived < nextTotal;
+        })()
+    );
+    const isDeletingPaidVoucher = Boolean(
+      existing && data.isDeleted === true && existingReceived > 0
+    );
     const isWaiveOrDiscount = Boolean(
       (data.concessionAmount !== undefined &&
         Number(data.concessionAmount) > Number(existing?.concessionAmount ?? 0)) ||
         (data.totalFee !== undefined &&
           existing &&
           Number(data.totalFee) < Number(existing.totalFee)) ||
+        (data.lateFine !== undefined &&
+          existing &&
+          Number(data.lateFine) < Number(existing.lateFine ?? 0)) ||
         (data.discountType !== undefined &&
           existing &&
-          data.discountType !== (existing as any).discountType)
+          data.discountType !== (existing as any).discountType) ||
+        isMarkingPaidDirectlyWithoutLedger ||
+        isDeletingPaidVoucher
     );
-    if (isWaiveOrDiscount && !hasUserPermission(activeUser as User, 'fees.waive')) {
-      throw new Error('Permission denied: missing "fees.waive" capability to waive or discount fees.');
+    if (isWaiveOrDiscount && !hasWaive) {
+      throw new Error('Permission denied: missing "fees.waive" capability to waive, discount, force-pay, or delete a paid fee voucher.');
     }
     if (!hasUserPermission(activeUser as User, 'fees.collect') && !isWaiveOrDiscount) {
       throw new Error('Permission denied: missing "fees.collect" capability to modify fee records.');
@@ -3398,21 +3753,32 @@ export const addPaymentToFeeRecord = async (
   const fee = await fetchAPI<FeeRecord>(`/feeRecords/${feeId}`);
   if (!fee || fee.isDeleted) throw new Error('Fee record not found');
 
+  const normalizedReceipt = String(receiptNo || '').trim();
+  if (normalizedReceipt) {
+    const existingReceipt = (fee.payments || []).some(
+      (p) => String(p?.receiptNo || '').trim().toLowerCase() === normalizedReceipt.toLowerCase()
+    );
+    if (existingReceipt) {
+      throw new Error(`Duplicate receipt number "${normalizedReceipt}" already exists on this voucher.`);
+    }
+  }
+
   const safeAmount = roundMoney(amount);
-  const currentPaid = roundMoney(sanitizeMoney(fee.paid));
+  // Single source of truth: derive currentPaid from payments[] ledger instead of stale fee.paid
+  const currentPaid = resolveReceivedAmount(fee);
   const currentTotal = roundMoney(sanitizeMoney(fee.totalFee));
   const currentBalance = roundMoney(Math.max(0, currentTotal - currentPaid));
   if (safeAmount > currentBalance) {
     throw new Error(`Payment amount (${safeAmount}) exceeds remaining fee balance (${currentBalance}).`);
   }
 
-  const paid = roundMoney(currentPaid + safeAmount);
-  const balance = roundMoney(Math.max(0, currentTotal - paid));
-  const status = balance <= 0 ? 'paid' : paid > 0 ? 'partial' : 'pending';
   const payments = [
     ...(fee.payments || []),
-    { id: `pay-${Date.now()}`, amount: safeAmount, date: new Date().toISOString(), method, receiptNo, receivedBy }
+    { id: `pay-${Date.now()}`, amount: safeAmount, date: new Date().toISOString(), method, receiptNo: normalizedReceipt, receivedBy }
   ];
+  const paid = resolveReceivedAmount({ ...fee, payments });
+  const balance = roundMoney(Math.max(0, currentTotal - paid));
+  const status = balance <= 0 ? 'paid' : paid > 0 ? 'partial' : 'pending';
   return updateFeeRecord(feeId, { paid, balance, status, payments, paymentMode: method === 'cash' ? 'cash' : 'bank' });
 };
 export const softDeleteFeeRecord = (id: string) => updateFeeRecord(id, { isDeleted: true });
@@ -3590,11 +3956,21 @@ export async function recordFeeCollectionToErp(params: {
     let finePortion = 0;
     let principalPortion = amt;
     if (fineAcc && lateFine > 0) {
+      // Allocate tuition/principal FIRST, then late fine from remaining payment
+      // so waiving a fine never leaves principal revenue understated.
+      const feeTotal = roundMoney(sanitizeMoney(params.fee.totalFee));
+      const principalTotal = roundMoney(Math.max(0, feeTotal - lateFine));
       const priorPaid = computePriorNonAdvancePaid(params.fee, amt, receiptNo, params.paymentId);
-      const fineCovered = Math.min(lateFine, priorPaid);
-      const remainingFine = roundMoney(Math.max(0, lateFine - fineCovered));
-      finePortion = roundMoney(Math.min(amt, remainingFine));
-      principalPortion = roundMoney(amt - finePortion);
+      const remainingPrincipal = roundMoney(Math.max(0, principalTotal - priorPaid));
+      principalPortion = roundMoney(Math.min(amt, remainingPrincipal));
+      const remainderAfterPrincipal = roundMoney(Math.max(0, amt - principalPortion));
+      const priorFinePaid = roundMoney(Math.max(0, priorPaid - principalTotal));
+      const remainingFine = roundMoney(Math.max(0, lateFine - priorFinePaid));
+      finePortion = roundMoney(Math.min(remainderAfterPrincipal, remainingFine));
+      const unallocated = roundMoney(Math.max(0, amt - principalPortion - finePortion));
+      if (unallocated > 0) {
+        principalPortion = roundMoney(principalPortion + unallocated);
+      }
     }
 
     const creditLines: Array<{
@@ -3834,12 +4210,23 @@ export async function syncOperationsToErpGl(
     return { syncedFees: 0, syncedExpenses: 0, skipped: 0 };
   }
 
+  const launchConfig = getFinanceLaunchConfig(getTenantRecordById(tenantId));
   const allFees = reactiveStore
     .getCollection<FeeRecord>('feeRecords', tenantId)
-    .filter((f) => !f.isDeleted && assertTenantIsolation(f.tenantId, tenantId));
+    .filter(
+      (f) =>
+        !f.isDeleted &&
+        assertTenantIsolation(f.tenantId, tenantId) &&
+        isFeeRecordOnOrAfterLaunch(f, launchConfig)
+    );
   const allExpenses = reactiveStore
     .getCollection<Expense>('expenses', tenantId)
-    .filter((e) => !e.isDeleted && assertTenantIsolation(e.tenantId, tenantId));
+    .filter(
+      (e) =>
+        !e.isDeleted &&
+        assertTenantIsolation(e.tenantId, tenantId) &&
+        isExpenseOnOrAfterLaunch(e, launchConfig)
+    );
 
   const bundle = await fetchAccountingBundle(tenantId);
   const seenIdemKeys = collectSeenIdempotencyKeys(bundle);
@@ -4207,6 +4594,11 @@ function validateAttendancePayload(
         `Validation failed: invalid attendance date "${String(data.date || '')}". Expected YYYY-MM-DD.`
       );
     }
+    if (String(data.date).trim() > todayLocalYmd()) {
+      throw new Error(
+        `Validation failed: future attendance date "${String(data.date).trim()}" is not allowed.`
+      );
+    }
   }
   if (requireNonEmptyRecords || data.records !== undefined) {
     if (!Array.isArray(data.records)) {
@@ -4227,27 +4619,54 @@ function validateAttendancePayload(
           .filter((u) => assertTenantIsolation(u.tenantId, activeTenantId))
       : [];
     const userById = new Map<string, User>(tenantUsers.map((u) => [u.id, u]));
+    const hasUsersDirectory = tenantUsers.length > 0;
+    const seenStudentIds = new Set<string>();
 
     for (const rec of data.records) {
-      if (!rec || typeof rec !== 'object' || !String(rec.studentId || '').trim()) {
+      const recStudentId = String(rec?.studentId || '').trim();
+      if (!rec || typeof rec !== 'object' || !recStudentId) {
         throw new Error('Validation failed: every attendance entry must have a valid studentId.');
       }
+      if (seenStudentIds.has(recStudentId)) {
+        throw new Error(
+          `Validation failed: duplicate studentId "${recStudentId}" in attendance register.`
+        );
+      }
+      seenStudentIds.add(recStudentId);
       if (!ALLOWED_ATTENDANCE_STATUSES.has(String(rec.status || ''))) {
         throw new Error(
-          `Validation failed: invalid attendance status "${String(rec.status || '')}" for student "${rec.studentId}".`
+          `Validation failed: invalid attendance status "${String(rec.status || '')}" for student "${recStudentId}".`
         );
       }
       if (!isTeacherAtt && data.classId) {
-        const knownUser = userById.get(rec.studentId);
+        const knownUser = userById.get(recStudentId);
+        if (!knownUser && hasUsersDirectory) {
+          throw new Error(
+            `Validation failed: unknown studentId "${recStudentId}" is not enrolled in this campus.`
+          );
+        }
         if (knownUser) {
           if (knownUser.role !== 'student') {
             throw new Error(
-              `Validation failed: user "${rec.studentId}" is not a student and cannot be marked in class attendance.`
+              `Validation failed: user "${recStudentId}" is not a student and cannot be marked in class attendance.`
+            );
+          }
+          const uStatus = String(knownUser.status || '').trim().toLowerCase();
+          const uLifecycle = String(knownUser.studentLifecycleStatus || '').trim().toLowerCase();
+          if (
+            knownUser.isArchived ||
+            uStatus === 'inactive' ||
+            uStatus === 'archived' ||
+            uStatus === 'deleted' ||
+            (uLifecycle && uLifecycle !== 'active')
+          ) {
+            throw new Error(
+              `Validation failed: student "${knownUser.name || recStudentId}" is not Active (${knownUser.studentLifecycleStatus || knownUser.status || 'archived'}) and cannot be marked in attendance.`
             );
           }
           if (knownUser.classId && knownUser.classId !== data.classId) {
             throw new Error(
-              `Validation failed: student "${knownUser.name || rec.studentId}" does not belong to class "${data.classId}".`
+              `Validation failed: student "${knownUser.name || recStudentId}" does not belong to class "${data.classId}".`
             );
           }
         }
@@ -4355,16 +4774,35 @@ export const updateAttendance = async (id: string, data: Partial<AttendanceRecor
       data.approvedAt !== undefined ||
       data.parentReportSentAt !== undefined ||
       data.windowClosedAt !== undefined);
+  let nextData: Partial<AttendanceRecord> = data;
   if (existing.isLocked !== false) {
     if (data.isLocked === false && canUnlock) {
-      // Authorized unlock via attendance.unlock permission
+      if (data.records !== undefined && data.approvalStatus === 'approved') {
+        throw new Error(
+          'Security error: cannot unlock, rewrite records, and approve an attendance register in one call. Unlock first, then update and approve separately.'
+        );
+      }
+      if (data.approvalStatus === 'approved') {
+        throw new Error(
+          'Security error: cannot unlock and approve an attendance register in the same call. Approval must be a separate authorized action.'
+        );
+      }
+      if (data.records !== undefined) {
+        throw new Error(
+          'Security error: cannot unlock and rewrite attendance records in the same call. Unlock first, then submit updated records.'
+        );
+      }
+      // Transition cleanly out of approved state when unlocked
+      if (existing.approvalStatus === 'approved' && data.approvalStatus === undefined) {
+        nextData = { ...data, approvalStatus: 'pending_principal' };
+      }
     } else if (isApprovalMetaOnlyUpdate && canApproveMeta) {
       // Authorized Principal/Admin approval metadata update on locked register
     } else {
       throw new Error('Attendance has already been submitted and locked. It cannot be edited.');
     }
   }
-  return executeLocalWrite<AttendanceRecord>('attendance', 'PATCH', data, id);
+  return executeLocalWrite<AttendanceRecord>('attendance', 'PATCH', nextData, id);
 };
 
 // Exam Results API
@@ -4379,8 +4817,82 @@ export const getExamResultsByStudent = async (studentId: string) => {
   return list.filter(r => r.studentId === studentId);
 };
 export const getExamResultById = (id: string) => fetchAPI<ExamResult>(`/examResults/${id}`);
-export const createExamResult = async (data: Omit<ExamResult, 'id'>) => executeLocalWrite<ExamResult>('examResults', 'POST', data);
-export const updateExamResult = async (id: string, data: Partial<ExamResult>) => executeLocalWrite<ExamResult>('examResults', 'PATCH', data, id);
+export const createExamResult = async (data: Omit<ExamResult, 'id'>) => {
+  assertWriteRoleAllowed('examResults', { method: 'POST', payload: data });
+  validateDomainWritePayload('examResults', 'POST', data as Record<string, any>);
+  const activeUser = getActiveAuthUser();
+  const canPublish =
+    !activeUser ||
+    activeUser.role === 'admin' ||
+    activeUser.role === 'superadmin' ||
+    activeUser.role === 'principal';
+  if (data.isPublished === true && !canPublish) {
+    throw new Error('Access denied: only Admin or Principal can publish exam results.');
+  }
+  const normStudent = String(data.studentId || '').trim();
+  const normSession = String(data.session || '').trim().toLowerCase();
+  if (normStudent && normSession) {
+    const activeTenantId = getActiveTenantId();
+    const existingDup = reactiveStore
+      .getCollection<ExamResult>('examResults', activeTenantId)
+      .find(
+        (r) =>
+          assertTenantIsolation(r.tenantId, activeTenantId) &&
+          String(r.studentId || '').trim() === normStudent &&
+          String(r.session || '').trim().toLowerCase() === normSession
+      );
+    if (existingDup) {
+      throw new Error(
+        `Duplicate exam result: a result for student "${normStudent}" in session "${data.session}" already exists.`
+      );
+    }
+  }
+  return executeLocalWrite<ExamResult>('examResults', 'POST', data);
+};
+export const updateExamResult = async (id: string, data: Partial<ExamResult>) => {
+  assertWriteRoleAllowed('examResults', { method: 'PATCH', payload: data, resourceId: id });
+  const activeTenantId = getActiveTenantId();
+  const existing = reactiveStore
+    .getCollection<ExamResult>('examResults', activeTenantId)
+    .find((r) => r.id === id && assertTenantIsolation(r.tenantId, activeTenantId));
+  const activeUser = getActiveAuthUser();
+  const canEditPublished =
+    !activeUser ||
+    activeUser.role === 'admin' ||
+    activeUser.role === 'superadmin' ||
+    activeUser.role === 'principal';
+  if (existing?.isPublished === true && !canEditPublished) {
+    throw new Error(
+      'Access denied: published exam results cannot be modified by non-admin/non-principal users.'
+    );
+  }
+  if (data.isPublished === true && activeUser && !canEditPublished) {
+    throw new Error('Access denied: only Admin or Principal can publish exam results.');
+  }
+  const merged = existing ? { ...existing, ...data } : data;
+  validateDomainWritePayload('examResults', 'PATCH', merged as Record<string, any>);
+  if (existing && (data.studentId !== undefined || data.session !== undefined)) {
+    const nextStudent = String(merged.studentId || '').trim();
+    const nextSession = String(merged.session || '').trim().toLowerCase();
+    if (nextStudent && nextSession) {
+      const existingDup = reactiveStore
+        .getCollection<ExamResult>('examResults', activeTenantId)
+        .find(
+          (r) =>
+            r.id !== id &&
+            assertTenantIsolation(r.tenantId, activeTenantId) &&
+            String(r.studentId || '').trim() === nextStudent &&
+            String(r.session || '').trim().toLowerCase() === nextSession
+        );
+      if (existingDup) {
+        throw new Error(
+          `Duplicate exam result: another result for student "${nextStudent}" in session "${merged.session}" already exists.`
+        );
+      }
+    }
+  }
+  return executeLocalWrite<ExamResult>('examResults', 'PATCH', data, id);
+};
 export const deleteExamResult = async (id: string) => executeLocalWrite<void>('examResults', 'DELETE', undefined, id);
 
 export const getAverageResultByClass = (examResults: ExamResult[], classes: Class[]) => {

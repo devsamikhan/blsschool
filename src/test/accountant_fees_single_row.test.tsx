@@ -92,6 +92,15 @@ vi.mock('@/contexts/AuthContext/AuthContext', () => ({
     activeTenant: {
       id: DEFAULT_TENANT_ID,
       schoolName: 'BLS Esakhel Campus',
+      metadata: {
+        financeLaunch: {
+          launchStartDate: '2026-01-01',
+          startMonth: 1,
+          startYear: 2026,
+          annualCharges: { enabled: true, collectionMonth: null, collectionYear: 2026 },
+          otherCharges: { enabled: true, collectionMonth: null, collectionYear: 2026 },
+        },
+      },
     },
     isAuthenticated: true,
     login: vi.fn(),

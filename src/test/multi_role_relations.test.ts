@@ -151,13 +151,17 @@ describe('Institutional Multi-Role Relationships & Real-World Data Flow Suite', 
       const classId = 'cls-grade-9a';
       const today = '2026-08-22';
 
+      const s1 = await createUser({ schoolId: 'STU-ATT-1', name: 'Ali Raza', role: 'student', status: 'active', classId });
+      const s2 = await createUser({ schoolId: 'STU-ATT-2', name: 'Sara Khan', role: 'student', status: 'active', classId });
+      const s3 = await createUser({ schoolId: 'STU-ATT-3', name: 'Hamza Shah', role: 'student', status: 'active', classId });
+
       const attendance = await createAttendance({
         classId,
         date: today,
         records: [
-          { studentId: 'stu-1', status: 'present' },
-          { studentId: 'stu-2', status: 'present' },
-          { studentId: 'stu-3', status: 'absent' },
+          { studentId: s1.id, status: 'present' },
+          { studentId: s2.id, status: 'present' },
+          { studentId: s3.id, status: 'absent' },
         ],
         markedBy: 'tch-prof-ahmad',
         timestamp: new Date().toISOString(),

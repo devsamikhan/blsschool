@@ -624,7 +624,7 @@ export function UserProfileDrawer({
         {/* Scrollable Body */}
         <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain p-4 sm:p-6 space-y-5">
           {/* 1. IDENTITY HEADER */}
-          <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-gradient-to-br from-slate-50 to-white dark:from-slate-900 dark:to-slate-950 p-4 space-y-4">
+          <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-4 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-start gap-4">
               <div className="h-16 w-16 sm:h-20 sm:w-20 rounded-2xl border border-slate-200 dark:border-slate-700 bg-indigo-50 dark:bg-indigo-950/60 flex items-center justify-center overflow-hidden shrink-0">
                 {safeAvatarUrl && !avatarError ? (
@@ -671,11 +671,11 @@ export function UserProfileDrawer({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300 min-w-0">
-                  <span className="font-mono font-bold text-slate-800 dark:text-slate-100 break-all">
+                  <span className="font-mono tabular-nums font-bold text-slate-800 dark:text-slate-100 break-all">
                     ID: {activeUser.schoolId}
                   </span>
                   {activeUser.regNo && (
-                    <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400 break-all">
+                    <span className="font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400 break-all">
                       Reg#: {activeUser.regNo}
                     </span>
                   )}
@@ -690,11 +690,11 @@ export function UserProfileDrawer({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-xs min-w-0">
                   <div className="flex items-center gap-2 text-slate-700 dark:text-slate-300 min-w-0">
                     <Phone className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
-                    <span className="font-mono break-all">{formattedCallPhone || 'No Call Phone'}</span>
+                    <span className="font-mono tabular-nums break-all">{formattedCallPhone || 'No Call Phone'}</span>
                   </div>
                   <div className="flex items-center gap-2 text-slate-700 dark:text-slate-300 min-w-0">
                     <MessageCircle className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
-                    <span className="font-mono break-all">{formattedWaPhone || 'No WhatsApp'}</span>
+                    <span className="font-mono tabular-nums break-all">{formattedWaPhone || 'No WhatsApp'}</span>
                   </div>
                   {activeUser.email && (
                     <div className="flex items-start gap-2 text-slate-600 dark:text-slate-400 min-w-0">
@@ -740,7 +740,7 @@ export function UserProfileDrawer({
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Clock className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
                         <span>Last Login:</span>
-                        <strong className="text-slate-800 dark:text-slate-100">
+                        <strong className="text-slate-800 dark:text-slate-100 tabular-nums">
                           {activeUser.lastLoginAt
                             ? formatDateTimeDisplay(activeUser.lastLoginAt)
                             : 'Never logged in'}
@@ -825,7 +825,7 @@ export function UserProfileDrawer({
 
           {/* 2. DOCUMENTS CHECKLIST & GUARDIAN / STAFF INFO */}
           {activeUser.role === 'student' && (
-            <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 p-4 space-y-3">
+            <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
                   <FileCheck2 className="h-4 w-4 text-emerald-600" />
@@ -911,7 +911,7 @@ export function UserProfileDrawer({
           )}
 
           {isStaffRole && (
-            <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 p-4 space-y-3">
+            <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-4 space-y-3">
               <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
                 <Briefcase className="h-4 w-4 text-indigo-600" />
                 Staff &amp; Payroll Profile
@@ -970,7 +970,7 @@ export function UserProfileDrawer({
           )}
 
           {activeUser.role === 'parent' && (
-            <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 p-4 space-y-3">
+            <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
                   <ShieldCheck className="h-4 w-4 text-teal-600" />
@@ -1008,7 +1008,7 @@ export function UserProfileDrawer({
 
           {/* 3. ACADEMIC / FINANCIAL SNAPSHOT (RBAC-gated) */}
           {showSnapshotSection && (
-          <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 p-4 space-y-3">
+          <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
                 <Wallet className="h-4 w-4 text-emerald-600" />
@@ -1031,7 +1031,7 @@ export function UserProfileDrawer({
                   <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 block">
                     Monthly Salary
                   </span>
-                  <span className="text-lg font-black text-emerald-800 dark:text-emerald-200 break-words block">
+                  <span className="text-lg font-black tabular-nums text-emerald-800 dark:text-emerald-200 break-words block">
                     Rs. {(financialAndAttendance?.monthlySalary || 0).toLocaleString()}
                   </span>
                 </div>
@@ -1064,12 +1064,12 @@ export function UserProfileDrawer({
                     <span className="text-[10px] font-bold uppercase text-sky-700 dark:text-sky-300 block">
                       Attendance
                     </span>
-                    <span className="text-lg font-black text-sky-900 dark:text-sky-100 break-words block">
+                    <span className="text-lg font-black tabular-nums text-sky-900 dark:text-sky-100 break-words block">
                       {financialAndAttendance?.hasAttendanceData
                         ? `${financialAndAttendance.attendancePercentage}%`
                         : '—'}
                     </span>
-                    <span className="text-[10px] text-slate-500 dark:text-slate-400 block break-words">
+                    <span className="text-[10px] tabular-nums text-slate-500 dark:text-slate-400 block break-words">
                       {financialAndAttendance?.hasAttendanceData
                         ? `${financialAndAttendance.presentDays + financialAndAttendance.lateDays}/${financialAndAttendance.totalMarkedDays} days`
                         : 'No logs yet'}
@@ -1083,10 +1083,10 @@ export function UserProfileDrawer({
                       <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">
                         Total Billed
                       </span>
-                      <span className="text-base font-black text-slate-900 dark:text-white break-words block">
+                      <span className="text-base font-black tabular-nums text-slate-900 dark:text-white break-words block">
                         Rs. {(financialAndAttendance?.totalBilled || 0).toLocaleString()}
                       </span>
-                      <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
+                      <span className="text-[10px] tabular-nums text-slate-500 dark:text-slate-400 block">
                         {financialAndAttendance?.feeRecordsCount || 0} vouchers
                       </span>
                     </div>
@@ -1095,7 +1095,7 @@ export function UserProfileDrawer({
                       <span className="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-300 block">
                         Total Paid
                       </span>
-                      <span className="text-base font-black text-emerald-800 dark:text-emerald-200 break-words block">
+                      <span className="text-base font-black tabular-nums text-emerald-800 dark:text-emerald-200 break-words block">
                         Rs. {(financialAndAttendance?.totalPaid || 0).toLocaleString()}
                       </span>
                       <span className="text-[10px] text-emerald-700/80 dark:text-emerald-400 block break-words">
@@ -1116,10 +1116,10 @@ export function UserProfileDrawer({
                       <span className="text-[10px] font-bold uppercase text-amber-700 dark:text-amber-300 block">
                         Pending Arrears
                       </span>
-                      <span className="text-base font-black text-amber-900 dark:text-amber-200 break-words block">
+                      <span className="text-base font-black tabular-nums text-amber-900 dark:text-amber-200 break-words block">
                         Rs. {(financialAndAttendance?.pendingBalance || 0).toLocaleString()}
                       </span>
-                      <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
+                      <span className="text-[10px] tabular-nums text-slate-500 dark:text-slate-400 block">
                         {financialAndAttendance?.overdueCount
                           ? `${financialAndAttendance.overdueCount} overdue`
                           : 'Up to date'}
@@ -1134,7 +1134,7 @@ export function UserProfileDrawer({
 
           {/* 4. FAMILY / LINKED CHILDREN & SIBLINGS SECTION (RBAC-gated) */}
           {effectiveAccess.showFamilyGraph && (activeUser.role === 'student' || activeUser.role === 'parent') && (
-            <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 p-4 space-y-3">
+            <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
                   <Users className="h-4 w-4 text-indigo-600" />
@@ -1161,11 +1161,11 @@ export function UserProfileDrawer({
               visibleSiblings.length === 0 &&
               visibleMatchingParents.length === 0 ? (
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  No sibling or parent accounts matched by Father CNIC or mobile number yet.
+                  No linked siblings or parent matched yet.
                 </p>
               ) : activeUser.role === 'parent' && visibleLinkedChildren.length === 0 ? (
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  No students currently linked to this parent account.
+                  No students linked yet.
                 </p>
               ) : (
                 <div className="space-y-2">
@@ -1260,20 +1260,20 @@ export function UserProfileDrawer({
 
           {/* 5. PER-USER ACTIVITY & AUDIT TRAIL (RBAC-gated) */}
           {effectiveAccess.showAuditTrail && (
-          <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 p-4 space-y-3">
+          <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
                 <History className="h-4 w-4 text-slate-600 dark:text-slate-300" />
-                Activity &amp; Audit Trail (Last 15)
+                Activity &amp; Audit Trail
               </h4>
-              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 shrink-0">
+              <span className="text-[11px] font-semibold tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
                 {userAuditEntries.length} events
               </span>
             </div>
 
             {userAuditEntries.length === 0 ? (
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                No audit log events recorded for this user yet.
+                No audit events recorded.
               </p>
             ) : (
               <div className="space-y-2">
@@ -1291,7 +1291,7 @@ export function UserProfileDrawer({
                           By {entry.user} ({entry.role}) • {entry.type}
                         </p>
                       </div>
-                      <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono shrink-0">
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono tabular-nums shrink-0">
                         {formatDateTimeDisplay(entry.timestamp)}
                       </span>
                     </div>
@@ -1325,7 +1325,7 @@ export function UserProfileDrawer({
                     Confirm Soft Archive (Ledgers Preserved)
                   </h4>
                   <p className="text-[11px] text-rose-700/90 dark:text-rose-300/90 break-words">
-                    Deactivates login access while keeping all historical fee vouchers, attendance, and homework records intact.
+                    Deactivates login while keeping fees, attendance &amp; records intact.
                   </p>
                 </div>
                 <button

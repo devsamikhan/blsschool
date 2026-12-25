@@ -196,10 +196,10 @@ export function ApprovalQueuePanel({
           </div>
           <div className="min-w-0">
             <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white break-words">
-              Maker-Checker Approval Queue
+              Approval Queue
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 break-words">
-              High-risk fee waivers, salary revisions, strike-offs, and permission escalations.
+              Fee waivers, salaries, strike-offs &amp; role changes.
             </p>
           </div>
         </div>
@@ -250,7 +250,7 @@ export function ApprovalQueuePanel({
             aria-selected={filter === tab.id}
             onClick={() => setFilter(tab.id)}
             className={cn(
-              'min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors',
+              'min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold tabular-nums whitespace-nowrap transition-colors',
               filter === tab.id
                 ? 'bg-indigo-600 text-white shadow-sm'
                 : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
@@ -264,15 +264,15 @@ export function ApprovalQueuePanel({
       {/* Body */}
       <div className="p-4 sm:p-5">
         {visibleRequests.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center space-y-2">
+          <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/40 dark:bg-slate-900/40 p-8 text-center space-y-1.5">
             <Clock className="h-8 w-8 mx-auto text-slate-400" />
             <div className="text-sm font-semibold text-slate-700 dark:text-slate-200">
               {filter === 'pending'
                 ? 'No pending approval requests'
                 : 'No approval history recorded yet'}
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-              Sensitive changes submitted by staff appear here for Admin or Principal sign-off.
+            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
+              Submitted requests appear here for Admin or Principal sign-off.
             </p>
           </div>
         ) : (
@@ -283,6 +283,7 @@ export function ApprovalQueuePanel({
               const isPending = req.status === 'pending';
               const isDestructive =
                 req.actionType === 'student_strike_off' ||
+                req.actionType === 'user_archive' ||
                 req.actionType === 'permission_escalation';
               const isConfirming = confirmingRequestId === req.id;
               const isProcessing = processingRequestId === req.id;
@@ -290,7 +291,7 @@ export function ApprovalQueuePanel({
               return (
                 <div
                   key={req.id}
-                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 p-3.5 sm:p-4 space-y-3 min-w-0"
+                  className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 p-3.5 sm:p-4 space-y-3 min-w-0 shadow-sm transition-colors"
                 >
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 min-w-0">
                     <div className="space-y-1 min-w-0 flex-1">
@@ -324,9 +325,9 @@ export function ApprovalQueuePanel({
                       <div className="text-xs text-slate-600 dark:text-slate-300 break-words">
                         {req.reason || 'No justification provided.'}
                       </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 break-words">
-                        Requested by <span className="font-semibold">{req.requestedBy}</span> (
-                        {req.requestedByRole}) • {formatTimestamp(req.requestedAt)}
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums break-words">
+                        By <span className="font-semibold">{req.requestedBy}</span> (
+                        {req.requestedByRole}) &bull; {formatTimestamp(req.requestedAt)}
                       </div>
                     </div>
 
@@ -335,7 +336,7 @@ export function ApprovalQueuePanel({
                         <div className="break-words">
                           Reviewed by <span className="font-semibold">{req.reviewedBy}</span>
                         </div>
-                        <div>{formatTimestamp(req.reviewedAt)}</div>
+                        <div className="tabular-nums">{formatTimestamp(req.reviewedAt)}</div>
                         {req.reviewNote && (
                           <div className="italic text-slate-600 dark:text-slate-300 mt-0.5 break-words">
                             “{req.reviewNote}”
@@ -349,7 +350,7 @@ export function ApprovalQueuePanel({
                     <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400 flex items-start sm:items-center gap-2 min-w-0">
                       <ShieldAlert className="h-4 w-4 text-amber-500 shrink-0 mt-0.5 sm:mt-0" />
                       <span className="min-w-0 break-words">
-                        Awaiting Principal or Admin sign-off (read-only view for your role).
+                        Awaiting Admin or Principal sign-off.
                       </span>
                     </div>
                   )}
@@ -364,9 +365,9 @@ export function ApprovalQueuePanel({
                           onChange={(e) =>
                             setReviewNotes((prev) => ({ ...prev, [req.id]: e.target.value }))
                           }
-                          placeholder="Optional review note..."
+                          placeholder="Review note (optional)"
                           aria-label={`Review note for ${req.targetUserName}`}
-                          className="flex-1 min-w-0 min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-base sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                          className="flex-1 min-w-0 min-h-[44px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-base sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                         />
                         <div className="flex gap-2">
                           <Button
@@ -398,11 +399,11 @@ export function ApprovalQueuePanel({
                       </div>
 
                       {isDestructive && isConfirming && (
-                        <div className="rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50/80 dark:bg-rose-950/40 p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                        <div className="rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50/80 dark:bg-rose-950/40 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
                           <div className="flex items-start gap-2 text-rose-800 dark:text-rose-200 min-w-0">
                             <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
                             <span className="min-w-0 break-words font-semibold">
-                              High-risk action: Confirm {meta.label} approval for {req.targetUserName}?
+                              Confirm {meta.label} for {req.targetUserName}?
                             </span>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">

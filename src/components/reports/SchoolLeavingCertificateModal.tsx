@@ -284,7 +284,7 @@ export function SchoolLeavingCertificateModal({
   };
 
   const modalFooter = (
-    <div className="flex flex-col-reverse sm:flex-row sm:flex-wrap sm:items-center sm:justify-end gap-2.5">
+    <div className="flex flex-col-reverse sm:flex-row sm:flex-wrap sm:items-center sm:justify-end gap-2 min-w-0">
       <Button
         variant="outline"
         onClick={onClose}
@@ -300,7 +300,7 @@ export function SchoolLeavingCertificateModal({
         className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 rounded-xl whitespace-normal text-center leading-tight disabled:opacity-50"
       >
         <FileDown className="h-4 w-4 shrink-0" />
-        <span>{isDownloadingPdf ? 'Saving PDF...' : 'Save & Open PDF'}</span>
+        <span>{isDownloadingPdf ? 'Saving...' : 'Save PDF'}</span>
       </Button>
       <Button
         type="button"
@@ -310,7 +310,7 @@ export function SchoolLeavingCertificateModal({
         className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 rounded-xl border-emerald-300 text-emerald-700 dark:border-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 whitespace-normal text-center leading-tight disabled:opacity-50"
       >
         <Share2 className="h-4 w-4 shrink-0" />
-        <span>WhatsApp / Share</span>
+        <span>WhatsApp</span>
       </Button>
       <Button
         disabled={!canIssue}
@@ -318,7 +318,7 @@ export function SchoolLeavingCertificateModal({
         className="w-full sm:w-auto min-h-[44px] h-auto py-2.5 px-4 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 whitespace-normal text-center leading-tight disabled:opacity-50"
       >
         <Printer className="h-4 w-4 shrink-0" />
-        <span>Print Official SLC</span>
+        <span>Print SLC</span>
       </Button>
     </div>
   );
@@ -327,8 +327,8 @@ export function SchoolLeavingCertificateModal({
     <AppModal
       isOpen={isOpen}
       onClose={onClose}
-      title="Exit Settlement & School Leaving Certificate (SLC)"
-      subtitle="Official student clearance & leaving certificate"
+      title="School Leaving Certificate"
+      subtitle="Clearance & withdrawal certificate"
       maxWidth="2xl"
       footer={modalFooter}
     >
@@ -339,7 +339,7 @@ export function SchoolLeavingCertificateModal({
               <div className="flex items-start gap-2.5 font-semibold">
                 <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
                 <span className="min-w-0 break-words">
-                  Warning: This student is still marked <strong>Active</strong> in the enrollment roster. Soft-archive the student as Left/Alumni/Struck Off when finalizing withdrawal.
+                  Student is still <strong>Active</strong>. Archive as Left/Alumni/Struck Off when finalizing withdrawal.
                 </span>
               </div>
             )}
@@ -347,11 +347,13 @@ export function SchoolLeavingCertificateModal({
               <div className="flex items-start gap-2.5 font-semibold">
                 <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
                 <span className="min-w-0 break-words">
-                  Outstanding dues of Rs. {pendingBalance.toLocaleString()} ({convertNumberToWords(pendingBalance)}) must be settled before issuing final clearance.
+                  Pending dues:{' '}
+                  <strong className="tabular-nums">Rs. {pendingBalance.toLocaleString()}</strong>{' '}
+                  ({convertNumberToWords(pendingBalance)}).
                 </span>
               </div>
             )}
-            <label className="flex items-start gap-2 pt-1.5 border-t border-rose-200 dark:border-rose-800/80 cursor-pointer select-none font-bold">
+            <label className="flex items-start gap-2.5 pt-2 min-h-[44px] border-t border-rose-200 dark:border-rose-800/80 cursor-pointer select-none font-bold">
               <input
                 type="checkbox"
                 checked={overrideConfirmed}
@@ -359,15 +361,15 @@ export function SchoolLeavingCertificateModal({
                 className="mt-0.5 h-4 w-4 rounded border-rose-400 text-rose-600 focus:ring-rose-500 shrink-0"
               />
               <span className="min-w-0 break-words">
-                I acknowledge the warning(s) above and authorize issuing this SLC ({certificateSerial}) anyway.
+                Authorize issuing SLC (<span className="tabular-nums">{certificateSerial}</span>) despite warnings.
               </span>
             </label>
           </div>
         ) : (
-          <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 flex items-start sm:items-center gap-3 text-xs text-emerald-700 dark:text-emerald-300 font-semibold min-w-0">
+          <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 flex items-start sm:items-center gap-2.5 text-xs text-emerald-700 dark:text-emerald-300 font-semibold min-w-0">
             <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 sm:mt-0" />
             <span className="min-w-0 break-words">
-              Student is archived and all institutional fee accounts are 100% cleared (Zero Dues). Ready for SLC issuance.
+              Archived with zero dues — ready to issue.
             </span>
           </div>
         )}

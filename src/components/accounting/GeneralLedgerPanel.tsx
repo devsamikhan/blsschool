@@ -573,7 +573,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
           <Button
             variant="outline"
             size="sm"
-            className="min-h-[36px] border-rose-300 dark:border-rose-700"
+            className="min-h-[44px] md:min-h-[32px] border-rose-300 dark:border-rose-700"
             onClick={() => void refresh()}
           >
             Retry
@@ -940,6 +940,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
                   type="date"
                   value={ledgerFromDate}
                   onChange={(e) => setLedgerFromDate(e.target.value)}
+                  className="min-h-[44px] md:min-h-[36px]"
                 />
               </div>
               <div className="space-y-1.5">
@@ -949,6 +950,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
                   type="date"
                   value={ledgerToDate}
                   onChange={(e) => setLedgerToDate(e.target.value)}
+                  className="min-h-[44px] md:min-h-[36px]"
                 />
               </div>
             </CardContent>
@@ -1268,7 +1270,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
                             <div className="font-mono font-semibold">
                               {je.entry_no} &bull; {je.entry_date}
                             </div>
-                            <div className="font-medium text-sm mt-0.5">{je.description}</div>
+                            <div className="font-medium text-sm mt-0.5 break-words">{je.description}</div>
                             <div className="text-[11px] text-muted-foreground capitalize">
                               {(je.source_type ?? '').replace(/_/g, ' ')}
                               {je.reference ? ` • Ref: ${je.reference}` : ''}
@@ -1282,7 +1284,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
                               variant={je.status === 'posted' ? 'default' : 'outline'}
                               className={
                                 je.status === 'posted'
-                                  ? 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100'
+                                  ? 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-500/20'
                                   : je.status === 'reversed'
                                     ? 'bg-rose-100 text-rose-800 border-rose-200 dark:bg-rose-500/20 dark:text-rose-300 dark:border-rose-800'
                                     : ''
@@ -1438,7 +1440,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
                                 variant={je.status === 'posted' ? 'default' : 'outline'}
                                 className={
                                   je.status === 'posted'
-                                    ? 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100'
+                                    ? 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-500/20'
                                     : je.status === 'reversed'
                                       ? 'bg-rose-100 text-rose-800 border-rose-200 dark:bg-rose-500/20 dark:text-rose-300 dark:border-rose-800'
                                       : ''
@@ -1534,7 +1536,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
       {/* MODAL: ADD / EDIT ACCOUNT HEAD                                     */}
       {/* ================================================================== */}
       <Dialog open={coaModalOpen} onOpenChange={setCoaModalOpen}>
-        <DialogContent aria-describedby={undefined} className="sm:max-w-md">
+        <DialogContent aria-describedby={undefined} className="sm:max-w-md max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
               {coaForm.id ? 'Edit Account' : 'Add Account'}
@@ -1658,7 +1660,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
       {/* MODAL: NEW MANUAL JOURNAL ENTRY                                    */}
       {/* ================================================================== */}
       <Dialog open={newJournalOpen} onOpenChange={setNewJournalOpen}>
-        <DialogContent className="sm:max-w-3xl">
+        <DialogContent className="sm:max-w-3xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>New Journal Entry</DialogTitle>
             <DialogDescription>
@@ -1710,7 +1712,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      className="min-h-[36px] h-9 px-2 text-muted-foreground hover:text-destructive"
+                      className="min-h-[44px] min-w-[44px] px-2 text-muted-foreground hover:text-destructive"
                       disabled={journalLinesDraft.length <= 2}
                       onClick={() => removeDraftLine(line.key)}
                       aria-label={`Remove line ${idx + 1}`}
@@ -1917,7 +1919,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
                   </span>
                 </div>
                 {journalValidation.valid ? (
-                  <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100">
+                  <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-500/20">
                     <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
                     Balanced
                   </Badge>
@@ -1970,7 +1972,7 @@ export const GeneralLedgerPanel: React.FC<GeneralLedgerPanelProps> = ({
       {/* MODAL: REVERSE JOURNAL ENTRY                                       */}
       {/* ================================================================== */}
       <Dialog open={Boolean(reverseTarget)} onOpenChange={(open) => !open && setReverseTarget(null)}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-md max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Reverse Journal Entry</DialogTitle>
             <DialogDescription>

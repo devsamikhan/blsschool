@@ -52,6 +52,7 @@ function getSafeRedirectPath(target: string | null, role: string): string {
 }
 
 const LAST_CAMPUS_STORAGE_KEY = 'bls_last_login_campus';
+const LAST_PORTAL_TAB_STORAGE_KEY = 'bls_login_last_tab';
 
 /**
  * Formats Pakistani mobile input smoothly into `0300-1234567` (11 local digits)
@@ -96,12 +97,36 @@ type LoginPortalTab = 'parent' | 'staff';
 type ParentLoginMode = 'family' | 'pin';
 
 export function Login() {
-  const [portalTab, setPortalTab] = useState<LoginPortalTab>('parent');
+  const [portalTab, setPortalTab] = useState<LoginPortalTab>(() => {
+    try {
+      return localStorage.getItem(LAST_PORTAL_TAB_STORAGE_KEY) === 'staff' ? 'staff' : 'parent';
+    } catch {
+      return 'parent';
+    }
+  });
   const [parentLoginMode, setParentLoginMode] = useState<ParentLoginMode>('family');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [pinKeypadOnly, setPinKeypadOnly] = useState(true);
+  const [pinKeypadOnly, setPinKeypadOnly] = useState(() => {
+    try {
+      return localStorage.getItem(LAST_PORTAL_TAB_STORAGE_KEY) !== 'staff';
+    } catch {
+      return true;
+    }
+  });
+
+  const handleSelectPortalTab = (nextTab: LoginPortalTab) => {
+    setPortalTab(nextTab);
+    setPinKeypadOnly(nextTab === 'parent');
+    setShowPassword(false);
+    setError('');
+    try {
+      localStorage.setItem(LAST_PORTAL_TAB_STORAGE_KEY, nextTab);
+    } catch {
+      /* ignore storage errors */
+    }
+  };
 
   const [tenants, setTenants] = useState<SaaSTenant[]>(() => [getDefaultTenantRecord(DEFAULT_TENANT_ID)]);
   const [tenantCode, setTenantCode] = useState<string>(() => {
@@ -366,12 +391,7 @@ export function Login() {
               type="button"
               role="tab"
               aria-selected={portalTab === 'parent'}
-              onClick={() => {
-                setPortalTab('parent');
-                setPinKeypadOnly(true);
-                setShowPassword(false);
-                setError('');
-              }}
+              onClick={() => handleSelectPortalTab('parent')}
               className={cn(
                 'min-h-[44px] rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 px-2.5',
                 portalTab === 'parent'
@@ -386,12 +406,7 @@ export function Login() {
               type="button"
               role="tab"
               aria-selected={portalTab === 'staff'}
-              onClick={() => {
-                setPortalTab('staff');
-                setPinKeypadOnly(false);
-                setShowPassword(false);
-                setError('');
-              }}
+              onClick={() => handleSelectPortalTab('staff')}
               className={cn(
                 'min-h-[44px] rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 px-2.5',
                 portalTab === 'staff'
@@ -527,7 +542,7 @@ export function Login() {
                     portalTab === 'parent'
                       ? parentLoginMode === 'family'
                         ? '0300-1234567'
-                        : 'BLS-2026-0001 or 0300-1234567'
+                        : 'BLS-27-0144 or 0300-1234567'
                       : 'TCH001, ADM001 or email'
                   }
                 />
@@ -587,7 +602,7 @@ export function Login() {
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     className="w-full h-11 min-h-[44px] bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl ps-10 pe-3 text-slate-900 dark:text-white text-base sm:text-sm font-mono font-semibold uppercase placeholder:normal-case placeholder:font-sans placeholder:font-normal placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:ring-2 focus:ring-slate-900/10 focus:border-slate-900 dark:focus:border-slate-400 transition-all outline-none"
-                    placeholder="BLS-2026-0001 (from Fee Challan / ID Card)"
+                    placeholder="BLS-27-0144 (from Fee Challan / ID Card)"
                   />
                 </div>
               ) : (
@@ -692,8 +707,8 @@ export function Login() {
               <div className="mt-2 pt-2 space-y-2.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed animate-in fade-in duration-150">
                 <p>
                   {portalTab === 'parent'
-                    ? 'Parents can sign in directly with registered Mobile + Child Reg No (printed on your Fee Challan or Student Card), or use your 4-Digit PIN.'
-                    : 'Staff members sign in using your assigned Staff ID or email address and password.'}
+                    ? 'Use your registered Mobile + Child Reg No (on Fee Challan or ID Card), or your 4-Digit PIN.'
+                    : 'Sign in with your Staff ID or email and password.'}
                 </p>
                 {officePhone && (
                   <div className="flex flex-wrap items-center gap-2">

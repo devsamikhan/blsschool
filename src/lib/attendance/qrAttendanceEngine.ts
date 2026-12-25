@@ -24,7 +24,8 @@ export type QrScanStatus =
   | 'class_not_allowed'
   | 'inactive_student'
   | 'register_locked'
-  | 'outside_window';
+  | 'outside_window'
+  | 'date_restricted';
 
 export interface QrScanActor {
   id: string;
@@ -69,6 +70,16 @@ export interface ApplyQrAttendanceScanParams {
   autoCreateMissingRecord?: boolean;
   scanMethod?: 'qr' | 'usb';
   notifyParentOnArrival?: boolean;
+  /** Optional holiday list (`YYYY-MM-DD`) blocked for regular scanners unless overridden. */
+  holidays?: string[];
+  /** Explicit Principal/Admin override allowing past-date, Sunday, holiday, or after-09:30 marking. */
+  allowOverride?: boolean;
+  /** Required non-empty reason when `allowOverride` is true. */
+  overrideReason?: string;
+  /** Explicit override allowing a student pre-marked `leave` to check in on arrival. */
+  overrideLeave?: boolean;
+  /** Configurable late cutoff in minutes from midnight (default 495 = 08:15 AM). */
+  lateCutoffMinutes?: number;
 }
 
 export interface ApplyQrAttendanceScanResult {
@@ -101,6 +112,9 @@ export interface FinalizeQrAttendanceParams {
   date?: string;
   sendAbsenteeNotifications?: boolean;
   allowedClassIds?: string[] | Set<string>;
+  holidays?: string[];
+  allowOverride?: boolean;
+  overrideReason?: string;
 }
 
 export interface FinalizeQrAttendanceResult {
@@ -115,12 +129,186 @@ export interface FinalizeQrAttendanceResult {
 
 export const ATTENDANCE_WINDOW_START_LABEL = '05:00 AM';
 export const ATTENDANCE_WINDOW_END_LABEL = '09:30 AM';
+export const ATTENDANCE_LATE_CUTOFF_LABEL = '08:15 AM';
 
 export const ATTENDANCE_WINDOW_START_MINUTES = 5 * 60; // 300
 export const ATTENDANCE_WINDOW_END_MINUTES = 9 * 60 + 30; // 570
+export const DEFAULT_LATE_CUTOFF_MINUTES = 8 * 60 + 15; // 495 (08:15 AM)
 
 export const ATTENDANCE_CLOSED_MESSAGE =
   'Attendance is only open from 05:00 AM to 09:30 AM. Outside these hours, attendance is automatically closed.';
+
+const ATTENDANCE_OVERRIDE_ROLES = new Set(['principal', 'admin', 'superadmin', 'vice_principal']);
+
+export function isStrictCalendarYmd(dateStr: string): boolean {
+  if (typeof dateStr !== 'string') return false;
+  const clean = dateStr.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return false;
+  const [yStr, mStr, dStr] = clean.split('-');
+  const year = Number(yStr);
+  const month = Number(mStr);
+  const day = Number(dStr);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const probe = new Date(year, month - 1, day);
+  return (
+    probe.getFullYear() === year &&
+    probe.getMonth() === month - 1 &&
+    probe.getDate() === day
+  );
+}
+
+export function isSundayYmd(dateStr: string): boolean {
+  if (!isStrictCalendarYmd(dateStr)) return false;
+  const [yStr, mStr, dStr] = dateStr.trim().split('-');
+  const d = new Date(Number(yStr), Number(mStr) - 1, Number(dStr));
+  return d.getDay() === 0;
+}
+
+export function canOverrideAttendanceRestrictions(
+  actorRole?: string | null,
+  allowOverride?: boolean,
+  overrideReason?: string
+): boolean {
+  if (allowOverride !== true) return false;
+  if (!String(overrideReason || '').trim()) return false;
+  return ATTENDANCE_OVERRIDE_ROLES.has(String(actorRole || '').trim().toLowerCase());
+}
+
+export interface AttendanceDateRestriction {
+  allowed: boolean;
+  reason?: string;
+  code?: 'invalid_date' | 'sunday' | 'holiday' | 'past_date' | 'future_date';
+  usedOverride?: boolean;
+}
+
+export function checkAttendanceDateRestriction(params: {
+  date: string;
+  now?: Date;
+  actorRole?: string;
+  holidays?: string[];
+  allowOverride?: boolean;
+  overrideReason?: string;
+}): AttendanceDateRestriction {
+  const cleanDate = String(params.date || '').trim();
+  if (!isStrictCalendarYmd(cleanDate)) {
+    return {
+      allowed: false,
+      code: 'invalid_date',
+      reason: `Invalid attendance date "${params.date}". Please use a valid YYYY-MM-DD calendar date.`,
+    };
+  }
+
+  const refDate = params.now instanceof Date && !Number.isNaN(params.now.getTime()) ? params.now : new Date();
+  const today = todayLocalYmd(refDate);
+  const isAuthorizedOverride = canOverrideAttendanceRestrictions(
+    params.actorRole,
+    params.allowOverride,
+    params.overrideReason
+  );
+
+  if (cleanDate > today) {
+    return {
+      allowed: false,
+      code: 'future_date',
+      reason: `Cannot mark attendance for future date "${cleanDate}".`,
+    };
+  }
+
+  const holidaySet = new Set((params.holidays || []).map((h) => String(h).trim()));
+  if (isSundayYmd(cleanDate)) {
+    if (isAuthorizedOverride) return { allowed: true, usedOverride: true };
+    return {
+      allowed: false,
+      code: 'sunday',
+      reason: `Attendance cannot be marked on Sunday (${cleanDate}). Principal/Admin override with a reason is required.`,
+    };
+  }
+
+  if (holidaySet.has(cleanDate)) {
+    if (isAuthorizedOverride) return { allowed: true, usedOverride: true };
+    return {
+      allowed: false,
+      code: 'holiday',
+      reason: `Attendance cannot be marked on holiday (${cleanDate}). Principal/Admin override with a reason is required.`,
+    };
+  }
+
+  if (cleanDate < today) {
+    if (isAuthorizedOverride) return { allowed: true, usedOverride: true };
+    return {
+      allowed: false,
+      code: 'past_date',
+      reason: `Regular teachers/scanners can only mark attendance for today (${today}). Principal/Admin override with a reason is required to correct past date "${cleanDate}".`,
+    };
+  }
+
+  return { allowed: true };
+}
+
+/**
+ * Returns the configured late check-in cutoff in minutes from midnight.
+ * Checks `localStorage['bls_attendance_late_cutoff']` (`HH:MM`) if available,
+ * otherwise defaults to `08:15 AM` (495 minutes).
+ */
+export function getConfiguredLateCutoffMinutes(explicitOverride?: number): number {
+  if (
+    typeof explicitOverride === 'number' &&
+    Number.isFinite(explicitOverride) &&
+    explicitOverride >= ATTENDANCE_WINDOW_START_MINUTES &&
+    explicitOverride <= ATTENDANCE_WINDOW_END_MINUTES
+  ) {
+    return Math.round(explicitOverride);
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem('bls_attendance_late_cutoff');
+      if (raw && /^\d{1,2}:\d{2}$/.test(raw.trim())) {
+        const [h, m] = raw.trim().split(':').map(Number);
+        const total = h * 60 + m;
+        if (total >= ATTENDANCE_WINDOW_START_MINUTES && total <= ATTENDANCE_WINDOW_END_MINUTES) {
+          return total;
+        }
+      }
+    }
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+  return DEFAULT_LATE_CUTOFF_MINUTES;
+}
+
+function parseMinutesFromTimeInput(markTime?: string | Date, fallbackDate?: Date): number | null {
+  if (markTime instanceof Date && !Number.isNaN(markTime.getTime())) {
+    return markTime.getHours() * 60 + markTime.getMinutes();
+  }
+  if (typeof markTime === 'string' && markTime.trim()) {
+    const match12 = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec(markTime.trim());
+    if (match12) {
+      let h = Number(match12[1]);
+      const m = Number(match12[2]);
+      const suffix = match12[3].toUpperCase();
+      if (suffix === 'PM' && h < 12) h += 12;
+      if (suffix === 'AM' && h === 12) h = 0;
+      return h * 60 + m;
+    }
+    const match24 = /^(\d{1,2}):(\d{2})$/.exec(markTime.trim());
+    if (match24) {
+      return Number(match24[1]) * 60 + Number(match24[2]);
+    }
+  }
+  const ref = fallbackDate instanceof Date && !Number.isNaN(fallbackDate.getTime()) ? fallbackDate : new Date();
+  return ref.getHours() * 60 + ref.getMinutes();
+}
+
+export function resolveQrCheckInStatus(
+  markTime?: string | Date,
+  fallbackNow?: Date,
+  lateCutoffMinutes?: number
+): 'present' | 'late' {
+  const minutes = parseMinutesFromTimeInput(markTime, fallbackNow);
+  if (minutes === null) return 'present';
+  const cutoff = getConfiguredLateCutoffMinutes(lateCutoffMinutes);
+  return minutes >= cutoff ? 'late' : 'present';
+}
 
 export type AttendanceWindowPhase = 'before_open' | 'open' | 'closed_cutoff';
 
@@ -225,6 +413,8 @@ export interface ApproveClassAttendanceResult {
   notificationsSent: number;
   notificationsSkipped: number;
   notificationsFailed: number;
+  skippedUnstartedClassIds?: string[];
+  errors?: string[];
 }
 
 const studentIndexCache = new WeakMap<User[], StudentQrIndex>();
@@ -570,10 +760,46 @@ export async function applyQrAttendanceScan(
     autoCreateMissingRecord = true,
     scanMethod = 'qr',
     notifyParentOnArrival = false,
+    holidays,
+    allowOverride = false,
+    overrideReason,
+    overrideLeave = false,
+    lateCutoffMinutes,
   } = params;
 
+  const isAuthorizedOverride = canOverrideAttendanceRestrictions(
+    actor.role,
+    allowOverride,
+    overrideReason
+  );
+
+  // Allow callers that pass `now` purely as a mocked time-of-day clock alongside real `todayLocalYmd()`
+  const realToday = todayLocalYmd();
+  const refDateForDateCheck =
+    now && date === realToday && todayLocalYmd(now) !== realToday ? undefined : now;
+
+  const dateCheck = checkAttendanceDateRestriction({
+    date,
+    now: refDateForDateCheck,
+    actorRole: actor.role,
+    holidays,
+    allowOverride,
+    overrideReason,
+  });
+  if (!dateCheck.allowed) {
+    return {
+      status: 'date_restricted',
+      normalizedCode: extractRegNoFromQrPayload(rawCode),
+      student: null,
+      studentClass: null,
+      attendanceRecord: null,
+      studentEntry: null,
+      message: dateCheck.reason || 'Attendance marking is restricted for this date.',
+    };
+  }
+
   const windowState = getAttendanceWindowState(now);
-  if (!windowState.isOpen) {
+  if (!windowState.isOpen && !isAuthorizedOverride) {
     return {
       status: 'outside_window',
       normalizedCode: extractRegNoFromQrPayload(rawCode),
@@ -679,7 +905,7 @@ export async function applyQrAttendanceScan(
         existingEntry &&
         (existingEntry.status === 'present' ||
           existingEntry.status === 'late' ||
-          existingEntry.status === 'leave')
+          (existingEntry.status === 'leave' && !overrideLeave))
       ) {
         const statusLabel =
           existingEntry.status === 'late'
@@ -695,7 +921,10 @@ export async function applyQrAttendanceScan(
           attendanceRecord: existingRecord,
           studentEntry: existingEntry,
           checkInTime: existingEntry.checkInTime,
-          message: `${student.name} is already marked ${statusLabel} today${existingEntry.checkInTime ? ` (${existingEntry.checkInTime})` : ''}.`,
+          message:
+            existingEntry.status === 'leave'
+              ? `${student.name} is pre-marked On Leave today. Enable Leave Check-In Override to mark arrival.`
+              : `${student.name} is already marked ${statusLabel} today${existingEntry.checkInTime ? ` (${existingEntry.checkInTime})` : ''}.`,
         };
       }
     } else if (!autoCreateMissingRecord) {
@@ -710,7 +939,12 @@ export async function applyQrAttendanceScan(
       };
     }
 
-    const checkInTime = formatCheckInTime(markTime);
+    const wasPreMarkedLeave = Boolean(
+      existingRecord?.records.some((r) => r.studentId === student.id && r.status === 'leave')
+    );
+    const checkInTime = formatCheckInTime(markTime ?? now);
+    const checkInStatus = resolveQrCheckInStatus(markTime, now, lateCutoffMinutes);
+    const checkInStatusLabel = checkInStatus === 'late' ? 'Late' : 'Present';
     const regNo = student.regNo || student.schoolId || '';
     const phone = formatPkPhone(student.phone) || student.phone || '';
     const whatsappPhone =
@@ -725,7 +959,7 @@ export async function applyQrAttendanceScan(
       regNo,
       phone,
       whatsappPhone,
-      status: 'present',
+      status: checkInStatus,
       checkInTime,
       scanMethod,
     };
@@ -819,7 +1053,9 @@ export async function applyQrAttendanceScan(
       studentEntry: newEntry,
       checkInTime,
       notifiedParent,
-      message: `${student.name} (${classLabel}) marked Present at ${checkInTime}.`,
+      message: wasPreMarkedLeave
+        ? `${student.name} (${classLabel}) override checked in from Leave as ${checkInStatusLabel} at ${checkInTime}.`
+        : `${student.name} (${classLabel}) marked ${checkInStatusLabel} at ${checkInTime}.`,
     };
   });
 }
@@ -906,7 +1142,21 @@ export async function finalizeQrAttendanceRegisters(
     date = todayLocalYmd(),
     sendAbsenteeNotifications = true,
     allowedClassIds,
+    holidays,
+    allowOverride = false,
+    overrideReason,
   } = params;
+
+  const dateCheck = checkAttendanceDateRestriction({
+    date,
+    actorRole: actor.role,
+    holidays,
+    allowOverride,
+    overrideReason,
+  });
+  if (!dateCheck.allowed) {
+    throw new Error(dateCheck.reason || `Cannot finalize attendance for date "${date}".`);
+  }
 
   let lockedCount = 0;
   let skippedLockedCount = 0;
@@ -1272,6 +1522,8 @@ export async function approveClassAttendanceAndNotifyParents(
   const activeTenantId = getActiveTenantId();
 
   const approvedClassIds: string[] = [];
+  const skippedUnstartedClassIds: string[] = [];
+  const errors: string[] = [];
   const updatedRecords: AttendanceRecord[] = [];
   let notificationsSent = 0;
   let notificationsSkipped = 0;
@@ -1285,41 +1537,33 @@ export async function approveClassAttendanceAndNotifyParents(
 
     if (classStudents.length === 0 && !existingRecord) continue;
 
+    // NEVER approve an un-started class (which would falsely mark every student absent and spam parents)
+    if (!existingRecord || !Array.isArray(existingRecord.records) || existingRecord.records.length === 0) {
+      skippedUnstartedClassIds.push(cid);
+      errors.push(
+        `${classLabel} has no attendance register submitted for ${date} and cannot be approved.`
+      );
+      continue;
+    }
+
     const finalRecords = buildFinalizedClassEntries(classStudents, existingRecord);
-    const saved = existingRecord
-      ? await patchAttendanceWithUnlockIfAuthorized(
-          existingRecord,
-          {
-            className: existingRecord.className || classLabel,
-            records: finalRecords,
-            markedBy: existingRecord.markedBy || actor.id,
-            markedByName: existingRecord.markedByName || actor.name,
-            isLocked: true,
-            approvalStatus: 'approved',
-            approvedBy: actor.id,
-            approvedByName: actor.name,
-            approvedAt: nowIso,
-            parentReportSentAt: nowIso,
-            submittedAt: existingRecord.submittedAt || nowIso,
-          },
-          actor
-        )
-      : await createAttendance({
-          classId: cid,
-          className: classLabel,
-          date,
-          records: finalRecords,
-          markedBy: actor.id,
-          markedByName: actor.name,
-          isLocked: true,
-          approvalStatus: 'approved',
-          approvedBy: actor.id,
-          approvedByName: actor.name,
-          approvedAt: nowIso,
-          parentReportSentAt: nowIso,
-          submittedAt: nowIso,
-          createdAt: nowIso,
-        });
+    const saved = await patchAttendanceWithUnlockIfAuthorized(
+      existingRecord,
+      {
+        className: existingRecord.className || classLabel,
+        records: finalRecords,
+        markedBy: existingRecord.markedBy || actor.id,
+        markedByName: existingRecord.markedByName || actor.name,
+        isLocked: true,
+        approvalStatus: 'approved',
+        approvedBy: actor.id,
+        approvedByName: actor.name,
+        approvedAt: nowIso,
+        parentReportSentAt: nowIso,
+        submittedAt: existingRecord.submittedAt || nowIso,
+      },
+      actor
+    );
 
     approvedClassIds.push(cid);
     updatedRecords.push(saved);
@@ -1330,35 +1574,97 @@ export async function approveClassAttendanceAndNotifyParents(
     const leaveCount = finalRecords.filter((r) => r.status === 'leave').length;
     const totalEnrolled = finalRecords.length;
 
+    type VersionedParentNotification = ParentNotification & {
+      notificationVersion?: number;
+      isCorrection?: boolean;
+      previousStatus?: StudentAttendance['status'];
+    };
+
     const existingNotifs = reactiveStore
-      .getCollection<ParentNotification>('parentNotifications', activeTenantId)
+      .getCollection<VersionedParentNotification>('parentNotifications', activeTenantId)
       .filter((n) => assertTenantIsolation(n?.tenantId, activeTenantId));
-    const existingNotifIds = new Set(existingNotifs.map((n) => n.id));
 
-    const entriesToNotify = finalRecords.filter((entry) => {
-      const notifId = `notif-daily-report-${activeTenantId}-${entry.studentId}-${date}`;
-      if (existingNotifIds.has(notifId)) {
-        notificationsSkipped += 1;
-        return false;
+    const formatStatusLabel = (status: StudentAttendance['status']) =>
+      status === 'present'
+        ? 'Present'
+        : status === 'late'
+          ? 'Late'
+          : status === 'leave'
+            ? 'On Leave'
+            : 'Absent';
+
+    const notificationTasks: Array<{
+      entry: StudentAttendance;
+      notifId: string;
+      version: number;
+      isCorrection: boolean;
+      previousStatus?: StudentAttendance['status'];
+    }> = [];
+
+    for (const entry of finalRecords) {
+      const priorForStudentDate = existingNotifs
+        .filter(
+          (n) =>
+            n.studentId === entry.studentId &&
+            n.targetDate === date &&
+            (n.title?.startsWith('Daily Attendance Report') ||
+              n.title?.startsWith('Attendance Corrected') ||
+              n.type === 'absent')
+        )
+        .sort((a, b) => {
+          const va = Number(a.notificationVersion) || 1;
+          const vb = Number(b.notificationVersion) || 1;
+          if (va !== vb) return vb - va;
+          return (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0);
+        });
+
+      const latestPrior = priorForStudentDate[0];
+      if (!latestPrior) {
+        const notifId = `notif-daily-report-${activeTenantId}-${entry.studentId}-${date}`;
+        notificationTasks.push({
+          entry,
+          notifId,
+          version: 1,
+          isCorrection: false,
+        });
+        continue;
       }
-      return true;
-    });
 
-    if (entriesToNotify.length > 0) {
+      const prevStatus = latestPrior.attendanceStatus || latestPrior.reportData?.status;
+      if (prevStatus && prevStatus === entry.status) {
+        notificationsSkipped += 1;
+        continue;
+      }
+
+      // If legacy notification had no attendanceStatus recorded and status matches type, skip duplicate
+      if (!prevStatus && latestPrior.type === 'absent' && entry.status === 'absent') {
+        notificationsSkipped += 1;
+        continue;
+      }
+
+      const nextVersion = (Number(latestPrior.notificationVersion) || 1) + 1;
+      const notifId = `notif-daily-report-${activeTenantId}-${entry.studentId}-${date}-v${nextVersion}`;
+      if (existingNotifs.some((n) => n.id === notifId)) {
+        notificationsSkipped += 1;
+        continue;
+      }
+      notificationTasks.push({
+        entry,
+        notifId,
+        version: nextVersion,
+        isCorrection: true,
+        previousStatus: prevStatus,
+      });
+    }
+
+    if (notificationTasks.length > 0) {
       const results = await Promise.allSettled(
-        entriesToNotify.map((entry) => {
-          const notifId = `notif-daily-report-${activeTenantId}-${entry.studentId}-${date}`;
+        notificationTasks.map(({ entry, notifId, version, isCorrection, previousStatus }) => {
           const isPresentOrLate = entry.status === 'present' || entry.status === 'late';
           const checkInTime = isPresentOrLate ? entry.checkInTime : undefined;
           const scanMethod = isPresentOrLate ? entry.scanMethod : undefined;
-          const statusTitle =
-            entry.status === 'present'
-              ? 'Present'
-              : entry.status === 'late'
-                ? 'Late'
-                : entry.status === 'leave'
-                  ? 'On Leave'
-                  : 'Absent';
+          const statusTitle = formatStatusLabel(entry.status);
+          const prevTitle = previousStatus ? formatStatusLabel(previousStatus) : 'Previous';
 
           return createParentNotification({
             id: notifId,
@@ -1367,14 +1673,21 @@ export async function approveClassAttendanceAndNotifyParents(
             studentRegNo: entry.regNo,
             classId: cid,
             className: classLabel,
-            title: `Daily Attendance Report — ${statusTitle}`,
-            message: `${entry.studentName} (${classLabel}) was marked ${statusTitle}${checkInTime ? ` at ${checkInTime}` : ''} on ${date}. Approved by ${actor.name}.`,
+            title: isCorrection
+              ? `Attendance Corrected — ${prevTitle} → ${statusTitle}`
+              : `Daily Attendance Report — ${statusTitle}`,
+            message: isCorrection
+              ? `${entry.studentName} (${classLabel}) attendance on ${date} was corrected from ${prevTitle} to ${statusTitle}${checkInTime ? ` (${checkInTime})` : ''}. Updated by ${actor.name}.`
+              : `${entry.studentName} (${classLabel}) was marked ${statusTitle}${checkInTime ? ` at ${checkInTime}` : ''} on ${date}. Approved by ${actor.name}.`,
             type: entry.status === 'absent' ? 'absent' : 'general',
             senderName: actor.name,
             senderRole: actor.role || 'principal',
             channel: 'push',
             targetDate: date,
             attendanceStatus: entry.status,
+            notificationVersion: version,
+            isCorrection,
+            ...(previousStatus ? { previousStatus } : {}),
             ...(checkInTime ? { checkInTime } : {}),
             approvedByName: actor.name,
             reportData: {
@@ -1393,7 +1706,12 @@ export async function approveClassAttendanceAndNotifyParents(
             },
             isRead: false,
             createdAt: nowIso,
-          } as Omit<ParentNotification, 'id'> & { id: string });
+          } as Omit<ParentNotification, 'id'> & {
+            id: string;
+            notificationVersion: number;
+            isCorrection: boolean;
+            previousStatus?: StudentAttendance['status'];
+          });
         })
       );
 
@@ -1404,6 +1722,10 @@ export async function approveClassAttendanceAndNotifyParents(
     }
   }
 
+  if (approvedClassIds.length === 0 && errors.length > 0) {
+    throw new Error(errors.join(' '));
+  }
+
   return {
     approvedCount: approvedClassIds.length,
     approvedClassIds,
@@ -1411,5 +1733,7 @@ export async function approveClassAttendanceAndNotifyParents(
     notificationsSent,
     notificationsSkipped,
     notificationsFailed,
+    ...(skippedUnstartedClassIds.length > 0 ? { skippedUnstartedClassIds } : {}),
+    ...(errors.length > 0 ? { errors } : {}),
   };
 }

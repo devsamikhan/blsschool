@@ -1164,7 +1164,7 @@ export function PayrollAssetsPeriodsPanel({
         <div className="space-y-5">
           {/* Payroll KPI Strip */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm min-w-0 overflow-hidden">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 Selected Staff
               </p>
@@ -1177,7 +1177,7 @@ export function PayrollAssetsPeriodsPanel({
                   : `${payrollHistorySummary.paidCount} paid run(s)`}
               </p>
             </div>
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm min-w-0 overflow-hidden">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 Gross Payroll
               </p>
@@ -1188,7 +1188,7 @@ export function PayrollAssetsPeriodsPanel({
                 Basic + allowances
               </p>
             </div>
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm min-w-0 overflow-hidden">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 Deductions
               </p>
@@ -1199,7 +1199,7 @@ export function PayrollAssetsPeriodsPanel({
                 Leaves, ins., other &amp; adv.
               </p>
             </div>
-            <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/70 bg-emerald-50/40 dark:bg-emerald-950/20 p-3.5 shadow-sm">
+            <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/70 bg-emerald-50/40 dark:bg-emerald-950/20 p-3.5 shadow-sm min-w-0 overflow-hidden">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
                 Net Payable
               </p>
@@ -1271,7 +1271,7 @@ export function PayrollAssetsPeriodsPanel({
                       Attendance records failed to load — verify teacher leave counts manually before posting payroll.
                     </span>
                   </span>
-                  <Button type="button" size="sm" variant="outline" className="min-h-[32px] h-8 text-xs" onClick={loadStaff}>
+                  <Button type="button" size="sm" variant="outline" className="min-h-[44px] md:min-h-[32px] text-xs" onClick={loadStaff}>
                     Retry
                   </Button>
                 </div>
@@ -1305,7 +1305,7 @@ export function PayrollAssetsPeriodsPanel({
                     {loadingStaff ? 'Loading staff directory...' : 'No active staff (teacher, principal, accountant, admin) found.'}
                   </p>
                   {!loadingStaff && (
-                    <Button type="button" size="sm" variant="outline" onClick={loadStaff} className="min-h-[40px] text-xs">
+                    <Button type="button" size="sm" variant="outline" onClick={loadStaff} className="min-h-[44px] md:min-h-[36px] text-xs">
                       <RefreshCw className="h-3.5 w-3.5 mr-1.5" /> Reload Staff Directory
                     </Button>
                   )}
@@ -1822,7 +1822,7 @@ export function PayrollAssetsPeriodsPanel({
         <div className="space-y-5">
           {/* Fixed Assets KPI Strip */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm min-w-0 overflow-hidden">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 Registered Assets
               </p>
@@ -1833,7 +1833,7 @@ export function PayrollAssetsPeriodsPanel({
                 {formatAmount(assetStats.totalMonthlyDep, currency)}/mo dep.
               </p>
             </div>
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm min-w-0 overflow-hidden">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 Gross Cost
               </p>
@@ -1844,7 +1844,7 @@ export function PayrollAssetsPeriodsPanel({
                 Original purchase value
               </p>
             </div>
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm min-w-0 overflow-hidden">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 Accum. Dep.
               </p>
@@ -1855,7 +1855,7 @@ export function PayrollAssetsPeriodsPanel({
                 Contra-asset (1219)
               </p>
             </div>
-            <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/70 bg-emerald-50/40 dark:bg-emerald-950/20 p-3.5 shadow-sm">
+            <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/70 bg-emerald-50/40 dark:bg-emerald-950/20 p-3.5 shadow-sm min-w-0 overflow-hidden">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
                 Net Book Value
               </p>
@@ -2192,7 +2192,7 @@ export function PayrollAssetsPeriodsPanel({
         <div className="space-y-5">
           {/* Budgets KPI Strip */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm min-w-0 overflow-hidden">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 Total Planned
               </p>
@@ -2203,7 +2203,7 @@ export function PayrollAssetsPeriodsPanel({
                 {varianceRows.length} budget line(s)
               </p>
             </div>
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm min-w-0 overflow-hidden">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 Total Actual
               </p>
@@ -2214,7 +2214,7 @@ export function PayrollAssetsPeriodsPanel({
                 {varianceFromDate} to {varianceToDate}
               </p>
             </div>
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm min-w-0 overflow-hidden">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 Net Variance
               </p>
@@ -2235,7 +2235,7 @@ export function PayrollAssetsPeriodsPanel({
                 Signed favorable / unfavorable
               </p>
             </div>
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm min-w-0 overflow-hidden">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 Line Health
               </p>
@@ -2392,6 +2392,7 @@ export function PayrollAssetsPeriodsPanel({
                             type="button"
                             size="icon"
                             variant="ghost"
+                            aria-label={`Remove budget line ${idx + 1}`}
                             className="min-h-[44px] min-w-[44px] md:min-h-[36px] md:min-w-[36px] text-rose-500"
                             onClick={() =>
                               setBudgetDraftLines((prev) => prev.filter((_, i) => i !== idx))
@@ -2449,7 +2450,7 @@ export function PayrollAssetsPeriodsPanel({
                     size="sm"
                     variant="outline"
                     onClick={addBudgetDraftLine}
-                    className="min-h-[40px] text-xs"
+                    className="min-h-[44px] md:min-h-[36px] text-xs"
                   >
                     <Plus className="h-3.5 w-3.5 mr-1.5" /> Add Budget Line
                   </Button>
@@ -2620,7 +2621,7 @@ export function PayrollAssetsPeriodsPanel({
         <div className="space-y-5">
           {/* Periods KPI Strip */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm min-w-0 overflow-hidden">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 Open Periods
               </p>
@@ -2631,7 +2632,7 @@ export function PayrollAssetsPeriodsPanel({
                 Accepting postings
               </p>
             </div>
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm min-w-0 overflow-hidden">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 Closed / Locked
               </p>
@@ -2642,7 +2643,7 @@ export function PayrollAssetsPeriodsPanel({
                 Protected from edits
               </p>
             </div>
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm min-w-0 overflow-hidden">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 Fiscal Years
               </p>
@@ -2653,7 +2654,7 @@ export function PayrollAssetsPeriodsPanel({
                 Basis: <span className="capitalize">{settingsBasis}</span>
               </p>
             </div>
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-sm min-w-0 overflow-hidden">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 Audit Events
               </p>
@@ -2767,8 +2768,8 @@ export function PayrollAssetsPeriodsPanel({
                   .sort((a, b) => a.period_number - b.period_number);
                 return (
                   <div key={fy.id} className="space-y-2">
-                    <div className="flex items-center justify-between bg-slate-50 dark:bg-slate-900/60 px-3 py-2 rounded-lg border">
-                      <div className="text-xs font-bold">
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-slate-900/60 px-3 py-2 rounded-lg border">
+                      <div className="text-xs font-bold min-w-0">
                         {fy.name}{' '}
                         <span className="font-normal text-muted-foreground">
                           ({fy.start_date} to {fy.end_date})
@@ -2930,11 +2931,11 @@ export function PayrollAssetsPeriodsPanel({
                 <div className="md:hidden space-y-2 max-h-96 overflow-y-auto">
                   {safeAuditLogs.map((log) => (
                     <div key={log.id} className="rounded-xl border p-3 space-y-1 text-xs">
-                      <div className="flex items-center justify-between gap-2">
-                        <Badge variant="outline" className="text-[10px] uppercase">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <Badge variant="outline" className="text-[10px] uppercase shrink-0">
                           {log.action}
                         </Badge>
-                        <span className="font-mono text-[10px] text-muted-foreground">
+                        <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
                           {(log.created_at ?? '').slice(0, 19).replace('T', ' ')}
                         </span>
                       </div>
@@ -2952,7 +2953,7 @@ export function PayrollAssetsPeriodsPanel({
                 </div>
                 <div className="hidden md:block overflow-x-auto overscroll-x-contain border border-slate-200 dark:border-slate-800 rounded-xl max-h-96 overflow-y-auto">
                   <table className="w-full text-xs">
-                    <thead className="bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 sticky top-0">
+                    <thead className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 sticky top-0 z-10">
                       <tr className="text-left text-slate-600 dark:text-slate-400">
                         <th className="p-2.5">Timestamp</th>
                         <th className="p-2.5">Actor</th>
@@ -3063,7 +3064,7 @@ export function PayrollAssetsPeriodsPanel({
       {/* PRINTABLE SALARY SLIPS DIALOG                                         */}
       {/* ===================================================================== */}
       <Dialog open={Boolean(slipRun)} onOpenChange={(open) => !open && setSlipRun(null)}>
-        <DialogContent aria-describedby={undefined} className="max-w-3xl max-h-[85dvh]">
+        <DialogContent aria-describedby={undefined} className="max-w-3xl max-h-[85dvh] overflow-y-auto print:max-h-none print:overflow-visible">
           <DialogHeader className="print:hidden">
             <DialogTitle>Salary Slips — {slipRun?.run_no} ({slipRun?.payroll_month})</DialogTitle>
           </DialogHeader>
@@ -3122,7 +3123,7 @@ export function PayrollAssetsPeriodsPanel({
                         size="sm"
                         variant="outline"
                         onClick={() => handleOpenPostedPaySlip(item)}
-                        className="h-8 px-2.5 text-xs print:hidden"
+                        className="min-h-[44px] md:min-h-[32px] px-2.5 text-xs print:hidden"
                       >
                         <FileText className="h-3.5 w-3.5 mr-1" />
                         Pay Slip

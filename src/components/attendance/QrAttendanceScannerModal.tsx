@@ -168,8 +168,8 @@ export function QrAttendanceScannerModal({
   date,
   onAttendanceUpdated,
   embedded = false,
-  title = 'Live QR & Barcode Attendance Scanner',
-  subtitle = 'Scan Student ID Card QR via Camera or USB 2D Barcode Gun to auto-mark Present today',
+  title = 'QR Attendance Scanner',
+  subtitle = 'Scan student ID via camera or USB scanner',
 }: QrAttendanceScannerModalProps) {
   const effectiveDate = date || todayLocalYmd();
   const isActivePanel = isOpen;
@@ -1264,15 +1264,15 @@ export function QrAttendanceScannerModal({
             <Lock className="h-3.5 w-3.5 shrink-0" />
           )}
           <span>
-            {ATTENDANCE_WINDOW_START_LABEL} – {ATTENDANCE_WINDOW_END_LABEL} Attendance Window
+            {ATTENDANCE_WINDOW_START_LABEL} – {ATTENDANCE_WINDOW_END_LABEL}
           </span>
-          <span className="font-bold">
+          <span className="font-bold tabular-nums">
             &bull;{' '}
             {windowState.isOpen
-              ? `Open (${windowState.minutesRemaining} min remaining)`
+              ? `Open (${windowState.minutesRemaining}m left)`
               : windowState.phase === 'before_open'
-                ? `Closed — Opens at ${ATTENDANCE_WINDOW_START_LABEL}`
-                : 'Closed — Scanning Locked'}
+                ? `Opens ${ATTENDANCE_WINDOW_START_LABEL}`
+                : 'Closed'}
           </span>
         </div>
         <div className="flex items-center gap-2">
@@ -1280,13 +1280,13 @@ export function QrAttendanceScannerModal({
             <button
               type="button"
               onClick={() => setClosedDialogOpen(true)}
-              className="text-[11px] font-bold text-rose-700 dark:text-rose-300 underline hover:opacity-80"
+              className="min-h-[36px] px-2 rounded-lg text-[11px] font-bold text-rose-700 dark:text-rose-300 underline hover:bg-rose-50 dark:hover:bg-rose-950/40"
             >
-              View Hours
+              Hours
             </button>
           )}
           <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
-            Local Time: {localTimeLabel}
+            {localTimeLabel}
           </span>
         </div>
       </div>
@@ -1341,8 +1341,11 @@ export function QrAttendanceScannerModal({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <label className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0">
+          <label
+            title="Notify parent on arrival"
+            className="min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer select-none"
+          >
             <input
               type="checkbox"
               checked={notifyParentOnArrival}
@@ -1350,11 +1353,11 @@ export function QrAttendanceScannerModal({
               className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
             />
             <Bell className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-            <span>Notify Parent on Arrival</span>
+            <span>Notify Parent</span>
           </label>
 
-          <div className="flex items-center gap-1.5">
-            <div className="relative flex items-center">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1 min-[420px]:flex-initial">
+            <div className="relative flex items-center min-w-0 flex-1 min-[420px]:flex-initial">
               {soundMode === 'mute' ? (
                 <VolumeX className="h-4 w-4 text-slate-400 absolute left-3 pointer-events-none" />
               ) : (
@@ -1364,10 +1367,10 @@ export function QrAttendanceScannerModal({
                 aria-label="Scanner sound mode"
                 value={soundMode === 'voice_chime' ? 'voice' : soundMode}
                 onChange={(e) => handleChangeSoundMode(e.target.value as ScannerSoundMode)}
-                className="min-h-[44px] pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                className="min-h-[44px] w-full min-[420px]:w-auto pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200"
               >
-                <option value="voice">Welcome Voice (Default)</option>
-                <option value="chime">Soft Chime</option>
+                <option value="voice">Welcome Voice</option>
+                <option value="chime">Chime</option>
                 <option value="mute">Muted</option>
               </select>
             </div>
@@ -1418,7 +1421,7 @@ export function QrAttendanceScannerModal({
           )}
         >
           <Lock className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
-          <span>Scanned Roster &amp; Lock ({scannedRoster.length})</span>
+          <span className="tabular-nums">Roster &amp; Lock ({scannedRoster.length})</span>
         </button>
       </div>
 
@@ -1443,10 +1446,10 @@ export function QrAttendanceScannerModal({
             {/* Scanning Reticle Overlay */}
             {cameraActive && cameraState === 'active' && (
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">
-                <span className="absolute top-2 left-1/2 -translate-x-1/2 z-10 px-2.5 py-0.5 rounded-full bg-slate-950/85 text-emerald-300 text-[10px] font-bold tracking-wider uppercase whitespace-nowrap border border-emerald-500/40">
+                <span className="absolute top-2 left-1/2 -translate-x-1/2 z-10 max-w-[calc(100%-1.5rem)] truncate px-2.5 py-0.5 rounded-full bg-slate-950/85 text-emerald-300 text-[10px] font-bold tracking-wider uppercase whitespace-nowrap border border-emerald-500/40">
                   {confirmLockOpen
-                    ? 'Scanner Paused (Locking)'
-                    : `Align Student QR (${scannerEngineLabel})`}
+                    ? 'Paused (Locking)'
+                    : `Align QR · ${scannerEngineLabel}`}
                 </span>
                 <div className="w-36 h-36 min-[420px]:w-44 min-[420px]:h-44 sm:w-52 sm:h-52 rounded-2xl border-2 border-emerald-400/90 shadow-[0_0_0_9999px_rgba(2,6,23,0.38)]" />
               </div>
@@ -1464,7 +1467,7 @@ export function QrAttendanceScannerModal({
                 <Keyboard className="h-8 w-8 mx-auto text-indigo-400" />
                 <p className="text-xs font-bold text-white">USB 2D / Keyboard Wedge Mode</p>
                 <p className="text-[11px] text-slate-400 max-w-xs mx-auto">
-                  Camera is paused. Scan with a USB 2D Barcode Gun or type RegNo below, or tap Camera On anytime.
+                  Scan with USB gun or type RegNo below.
                 </p>
               </div>
             )}
@@ -1493,30 +1496,30 @@ export function QrAttendanceScannerModal({
           <form onSubmit={handleManualSubmit} className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
-                <Keyboard className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
-                USB 2D Barcode Gun &amp; Quick RegNo Entry
+                <Keyboard className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                USB Scanner / RegNo
               </label>
               {isCoarsePointer && (
                 <button
                   type="button"
                   onClick={() => usbInputRef.current?.focus()}
-                  className="min-h-[36px] px-2.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold inline-flex items-center gap-1"
+                  className="min-h-[44px] px-3 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 text-[11px] font-bold inline-flex items-center gap-1"
                 >
                   <Keyboard className="h-3 w-3 shrink-0" />
-                  USB Gun Focus
+                  USB Focus
                 </button>
               )}
             </div>
-            <div className="flex flex-col min-[400px]:flex-row gap-2">
+            <div className="flex flex-col min-[400px]:flex-row gap-2 min-w-0">
               <input
                 ref={usbInputRef}
                 type="text"
                 value={manualInput}
                 onChange={(e) => setManualInput(e.target.value)}
-                placeholder="Scan USB gun or enter RegNo (e.g. BLS-202609A-0001)"
+                placeholder="Scan or enter RegNo..."
                 autoComplete="off"
                 autoFocus={isActivePanel && !isCoarsePointer}
-                className="flex-1 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3.5 text-base sm:text-sm font-mono text-slate-900 dark:text-white placeholder:font-sans placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500"
+                className="flex-1 min-w-0 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3.5 text-base sm:text-sm font-mono text-slate-900 dark:text-white placeholder:font-sans placeholder:text-slate-400 focus:ring-2 focus:ring-emerald-500"
               />
               <Button
                 type="submit"
@@ -1557,7 +1560,7 @@ export function QrAttendanceScannerModal({
                 <div className="flex flex-wrap items-center gap-2">
                   <p className="font-extrabold">{lastFeedback.headline}</p>
                   {lastFeedback.code && (
-                    <span className="px-2 py-0.5 rounded bg-white/80 dark:bg-slate-900/80 border border-current/15 font-mono text-[10px] font-bold">
+                    <span className="px-2 py-0.5 rounded bg-white/80 dark:bg-slate-900/80 border border-black/10 dark:border-white/15 font-mono tabular-nums text-[10px] font-bold">
                       {lastFeedback.code}
                     </span>
                   )}
@@ -1579,10 +1582,10 @@ export function QrAttendanceScannerModal({
             <div className="min-w-0">
               <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-900 dark:text-white flex items-center gap-1.5">
                 <Users className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                Today&apos;s Scanned Roster
+                Scanned Today
               </h4>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                {effectiveDate} &bull; {qrScannedCount} QR/USB scan{qrScannedCount === 1 ? '' : 's'}
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                {effectiveDate} &bull; {qrScannedCount} QR/USB
               </p>
             </div>
             <div className="flex items-center gap-1.5">
@@ -1597,7 +1600,7 @@ export function QrAttendanceScannerModal({
             <SearchBar
               value={rosterSearch}
               onChange={setRosterSearch}
-              placeholder="Search scanned roster by name, RegNo, or class..."
+              placeholder="Search name, RegNo, class..."
               ariaLabel="Search scanned campus roster"
               clearOnEscape
               showResultCount
@@ -1612,10 +1615,10 @@ export function QrAttendanceScannerModal({
               <div className="p-8 text-center space-y-1.5">
                 <QrCode className="h-8 w-8 text-slate-300 dark:text-slate-600 mx-auto" />
                 <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  No students scanned yet today
+                  No scans yet today
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Point the camera at a student ID card QR or use a USB 2D scanner.
+                  Scan a student ID card or enter RegNo.
                 </p>
               </div>
             ) : filteredScannedRoster.length === 0 ? (
@@ -1640,23 +1643,23 @@ export function QrAttendanceScannerModal({
                   className="px-3.5 py-2.5 flex items-center justify-between gap-2 bg-white/70 dark:bg-slate-900/40 hover:bg-white dark:hover:bg-slate-800/60 transition-colors"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                    <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white truncate min-w-0">
                         {item.studentName}
                       </span>
-                      <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-slate-600 dark:text-slate-300 truncate max-w-[140px]">
                         {item.classLabel}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex-wrap">
+                    <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex-wrap tabular-nums">
                       <span className="font-mono">{item.regNo || 'STU'}</span>
                       {item.checkInTime && (
                         <span className="inline-flex items-center gap-0.5 text-emerald-700 dark:text-emerald-400 font-semibold">
-                          <Clock className="h-3 w-3" /> {item.checkInTime}
+                          <Clock className="h-3 w-3 shrink-0" /> {item.checkInTime}
                         </span>
                       )}
                       {item.scanMethod && (
-                        <span className="px-1.5 py-0.2 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[9px] font-bold uppercase">
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[9px] font-bold uppercase">
                           {item.scanMethod}
                         </span>
                       )}
@@ -1719,10 +1722,10 @@ export function QrAttendanceScannerModal({
 
             {confirmLockOpen ? (
               <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-2.5 text-xs">
-                <p className="font-bold text-amber-900 dark:text-amber-200">
+                <p className="font-bold text-amber-900 dark:text-amber-200 tabular-nums">
                   Lock {lockSummary.targetIds.length} class register(s)?
                 </p>
-                <p className="text-amber-800 dark:text-amber-300">
+                <p className="text-amber-800 dark:text-amber-300 tabular-nums">
                   <strong>{lockSummary.present}</strong> Present
                   {lockSummary.late > 0 && (
                     <>
@@ -1731,13 +1734,13 @@ export function QrAttendanceScannerModal({
                   )}
                   {lockSummary.leave > 0 && (
                     <>
-                      , <strong>{lockSummary.leave}</strong> On Leave (preserved)
+                      , <strong>{lockSummary.leave}</strong> Leave
                     </>
                   )}
-                  , <strong>{lockSummary.remainingAbsent}</strong> remaining unscanned student(s) will be marked{' '}
+                  , <strong>{lockSummary.remainingAbsent}</strong> unscanned will be marked{' '}
                   <strong>Absent</strong>{sendAbsenteeAlerts ? ' & notified' : ''}.
                 </p>
-                <label className="flex items-center gap-2 text-xs font-semibold text-amber-900 dark:text-amber-200 cursor-pointer select-none min-h-[36px]">
+                <label className="flex items-center gap-2 text-xs font-semibold text-amber-900 dark:text-amber-200 cursor-pointer select-none min-h-[44px]">
                   <input
                     type="checkbox"
                     checked={sendAbsenteeAlerts}
@@ -1780,9 +1783,9 @@ export function QrAttendanceScannerModal({
                     <button
                       type="button"
                       onClick={() => setClosedDialogOpen(true)}
-                      className="underline font-bold shrink-0"
+                      className="min-h-[36px] px-2 rounded-lg underline font-bold shrink-0"
                     >
-                      View Hours
+                      Hours
                     </button>
                   </div>
                 )}
@@ -1803,8 +1806,8 @@ export function QrAttendanceScannerModal({
                   <Lock className="h-3.5 w-3.5 shrink-0" />
                   <span>
                     {!windowState.isOpen
-                      ? `Attendance Closed (${ATTENDANCE_WINDOW_START_LABEL} – ${ATTENDANCE_WINDOW_END_LABEL})`
-                      : 'Mark Remaining Absent & Lock Register'}
+                      ? `Closed (${ATTENDANCE_WINDOW_START_LABEL} – ${ATTENDANCE_WINDOW_END_LABEL})`
+                      : 'Mark Absent & Lock'}
                   </span>
                 </Button>
               </div>
@@ -1817,7 +1820,7 @@ export function QrAttendanceScannerModal({
 
   if (embedded) {
     return (
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm min-w-0">
         {scannerBody}
         <AttendanceClosedDialog
           isOpen={closedDialogOpen}

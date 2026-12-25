@@ -9,7 +9,6 @@ import {
   CalendarCheck2,
   ChevronLeft,
   ChevronRight,
-  CreditCard,
   Download,
   ExternalLink,
   GraduationCap,
@@ -21,7 +20,6 @@ import {
   Pencil,
   Phone,
   Printer,
-  QrCode,
   RefreshCw,
   ShieldAlert,
   Sparkles,
@@ -127,10 +125,6 @@ function buildStudentCardSearchFields(stu: User, classLabel?: string): SmartSear
     { value: canonicalRegNo, weight: 1.5, isId: true },
     { value: contact, weight: 1.25, isPhone: true },
   ];
-}
-
-function matchesStudentQuery(stu: User, query: string, classLabel?: string): boolean {
-  return matchesSmartSearch(buildStudentCardSearchFields(stu, classLabel), query);
 }
 
 function readTenantScopedStorage(baseKey: string, tenantId: string): string {
@@ -427,6 +421,16 @@ export function StudentCardsPage() {
     return classByIdMap.get(urlClassId) || null;
   }, [urlClassId, classByIdMap, unassignedStudents.length]);
 
+  const classFilterCounts = useMemo(() => {
+    let populated = 0;
+    let empty = 0;
+    for (const cls of classes) {
+      if ((studentsByClassMap.get(cls.id) || []).length > 0) populated += 1;
+      else empty += 1;
+    }
+    return { total: classes.length, populated, empty };
+  }, [classes, studentsByClassMap]);
+
   const filteredClasses = useMemo(() => {
     const sorted = [...classes]
       .sort((a, b) => formatClassTitle(a).localeCompare(formatClassTitle(b)))
@@ -491,6 +495,7 @@ export function StudentCardsPage() {
     return {
       total: activeStudents.length,
       printReady,
+      needsReview: activeStudents.length - printReady,
       missingRegNo,
       missingPhoto,
       invalidContact,
@@ -810,8 +815,8 @@ export function StudentCardsPage() {
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
         <EmptyState
           icon={ShieldAlert}
-          title="Select a Campus First"
-          description="You are viewing the global SuperAdmin control plane. Select or impersonate a campus tenant before managing or printing Student ID Cards."
+          title="Select a Campus"
+          description="Choose a campus tenant to manage Student ID Cards."
           action={
             <Button asChild className="min-h-[44px] bg-indigo-600 hover:bg-indigo-700 text-white font-semibold">
               <Link to="/superadmin/tenants">Open Campus Directory</Link>
@@ -827,8 +832,8 @@ export function StudentCardsPage() {
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
         <EmptyState
           icon={Lock}
-          title="ID Card Studio Locked"
-          description="The Pro Print & ID Card Studio module (pro_print) is disabled for this campus plan. Enable pro_print or upgrade your campus plan to print CR80 Student ID Cards."
+          title="Module Disabled"
+          description="Enable pro_print on this campus plan to print Student ID Cards."
         />
       </div>
     );
@@ -840,7 +845,7 @@ export function StudentCardsPage() {
         <EmptyState
           icon={ShieldAlert}
           title="Access Restricted"
-          description="Your account does not hold the directory view permission (users.view) required to open the Student ID Card Studio."
+          description="Requires users.view permission."
         />
       </div>
     );
@@ -851,42 +856,38 @@ export function StudentCardsPage() {
   return (
     <div
       className={cn(
-        'space-y-4 sm:space-y-6 min-w-0',
-        selectedBatchStudents.length > 0 ? 'pb-44 sm:pb-28' : 'pb-4'
+        'space-y-4 sm:space-y-5 min-w-0',
+        selectedBatchStudents.length > 0 ? 'pb-44 sm:pb-28' : 'pb-6'
       )}
     >
-      {/* Compact Hero Header + Interactive 2-Step Segmented Stepper + Refresh */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 sm:gap-4">
+      {/* Compact Executive Header + 2-Step Stepper */}
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 sm:gap-4">
         <div className="min-w-0">
-          <div className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200/80 dark:border-indigo-800/70 px-2.5 py-1 text-[11px] font-bold text-indigo-700 dark:text-indigo-400 mb-1.5">
-            <QrCode className="h-3.5 w-3.5 shrink-0" />
-            <span>ISO-18004 Scannable Student ID Studio</span>
-          </div>
-          <h1 className="text-xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white leading-tight">
+          <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white leading-tight">
             Student ID Cards
           </h1>
-          <p className="hidden sm:block text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-1">
-            {schoolName} • Pick a class, verify ID card readiness, and print or download A4 sheets.
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+            {schoolName}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
           <Button
             type="button"
             variant="outline"
             onClick={handleManualRefresh}
             disabled={isFetching}
             aria-label="Refresh student roster and classes"
-            className="min-h-[44px] px-3.5 rounded-xl border-slate-200 dark:border-slate-700 font-semibold gap-1.5"
+            className="min-h-[44px] min-w-[44px] px-3 rounded-xl border-slate-200 dark:border-slate-700 font-semibold gap-1.5 shrink-0"
           >
             <RefreshCw className={cn('h-4 w-4 shrink-0', isFetching && 'animate-spin')} />
-            <span className="hidden sm:inline">{isFetching ? 'Syncing...' : 'Refresh'}</span>
+            <span className="hidden sm:inline text-xs">{isFetching ? 'Syncing...' : 'Refresh'}</span>
           </Button>
 
           <nav
             aria-label="Student ID Card workflow steps"
             className={cn(
-              'grid sm:inline-flex items-center gap-1 rounded-2xl bg-slate-100 dark:bg-slate-800/80 p-1 border border-slate-200 dark:border-slate-700 shrink-0',
+              'grid flex-1 sm:flex-none sm:inline-flex items-center gap-1 rounded-2xl bg-slate-100 dark:bg-slate-800/80 p-1 border border-slate-200 dark:border-slate-700 min-w-0',
               isCardModalOpen ? 'grid-cols-3' : 'grid-cols-2'
             )}
           >
@@ -894,9 +895,9 @@ export function StudentCardsPage() {
               type="button"
               onClick={backToClasses}
               className={cn(
-                'min-h-[44px] px-3 sm:px-4 rounded-xl text-xs font-bold transition-all text-center truncate',
+                'min-h-[44px] min-w-0 px-3 sm:px-4 rounded-xl text-xs font-bold transition-all text-center truncate',
                 !selectedClass
-                  ? 'bg-indigo-600 text-white shadow-xs'
+                  ? 'bg-indigo-600 text-white shadow-sm'
                   : 'text-slate-700 dark:text-slate-200 hover:bg-white/70 dark:hover:bg-slate-900/60'
               )}
             >
@@ -910,9 +911,9 @@ export function StudentCardsPage() {
               }}
               disabled={!selectedClass}
               className={cn(
-                'min-h-[44px] px-3 sm:px-4 rounded-xl text-xs font-bold transition-all text-center truncate disabled:opacity-50',
+                'min-h-[44px] min-w-0 px-3 sm:px-4 rounded-xl text-xs font-bold transition-all text-center truncate disabled:opacity-50',
                 selectedClass && !isCardModalOpen
-                  ? 'bg-indigo-600 text-white shadow-xs'
+                  ? 'bg-indigo-600 text-white shadow-sm'
                   : 'text-slate-700 dark:text-slate-200 hover:bg-white/70 dark:hover:bg-slate-900/60'
               )}
             >
@@ -920,7 +921,7 @@ export function StudentCardsPage() {
             </button>
 
             {isCardModalOpen && (
-              <span className="min-h-[44px] px-3 sm:px-3.5 rounded-xl text-xs font-bold inline-flex items-center justify-center truncate bg-emerald-600 text-white shadow-xs">
+              <span className="min-h-[44px] min-w-0 px-3 sm:px-3.5 rounded-xl text-xs font-bold inline-flex items-center justify-center truncate bg-emerald-600 text-white shadow-sm">
                 Live Card
               </span>
             )}
@@ -928,18 +929,18 @@ export function StudentCardsPage() {
         </div>
       </div>
 
-      {/* Persistent Campus Validity Bar (Expanded in Step 1, Compact Strip by default in Step 2) */}
-      {selectedClass && !isValidityPanelOpen ? (
-        <div className="rounded-2xl border border-slate-200 dark:border-indigo-800/70 bg-white dark:bg-slate-900 px-3 py-2 sm:px-3.5 shadow-xs flex items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2 min-w-0">
+      {/* Compact Campus Card Validity Strip (Expands on demand in Step 1 & Step 2) */}
+      {!isValidityPanelOpen ? (
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 sm:px-3.5 shadow-sm flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
             <div className="h-8 w-8 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200/80 dark:border-indigo-800/70 flex items-center justify-center shrink-0">
               <CalendarCheck2 className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
             </div>
             <div className="min-w-0 flex items-center gap-1.5">
-              <span className="text-xs font-bold text-slate-600 dark:text-slate-300 shrink-0">
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 shrink-0">
                 Validity:
               </span>
-              <span className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
+              <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
                 {validityLabel}
               </span>
             </div>
@@ -950,13 +951,13 @@ export function StudentCardsPage() {
             variant="outline"
             onClick={() => setIsValidityPanelOpen(true)}
             aria-expanded={false}
-            className="min-h-[44px] px-3 rounded-xl border-slate-200 dark:border-indigo-700/70 text-indigo-700 dark:text-indigo-400 font-bold text-xs shrink-0"
+            className="min-h-[44px] px-3.5 rounded-xl border-slate-200 dark:border-slate-700 text-indigo-700 dark:text-indigo-400 font-semibold text-xs shrink-0"
           >
             Change
           </Button>
         </div>
       ) : (
-        <div className="rounded-2xl border border-slate-200 dark:border-indigo-800/70 bg-white dark:bg-slate-900 p-3 sm:p-3.5 shadow-xs space-y-2.5">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 sm:p-3.5 shadow-sm space-y-2.5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="flex items-center justify-between gap-2 min-w-0">
               <div className="flex items-center gap-2 min-w-0">
@@ -965,7 +966,7 @@ export function StudentCardsPage() {
                 </div>
                 <div className="min-w-0">
                   <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    Campus Card Validity
+                    Card Validity
                   </div>
                   <div className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
                     {validityLabel}
@@ -973,20 +974,18 @@ export function StudentCardsPage() {
                 </div>
               </div>
 
-              {selectedClass && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  onClick={() => {
-                    setIsValidityPanelOpen(false);
-                    setIsEditingValidity(false);
-                  }}
-                  aria-expanded={true}
-                  className="sm:hidden min-h-[44px] px-3 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 shrink-0"
-                >
-                  Hide
-                </Button>
-              )}
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => {
+                  setIsValidityPanelOpen(false);
+                  setIsEditingValidity(false);
+                }}
+                aria-expanded={true}
+                className="sm:hidden min-h-[44px] px-3 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 shrink-0"
+              >
+                Done
+              </Button>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -998,10 +997,10 @@ export function StudentCardsPage() {
                     type="button"
                     onClick={() => handleValidityChange(preset)}
                     className={cn(
-                      'min-h-[44px] px-3 rounded-xl text-xs font-bold border transition-colors',
+                      'min-h-[44px] px-3 rounded-xl text-xs font-semibold border transition-colors',
                       active
                         ? 'bg-indigo-600 text-white border-indigo-600'
-                        : 'bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-indigo-400 dark:hover:border-indigo-700/70'
+                        : 'bg-slate-50 dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-indigo-400 dark:hover:border-indigo-700'
                     )}
                   >
                     {preset}
@@ -1012,25 +1011,23 @@ export function StudentCardsPage() {
                 type="button"
                 variant="outline"
                 onClick={() => setIsEditingValidity((v) => !v)}
-                className="min-h-[44px] px-3 rounded-xl border-slate-200 dark:border-indigo-700/70 text-indigo-700 dark:text-indigo-400 font-bold text-xs gap-1.5"
+                className="min-h-[44px] px-3 rounded-xl border-slate-200 dark:border-slate-700 text-indigo-700 dark:text-indigo-400 font-semibold text-xs gap-1.5"
               >
                 <Pencil className="h-3.5 w-3.5 shrink-0" />
-                <span>{isEditingValidity ? 'Done' : 'Custom'}</span>
+                <span>{isEditingValidity ? 'Close' : 'Custom'}</span>
               </Button>
-              {selectedClass && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  onClick={() => {
-                    setIsValidityPanelOpen(false);
-                    setIsEditingValidity(false);
-                  }}
-                  aria-expanded={true}
-                  className="hidden sm:inline-flex min-h-[44px] px-3 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 shrink-0"
-                >
-                  Hide
-                </Button>
-              )}
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => {
+                  setIsValidityPanelOpen(false);
+                  setIsEditingValidity(false);
+                }}
+                aria-expanded={true}
+                className="hidden sm:inline-flex min-h-[44px] px-3 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 shrink-0"
+              >
+                Done
+              </Button>
             </div>
           </div>
 
@@ -1041,7 +1038,7 @@ export function StudentCardsPage() {
                 value={validityLabel}
                 onChange={(e) => handleValidityChange(e.target.value)}
                 placeholder={DEFAULT_CARD_VALIDITY_LABEL}
-                className="h-11 min-h-[44px] bg-slate-50 dark:bg-slate-800/50 text-base sm:text-sm not-italic font-semibold"
+                className="h-11 min-h-[44px] bg-slate-50 dark:bg-slate-800/50 text-base sm:text-sm font-semibold"
               />
               <Button
                 type="button"
@@ -1052,71 +1049,83 @@ export function StudentCardsPage() {
                 }}
                 className="min-h-[44px] shrink-0 font-semibold text-xs"
               >
-                Reset Default
+                Reset
               </Button>
             </div>
           )}
         </div>
       )}
 
-      {/* Step 1 KPI Grid — 4 Cards Visible Across ALL Breakpoints */}
+      {/* Step 1 KPI Grid */}
       {!selectedClass && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-xs min-w-0">
-            <div className="flex items-center justify-between text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              <span>Classes</span>
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-sm min-w-0">
+            <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              <span className="truncate">Classes</span>
               <BookOpen className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
             </div>
-            <div className="mt-1.5 text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">
+            <div className="mt-1.5 text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tabular-nums">
               {classes.length}
             </div>
-            <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              {unassignedStudents.length > 0 ? `+ ${unassignedStudents.length} unassigned` : 'Active sections'}
-            </div>
+            {unassignedStudents.length > 0 && (
+              <div className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-400 font-medium truncate tabular-nums">
+                +{unassignedStudents.length} unassigned
+              </div>
+            )}
           </div>
 
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-xs min-w-0">
-            <div className="flex items-center justify-between text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              <span>Active Students</span>
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-sm min-w-0">
+            <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              <span className="truncate">Students</span>
               <Users className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             </div>
-            <div className="mt-1.5 text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">
+            <div className="mt-1.5 text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tabular-nums">
               {globalTelemetry.total}
-            </div>
-            <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              Enrolled &amp; printable
             </div>
           </div>
 
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-xs min-w-0">
-            <div className="flex items-center justify-between text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              <span>Print Ready</span>
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-sm min-w-0">
+            <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              <span className="truncate">Print Ready</span>
               <BadgeCheck className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0" />
             </div>
-            <div className="mt-1.5 flex items-baseline gap-1.5">
+            <div className="mt-1.5 flex items-baseline gap-1.5 tabular-nums">
               <span className="text-xl sm:text-2xl font-extrabold text-indigo-600 dark:text-indigo-400">
                 {globalTelemetry.printReady}
               </span>
               <span className="text-xs font-bold text-slate-500 dark:text-slate-400">
-                ({globalTelemetry.readyPct}%)
+                {globalTelemetry.readyPct}%
               </span>
-            </div>
-            <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              {globalTelemetry.missingPhoto} no photo • {globalTelemetry.missingRegNo} no RegNo
             </div>
           </div>
 
-          <div className="rounded-2xl border border-slate-200 dark:border-indigo-800/70 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-xs min-w-0">
-            <div className="flex items-center justify-between text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              <span>Validity</span>
-              <CreditCard className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-sm min-w-0">
+            <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              <span className="truncate">Needs Review</span>
+              <AlertTriangle
+                className={cn(
+                  'h-4 w-4 shrink-0',
+                  globalTelemetry.needsReview > 0
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-emerald-600 dark:text-emerald-400'
+                )}
+              />
             </div>
-            <div className="mt-1.5 text-sm sm:text-base font-extrabold text-slate-900 dark:text-white truncate">
-              {validityLabel}
+            <div
+              className={cn(
+                'mt-1.5 text-xl sm:text-2xl font-extrabold tabular-nums',
+                globalTelemetry.needsReview > 0
+                  ? 'text-amber-600 dark:text-amber-400'
+                  : 'text-emerald-600 dark:text-emerald-400'
+              )}
+            >
+              {globalTelemetry.needsReview}
             </div>
-            <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              Session {academicYear}
-            </div>
+            {globalTelemetry.needsReview > 0 && (
+              <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                {globalTelemetry.missingPhoto} photo · {globalTelemetry.missingRegNo} RegNo
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1132,7 +1141,7 @@ export function StudentCardsPage() {
         <div className="rounded-2xl border border-rose-200 dark:border-rose-900/70 bg-white dark:bg-slate-900">
           <EmptyState
             icon={AlertTriangle}
-            title="Unable to Load Campus Roster"
+            title="Failed to Load Roster"
             description={queryErrorMessage}
             action={
               <Button
@@ -1141,7 +1150,7 @@ export function StudentCardsPage() {
                 className="min-h-[44px] bg-indigo-600 hover:bg-indigo-700 text-white font-semibold gap-2"
               >
                 <RefreshCw className="h-4 w-4 shrink-0" />
-                <span>Retry Load</span>
+                <span>Retry</span>
               </Button>
             }
           />
@@ -1149,8 +1158,8 @@ export function StudentCardsPage() {
       ) : !selectedClass ? (
         /* ================= STEP 1: CLASS CARDS GRID + INSTANT STUDENT SEARCH ================= */
         <div className="space-y-4">
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-xs space-y-3">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-sm space-y-3">
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
               <SearchBar
                 value={classSearch}
                 onChange={setClassSearch}
@@ -1163,37 +1172,37 @@ export function StudentCardsPage() {
                 showResultCount
                 resultCount={filteredClasses.length}
                 totalCount={classes.length}
-                placeholder="Search class OR jump to any student (Name, RegNo, +923, CNIC)..."
-                ariaLabel="Search classes or jump to any student"
-                className="w-full md:max-w-md"
+                placeholder="Search class, student, RegNo, or phone..."
+                ariaLabel="Search classes or students"
+                className="w-full lg:max-w-md"
               />
 
               {activeStudents.length > 0 && (
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full md:w-auto">
+                <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
                   {activeStudents.length > MAX_PYTHON_ID_CARDS_BATCH && (
                     <Button
                       type="button"
                       variant="outline"
                       disabled={!canExportReports || isDirectDownloading}
                       onClick={() => handleDirectDownloadPdf(activeStudents, 'all_active')}
-                      className="min-h-[44px] font-semibold gap-2 border-slate-300 dark:border-indigo-700/70"
+                      className="min-h-[44px] flex-1 sm:flex-initial font-semibold gap-2 border-slate-300 dark:border-slate-700 text-xs"
                     >
                       {isDirectDownloading ? (
                         <Loader2 className="h-4 w-4 animate-spin shrink-0" />
                       ) : (
                         <Download className="h-4 w-4 shrink-0" />
                       )}
-                      <span>Chunked A4 PDF ({activeStudents.length})</span>
+                      <span className="whitespace-nowrap">A4 PDF ({activeStudents.length})</span>
                     </Button>
                   )}
                   <Button
                     type="button"
                     disabled={!canExportReports}
                     onClick={() => openClassBatchCards(activeStudents)}
-                    className="min-h-[44px] bg-indigo-600 hover:bg-indigo-700 text-white font-semibold gap-2 w-full md:w-auto shrink-0"
+                    className="min-h-[44px] flex-1 sm:flex-initial bg-indigo-600 hover:bg-indigo-700 text-white font-semibold gap-2 text-xs shrink-0"
                   >
                     <Printer className="h-4 w-4 shrink-0" />
-                    <span>Print All Active Students ({activeStudents.length})</span>
+                    <span className="whitespace-nowrap">Print All ({activeStudents.length})</span>
                   </Button>
                 </div>
               )}
@@ -1203,24 +1212,18 @@ export function StudentCardsPage() {
               <div className="flex items-center gap-2 rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 px-3 py-2 text-xs font-medium text-amber-800 dark:text-amber-200">
                 <Lock className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
                 <span>
-                  Read-only roster mode: printing and PDF export require the <code className="font-mono font-bold">reports.export</code> permission.
+                  Read-only: printing requires <code className="font-mono font-bold">reports.export</code>.
                 </span>
               </div>
             )}
 
             {/* Class Filter Chips */}
-            <div className="flex items-center gap-2 overflow-x-auto overscroll-x-contain pb-0.5">
+            <div className="flex items-center gap-2 overflow-x-auto overscroll-x-contain no-scrollbar pb-0.5">
               {(
                 [
-                  { id: 'all', label: `All Classes (${classes.length})` },
-                  {
-                    id: 'populated',
-                    label: `With Students (${classes.filter((c) => (studentsByClassMap.get(c.id) || []).length > 0).length})`,
-                  },
-                  {
-                    id: 'empty',
-                    label: `Empty (${classes.filter((c) => (studentsByClassMap.get(c.id) || []).length === 0).length})`,
-                  },
+                  { id: 'all', label: `All (${classFilterCounts.total})` },
+                  { id: 'populated', label: `With Students (${classFilterCounts.populated})` },
+                  { id: 'empty', label: `Empty (${classFilterCounts.empty})` },
                 ] as const
               ).map((tab) => (
                 <button
@@ -1228,10 +1231,10 @@ export function StudentCardsPage() {
                   type="button"
                   onClick={() => setClassFilter(tab.id)}
                   className={cn(
-                    'min-h-[44px] shrink-0 rounded-xl px-3.5 py-2 text-xs font-bold border transition-colors',
+                    'min-h-[44px] shrink-0 rounded-xl px-3.5 py-2 text-xs font-bold border transition-colors tabular-nums',
                     classFilter === tab.id
                       ? 'bg-indigo-600 text-white border-indigo-600'
-                      : 'bg-slate-50 dark:bg-slate-800/50 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-indigo-400 dark:hover:border-indigo-700/70'
+                      : 'bg-slate-50 dark:bg-slate-800/50 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-indigo-400 dark:hover:border-indigo-700'
                   )}
                 >
                   {tab.label}
@@ -1240,17 +1243,12 @@ export function StudentCardsPage() {
             </div>
           </div>
 
-          {/* Instant Student Quick Matches across all classes */}
+          {/* Student Quick Matches */}
           {globalQuickStudentMatches.length > 0 && (
             <div className="rounded-2xl border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/50 dark:bg-indigo-950/25 p-3.5 sm:p-4 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-indigo-700 dark:text-indigo-400">
-                  <Sparkles className="h-3.5 w-3.5 shrink-0" />
-                  <span>Instant Student Card Matches ({globalQuickStudentMatches.length})</span>
-                </div>
-                <span className="text-[11px] text-slate-600 dark:text-slate-300">
-                  1-tap preview
-                </span>
+              <div className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-indigo-700 dark:text-indigo-400">
+                <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                <span>Matches ({globalQuickStudentMatches.length})</span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
@@ -1260,7 +1258,7 @@ export function StudentCardsPage() {
                   return (
                     <div
                       key={stu.id}
-                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex items-center justify-between gap-2.5 shadow-xs"
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex items-center justify-between gap-2.5 shadow-sm"
                     >
                       <div className="flex items-center gap-2.5 min-w-0 flex-1">
                         <StudentAvatar
@@ -1277,12 +1275,12 @@ export function StudentCardsPage() {
                             </span>
                             {!readiness.hasExplicitRegNo && (
                               <span className="shrink-0 rounded bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 px-1.5 py-0.5 text-[9px] font-bold text-amber-800 dark:text-amber-300">
-                                Missing Reg No
+                                No Reg No
                               </span>
                             )}
                           </div>
                           <div className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
-                            {clsObj ? formatClassTitle(clsObj) : 'Unassigned'} •{' '}
+                            {clsObj ? formatClassTitle(clsObj) : 'Unassigned'} ·{' '}
                             <span className="font-mono font-semibold text-blue-700 dark:text-blue-400">
                               {readiness.canonicalRegNo}
                             </span>
@@ -1293,7 +1291,7 @@ export function StudentCardsPage() {
                         type="button"
                         size="sm"
                         onClick={() => openSingleStudentCard(stu)}
-                        className="min-h-[44px] px-3 shrink-0 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold gap-1.5"
+                        className="min-h-[44px] px-3 shrink-0 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold gap-1.5 text-xs"
                       >
                         <IdCard className="h-3.5 w-3.5 shrink-0" />
                         <span>Card</span>
@@ -1309,11 +1307,11 @@ export function StudentCardsPage() {
             <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
               <EmptyState
                 icon={GraduationCap}
-                title="No Classes Matched"
+                title="No matching classes"
                 description={
                   classSearch
-                    ? `No classes matched "${classSearch}".`
-                    : 'Create classes and enroll students to generate scannable student ID cards.'
+                    ? `No results for "${classSearch}".`
+                    : 'Create classes and enroll students first.'
                 }
                 action={
                   classSearch || classFilter !== 'all' ? (
@@ -1352,37 +1350,31 @@ export function StudentCardsPage() {
                 return (
                   <div
                     key={cls.id}
-                    className="group rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-xs hover:shadow-md hover:border-indigo-300 dark:hover:border-indigo-700/70 transition-all flex flex-col justify-between gap-4 min-w-0"
+                    className="group rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-sm hover:shadow-md hover:border-indigo-300 dark:hover:border-slate-700 transition-all flex flex-col justify-between gap-4 min-w-0"
                   >
                     <div className="space-y-3">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
-                            <GraduationCap className="h-3.5 w-3.5 shrink-0" />
-                            <span>Class Roster</span>
-                          </div>
-                          <h2 className="text-lg font-extrabold text-slate-900 dark:text-white mt-0.5 truncate">
-                            {title}
-                          </h2>
-                        </div>
+                      <div className="flex items-center justify-between gap-3">
+                        <h2 className="text-lg font-extrabold text-slate-900 dark:text-white truncate">
+                          {title}
+                        </h2>
 
                         <span
                           className={cn(
-                            'shrink-0 rounded-full px-3 py-1 text-xs font-extrabold',
+                            'shrink-0 rounded-full px-2.5 py-1 text-xs font-bold tabular-nums',
                             roster.length > 0
                               ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
                               : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
                           )}
                         >
-                          {roster.length} Student{roster.length === 1 ? '' : 's'}
+                          {roster.length}
                         </span>
                       </div>
 
-                      {/* Print Readiness Progress Bar */}
+                      {/* Readiness Bar */}
                       <div className="space-y-1.5">
-                        <div className="flex items-center justify-between text-[11px] gap-2">
+                        <div className="flex items-center justify-between text-[11px] gap-2 tabular-nums">
                           <span className="font-semibold text-slate-600 dark:text-slate-300 truncate">
-                            {readyCount} of {roster.length} Print-Ready
+                            {readyCount}/{roster.length} ready
                           </span>
                           <span className="font-bold text-indigo-600 dark:text-indigo-400 shrink-0">
                             {readyPct}%
@@ -1395,36 +1387,30 @@ export function StudentCardsPage() {
                           />
                         </div>
                         {roster.length > 0 && (missingPhotoCls > 0 || missingRegCls > 0) && (
-                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
-                            {missingRegCls > 0 && <span>{missingRegCls} missing RegNo</span>}
-                            {missingRegCls > 0 && missingPhotoCls > 0 && <span>•</span>}
-                            {missingPhotoCls > 0 && <span>{missingPhotoCls} missing photo</span>}
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10.5px] font-semibold text-amber-700 dark:text-amber-300 tabular-nums">
+                            {missingRegCls > 0 && <span>{missingRegCls} no RegNo</span>}
+                            {missingRegCls > 0 && missingPhotoCls > 0 && <span>·</span>}
+                            {missingPhotoCls > 0 && <span>{missingPhotoCls} no photo</span>}
                           </div>
                         )}
                       </div>
 
                       {previewRoster.length > 0 && (
-                        <div className="flex items-center justify-between pt-0.5">
-                          <div className="flex -space-x-2">
-                            {previewRoster.map((stu) => (
-                              <StudentAvatar
-                                key={stu.id}
-                                name={stu.name}
-                                src={stu.profilePic}
-                                className="w-7 h-7 rounded-full ring-2 ring-white dark:ring-slate-900 text-[10px]"
-                                fallbackClassName="bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300"
-                              />
-                            ))}
-                            {roster.length > 4 && (
-                              <div className="w-7 h-7 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 ring-2 ring-white dark:ring-slate-900 text-[10px] font-bold flex items-center justify-center">
-                                +{roster.length - 4}
-                              </div>
-                            )}
-                          </div>
-                          <span className="text-[11px] text-slate-600 dark:text-slate-400 truncate max-w-[140px]">
-                            {roster[0]?.name}
-                            {roster.length > 1 ? ` +${roster.length - 1}` : ''}
-                          </span>
+                        <div className="flex -space-x-2 pt-0.5">
+                          {previewRoster.map((stu) => (
+                            <StudentAvatar
+                              key={stu.id}
+                              name={stu.name}
+                              src={stu.profilePic}
+                              className="w-7 h-7 rounded-full ring-2 ring-white dark:ring-slate-900 text-[10px]"
+                              fallbackClassName="bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300"
+                            />
+                          ))}
+                          {roster.length > 4 && (
+                            <div className="w-7 h-7 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 ring-2 ring-white dark:ring-slate-900 text-[10px] font-bold flex items-center justify-center tabular-nums">
+                              +{roster.length - 4}
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -1434,19 +1420,19 @@ export function StudentCardsPage() {
                         type="button"
                         variant="outline"
                         onClick={() => openClassStep(cls.id)}
-                        className="min-h-[44px] w-full font-semibold gap-1.5 px-2.5 text-xs sm:text-sm"
+                        className="min-h-[44px] w-full font-semibold gap-1.5 px-2.5 text-xs"
                       >
                         <Users className="h-4 w-4 shrink-0" />
-                        <span className="truncate">Student List</span>
+                        <span className="truncate">Roster</span>
                       </Button>
 
                       <Button
                         type="button"
                         onClick={() =>
-                          openClassBatchCards(roster, `No active students in ${title} yet.`)
+                          openClassBatchCards(roster, `No active students in ${title}.`)
                         }
                         disabled={roster.length === 0 || !canExportReports}
-                        className="min-h-[44px] w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold gap-1.5 px-2.5 text-xs sm:text-sm"
+                        className="min-h-[44px] w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold gap-1.5 px-2.5 text-xs"
                       >
                         <Printer className="h-4 w-4 shrink-0" />
                         <span className="truncate">Print Cards</span>
@@ -1457,20 +1443,17 @@ export function StudentCardsPage() {
               })}
 
               {showUnassignedCard && (
-                <div className="rounded-2xl border border-dashed border-amber-300 dark:border-amber-800 bg-amber-50/40 dark:bg-amber-950/20 p-4 sm:p-5 flex flex-col justify-between gap-4 min-w-0">
+                <div className="rounded-2xl border border-dashed border-amber-300 dark:border-amber-800/80 bg-amber-50/40 dark:bg-amber-950/20 p-4 sm:p-5 flex flex-col justify-between gap-4 min-w-0">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="text-[11px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400">
-                        Needs Class Assignment
-                      </div>
-                      <h2 className="text-lg font-extrabold text-slate-900 dark:text-white mt-0.5 truncate">
-                        Unassigned Students
+                      <h2 className="text-lg font-extrabold text-slate-900 dark:text-white truncate">
+                        Unassigned
                       </h2>
-                      <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
-                        Active students without an assigned class
+                      <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                        No class assigned
                       </p>
                     </div>
-                    <span className="shrink-0 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200 px-3 py-1 text-xs font-extrabold">
+                    <span className="shrink-0 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200 px-2.5 py-1 text-xs font-bold tabular-nums">
                       {unassignedStudents.length}
                     </span>
                   </div>
@@ -1480,16 +1463,16 @@ export function StudentCardsPage() {
                       type="button"
                       variant="outline"
                       onClick={() => openClassStep(UNASSIGNED_CLASS_ID)}
-                      className="min-h-[44px] w-full font-semibold gap-1.5 px-2.5 text-xs sm:text-sm"
+                      className="min-h-[44px] w-full font-semibold gap-1.5 px-2.5 text-xs"
                     >
                       <Users className="h-4 w-4 shrink-0" />
-                      <span className="truncate">Student List</span>
+                      <span className="truncate">Roster</span>
                     </Button>
                     <Button
                       type="button"
                       disabled={!canExportReports}
                       onClick={() => openClassBatchCards(unassignedStudents)}
-                      className="min-h-[44px] w-full bg-amber-600 hover:bg-amber-700 text-white font-semibold gap-1.5 px-2.5 text-xs sm:text-sm"
+                      className="min-h-[44px] w-full bg-amber-600 hover:bg-amber-700 text-white font-semibold gap-1.5 px-2.5 text-xs"
                     >
                       <Printer className="h-4 w-4 shrink-0" />
                       <span className="truncate">Print Cards</span>
@@ -1504,58 +1487,43 @@ export function StudentCardsPage() {
         /* ================= STEP 2: FULL-WIDTH RESPONSIVE CLASS ROSTER ================= */
         <div className="space-y-4 min-w-0">
           {/* Top Class Bar + Back Button */}
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-xs space-y-3.5">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-              <div className="flex items-start sm:items-center gap-3 min-w-0">
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 shadow-sm space-y-3.5">
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
                 <Button
                   type="button"
                   variant="outline"
                   onClick={backToClasses}
-                  className="min-h-[44px] px-3.5 font-semibold gap-1.5 shrink-0"
+                  className="min-h-[44px] px-3.5 font-semibold gap-1.5 shrink-0 text-xs"
                 >
                   <ArrowLeft className="h-4 w-4 shrink-0" />
                   <span>Classes</span>
                 </Button>
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1 flex flex-wrap items-center gap-2">
                   <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white truncate">
                     {formatClassTitle(selectedClass)}
                   </h2>
-                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
-                    <span className="inline-flex items-center rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 px-2 py-0.5 tabular-nums">
-                      {classTelemetry.total} Active
+                  <span className="inline-flex items-center rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 px-2 py-0.5 text-[11px] font-bold tabular-nums">
+                    {classTelemetry.total} active
+                  </span>
+                  {selectedBatchStudents.length > 0 && (
+                    <span className="inline-flex items-center rounded-md bg-indigo-600 text-white px-2 py-0.5 text-[11px] font-bold tabular-nums">
+                      {selectedBatchStudents.length} selected
                     </span>
-                    <span className="inline-flex items-center rounded-md bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800/70 px-2 py-0.5 tabular-nums">
-                      {classTelemetry.printReady} Print Ready
-                    </span>
-                    {classTelemetry.missingPhoto > 0 && (
-                      <span className="inline-flex items-center rounded-md bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/70 px-2 py-0.5 tabular-nums">
-                        {classTelemetry.missingPhoto} No Photo
-                      </span>
-                    )}
-                    {classTelemetry.missingRegNo > 0 && (
-                      <span className="inline-flex items-center rounded-md bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200/80 dark:border-rose-800/70 px-2 py-0.5 tabular-nums">
-                        {classTelemetry.missingRegNo} No RegNo
-                      </span>
-                    )}
-                    {selectedBatchStudents.length > 0 && (
-                      <span className="inline-flex items-center rounded-md bg-indigo-600 text-white px-2 py-0.5 tabular-nums">
-                        {selectedBatchStudents.length} Selected
-                      </span>
-                    )}
-                  </div>
+                  )}
                 </div>
               </div>
 
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
                 {selectedBatchStudents.length > 0 ? (
                   <Button
                     type="button"
                     disabled={!canExportReports}
                     onClick={() => openClassBatchCards(selectedBatchStudents)}
-                    className="min-h-[44px] bg-indigo-600 hover:bg-indigo-700 text-white font-semibold gap-2 w-full sm:w-auto"
+                    className="min-h-[44px] bg-indigo-600 hover:bg-indigo-700 text-white font-semibold gap-2 w-full sm:w-auto text-xs"
                   >
                     <Printer className="h-4 w-4 shrink-0" />
-                    <span>Preview / Print Selected ({selectedBatchStudents.length})</span>
+                    <span>Print Selected ({selectedBatchStudents.length})</span>
                   </Button>
                 ) : (
                   classStudents.length > 0 && (
@@ -1563,10 +1531,10 @@ export function StudentCardsPage() {
                       type="button"
                       disabled={!canExportReports}
                       onClick={() => openClassBatchCards(classStudents)}
-                      className="min-h-[44px] bg-indigo-600 hover:bg-indigo-700 text-white font-semibold gap-2 w-full sm:w-auto"
+                      className="min-h-[44px] bg-indigo-600 hover:bg-indigo-700 text-white font-semibold gap-2 w-full sm:w-auto text-xs"
                     >
                       <IdCard className="h-4 w-4 shrink-0" />
-                      <span>Print Entire Class ({classStudents.length})</span>
+                      <span>Print Class ({classStudents.length})</span>
                     </Button>
                   )
                 )}
@@ -1583,35 +1551,35 @@ export function StudentCardsPage() {
                   showResultCount
                   resultCount={filteredClassStudents.length}
                   totalCount={classStudents.length}
-                  placeholder="Search student, father name, RegNo, CNIC, or +923 phone..."
+                  placeholder="Search name, father, RegNo, CNIC, or phone..."
                   ariaLabel="Search students in class"
-                  className="flex-1 min-w-0"
+                  className="flex-1 min-w-0 sm:max-w-md"
                 />
 
                 <div className="flex items-center gap-2 justify-between sm:justify-end">
-                  {filteredClassStudents.length > 0 && (
+                  {filteredClassStudents.length > 0 && (!isDesktopLg || desktopView === 'grid') && (
                     <label className="inline-flex items-center gap-2.5 min-h-[44px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/40 cursor-pointer select-none flex-1 sm:flex-initial justify-center whitespace-nowrap shrink-0">
                       <Checkbox
                         checked={allVisibleSelected}
                         onCheckedChange={toggleSelectAllVisible}
                         aria-label="Select all students in class"
                       />
-                      <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                      <span className="text-xs font-bold text-slate-700 dark:text-slate-200 tabular-nums">
                         Select All ({filteredClassStudents.length})
                       </span>
                     </label>
                   )}
 
                   {isDesktopLg && (
-                    <div className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/40 p-1">
+                    <div className="inline-flex items-center h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/40 p-1">
                       <button
                         type="button"
                         onClick={() => setDesktopView('table')}
                         aria-label="Table view"
                         className={cn(
-                          'min-h-[44px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors',
+                          'h-9 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors',
                           desktopView === 'table'
-                            ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                            ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-sm'
                             : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                         )}
                       >
@@ -1623,9 +1591,9 @@ export function StudentCardsPage() {
                         onClick={() => setDesktopView('grid')}
                         aria-label="Cards view"
                         className={cn(
-                          'min-h-[44px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors',
+                          'h-9 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors',
                           desktopView === 'grid'
-                            ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                            ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-sm'
                             : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                         )}
                       >
@@ -1637,21 +1605,15 @@ export function StudentCardsPage() {
                 </div>
               </div>
 
-              {/* Honest Readiness Filter Chips */}
+              {/* Readiness Filter Chips */}
               <div className="flex items-center gap-2 overflow-x-auto overscroll-x-contain sm:flex-wrap no-scrollbar pb-0.5">
                 {(
                   [
                     { id: 'all', label: `All (${classTelemetry.total})` },
-                    { id: 'print_ready', label: `Print Ready (${classTelemetry.printReady})` },
-                    {
-                      id: 'missing_reg_no',
-                      label: `Missing Reg No (${classTelemetry.missingRegNo})`,
-                    },
-                    { id: 'missing_photo', label: `Missing Photo (${classTelemetry.missingPhoto})` },
-                    {
-                      id: 'invalid_contact',
-                      label: `Invalid/Missing Contact (${classTelemetry.invalidContact})`,
-                    },
+                    { id: 'print_ready', label: `Ready (${classTelemetry.printReady})` },
+                    { id: 'missing_reg_no', label: `No Reg No (${classTelemetry.missingRegNo})` },
+                    { id: 'missing_photo', label: `No Photo (${classTelemetry.missingPhoto})` },
+                    { id: 'invalid_contact', label: `Bad Contact (${classTelemetry.invalidContact})` },
                   ] as const
                 ).map((chip) => (
                   <button
@@ -1660,10 +1622,10 @@ export function StudentCardsPage() {
                     aria-pressed={studentFilter === chip.id}
                     onClick={() => setStudentFilter(chip.id)}
                     className={cn(
-                      'min-h-[44px] shrink-0 rounded-xl px-3.5 py-2 text-xs font-bold border transition-colors',
+                      'min-h-[44px] shrink-0 rounded-xl px-3.5 py-2 text-xs font-bold border transition-colors tabular-nums',
                       studentFilter === chip.id
                         ? 'bg-indigo-600 text-white border-indigo-600'
-                        : 'bg-slate-50 dark:bg-slate-800/50 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-indigo-400 dark:hover:border-indigo-700/70'
+                        : 'bg-slate-50 dark:bg-slate-800/50 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-indigo-400 dark:hover:border-indigo-700'
                     )}
                   >
                     {chip.label}
@@ -1673,22 +1635,22 @@ export function StudentCardsPage() {
             </div>
           </div>
 
-          {/* Step 2 Main Area: Full-Width Responsive Cards Grid / Table */}
+          {/* Step 2 Main Area: Full-Width Responsive Cards Grid / Table (NO live card previews) */}
           {filteredClassStudents.length === 0 ? (
             <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
               <EmptyState
                 icon={Users}
                 title={
                   studentSearch || studentFilter !== 'all'
-                    ? 'No Matching Students'
-                    : 'No Students in This Class'
+                    ? 'No matching students'
+                    : 'No students in class'
                 }
                 description={
                   studentSearch
-                    ? `No students in ${formatClassTitle(selectedClass)} matched "${studentSearch}".`
+                    ? `No results for "${studentSearch}".`
                     : studentFilter !== 'all'
-                      ? `No active students matched the "${studentFilter.replace(/_/g, ' ')}" filter in this class.`
-                      : `Enroll or assign active students to ${formatClassTitle(selectedClass)} to generate ID cards.`
+                      ? 'No students match this filter.'
+                      : 'Assign active students to this class.'
                 }
                 action={
                   studentSearch || studentFilter !== 'all' ? (
@@ -1733,10 +1695,10 @@ export function StudentCardsPage() {
                       <div
                         key={stu.id}
                         className={cn(
-                          'rounded-2xl border bg-white dark:bg-slate-900 p-3.5 shadow-xs transition-all flex flex-col justify-between gap-3 min-w-0',
+                          'rounded-2xl border bg-white dark:bg-slate-900 p-3.5 shadow-sm transition-all flex flex-col justify-between gap-3 min-w-0',
                           isChecked
                             ? 'border-indigo-500 ring-1 ring-indigo-500/30 bg-indigo-50/20 dark:bg-indigo-950/20'
-                            : 'border-slate-200 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-800/70'
+                            : 'border-slate-200 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-slate-700'
                         )}
                       >
                         <div className="flex items-start gap-2.5 min-w-0">
@@ -1763,20 +1725,25 @@ export function StudentCardsPage() {
                               </h3>
                               {!readiness.hasExplicitRegNo && (
                                 <span className="shrink-0 rounded bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-800 dark:text-amber-300">
-                                  Missing Reg No
+                                  No Reg No
+                                </span>
+                              )}
+                              {!readiness.hasPhoto && (
+                                <span className="shrink-0 rounded bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-800 dark:text-amber-300">
+                                  No photo
                                 </span>
                               )}
                             </div>
                             <p className="text-xs text-slate-600 dark:text-slate-400 truncate mt-0.5">
-                              Father: {stu.fatherName?.trim() || '—'}
+                              {stu.fatherName?.trim() ? `Father: ${stu.fatherName.trim()}` : 'Father: —'}
                             </p>
                             <div className="mt-1.5 flex flex-wrap items-center gap-1.5 min-w-0 text-[11px]">
-                              <span className="inline-flex items-center rounded-md bg-blue-50 dark:bg-blue-950/50 border border-blue-200/80 dark:border-blue-800 px-1.5 py-0.5 font-mono font-bold text-blue-700 dark:text-blue-300 whitespace-nowrap max-w-full truncate">
+                              <span className="inline-flex items-center rounded-md bg-blue-50 dark:bg-blue-950/50 border border-blue-200/80 dark:border-blue-800 px-1.5 py-0.5 font-mono font-bold text-blue-700 dark:text-blue-300 whitespace-nowrap max-w-full truncate tabular-nums">
                                 {readiness.canonicalRegNo}
                               </span>
                               <span
                                 className={cn(
-                                  'inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono font-semibold max-w-full min-w-0',
+                                  'inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono font-semibold max-w-full min-w-0 tabular-nums',
                                   readiness.hasValidPhone
                                     ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200/80 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
                                     : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200/80 dark:border-rose-800 text-rose-700 dark:text-rose-300'
@@ -1793,7 +1760,7 @@ export function StudentCardsPage() {
                           <Button
                             type="button"
                             onClick={() => openSingleStudentCard(stu)}
-                            className="min-h-[44px] flex-1 bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-700 text-white font-semibold gap-2"
+                            className="min-h-[44px] flex-1 bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-700 text-white font-semibold gap-2 text-xs"
                           >
                             <IdCard className="h-4 w-4 shrink-0" />
                             <span>View Card</span>
@@ -1817,23 +1784,27 @@ export function StudentCardsPage() {
                   })}
                 </div>
               ) : (
-                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs overflow-hidden">
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
                   <div className="overflow-x-auto overscroll-x-contain">
                     <table className="w-full text-left border-collapse">
                       <thead>
                         <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/40 text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-                          <th className="py-2.5 pl-3 pr-2 w-12">
-                            <label className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] cursor-pointer">
+                          <th className="py-2 pl-3 pr-2 w-12">
+                            <label
+                              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] cursor-pointer"
+                              title={`Select all ${filteredClassStudents.length} filtered`}
+                            >
                               <Checkbox
                                 checked={allVisibleSelected}
                                 onCheckedChange={toggleSelectAllVisible}
-                                aria-label="Select all students"
+                                aria-label={`Select all ${filteredClassStudents.length} students`}
                               />
                             </label>
                           </th>
                           <th className="px-3 py-3">Student</th>
                           <th className="px-3 py-3">Reg No</th>
-                          <th className="px-3 py-3">Contact &amp; Readiness</th>
+                          <th className="px-3 py-3">Contact</th>
+                          <th className="px-3 py-3">Status</th>
                           <th className="py-3 pl-3 pr-4 text-right">Actions</th>
                         </tr>
                       </thead>
@@ -1858,7 +1829,7 @@ export function StudentCardsPage() {
                               )}
                             >
                               <td
-                                className="py-2.5 pl-3 pr-2"
+                                className="py-2 pl-3 pr-2"
                                 onClick={(e) => e.stopPropagation()}
                               >
                                 <label className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] cursor-pointer">
@@ -1883,51 +1854,53 @@ export function StudentCardsPage() {
                                       {stu.name}
                                     </div>
                                     <div className="text-xs text-slate-600 dark:text-slate-400 truncate">
-                                      Father: {fatherDisplay}
+                                      {fatherDisplay}
                                     </div>
-                                    {!readiness.hasPhoto && (
-                                      <div className="text-[10.5px] font-semibold text-amber-700 dark:text-amber-300 mt-0.5">
-                                        Missing photo
-                                      </div>
-                                    )}
                                   </div>
                                 </div>
                               </td>
                               <td className="px-3 py-2.5 whitespace-nowrap">
                                 <div className="inline-flex flex-col items-start gap-1">
-                                  <span className="inline-flex items-center rounded-md bg-blue-50 dark:bg-blue-950/50 border border-blue-200/80 dark:border-blue-800 px-2 py-0.5 font-mono text-xs font-bold text-blue-700 dark:text-blue-300">
+                                  <span className="inline-flex items-center rounded-md bg-blue-50 dark:bg-blue-950/50 border border-blue-200/80 dark:border-blue-800 px-2 py-0.5 font-mono text-xs font-bold text-blue-700 dark:text-blue-300 tabular-nums">
                                     {readiness.canonicalRegNo}
                                   </span>
                                   {!readiness.hasExplicitRegNo && (
                                     <span className="inline-flex items-center rounded bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300">
-                                      Missing Reg No
+                                      No Reg No
                                     </span>
                                   )}
                                 </div>
                               </td>
                               <td className="px-3 py-2.5 whitespace-nowrap">
+                                <span
+                                  className={cn(
+                                    'inline-flex items-center gap-1.5 font-mono text-xs font-semibold tabular-nums',
+                                    readiness.hasValidPhone
+                                      ? 'text-slate-800 dark:text-slate-200'
+                                      : 'text-rose-700 dark:text-rose-300'
+                                  )}
+                                >
+                                  <Phone className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                  {readiness.contactFormatted}
+                                </span>
+                              </td>
+                              <td className="px-3 py-2.5 whitespace-nowrap">
                                 <div className="inline-flex flex-col items-start gap-1">
                                   <span
                                     className={cn(
-                                      'inline-flex items-center gap-1.5 font-mono text-xs font-semibold',
-                                      readiness.hasValidPhone
-                                        ? 'text-slate-800 dark:text-slate-200'
-                                        : 'text-rose-700 dark:text-rose-300'
-                                    )}
-                                  >
-                                    <Phone className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                                    {readiness.contactFormatted}
-                                  </span>
-                                  <span
-                                    className={cn(
-                                      'inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-bold',
+                                      'inline-flex items-center rounded-md px-2 py-0.5 text-[10.5px] font-bold',
                                       readiness.isPrintReady
                                         ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
                                         : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300'
                                     )}
                                   >
-                                    {readiness.isPrintReady ? 'Print Ready' : 'Needs Review'}
+                                    {readiness.isPrintReady ? 'Ready' : 'Review'}
                                   </span>
+                                  {!readiness.hasPhoto && (
+                                    <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                                      No photo
+                                    </span>
+                                  )}
                                 </div>
                               </td>
                               <td
@@ -1944,11 +1917,11 @@ export function StudentCardsPage() {
                                     >
                                       <Link
                                         to={`/admin/users?search=${editQuery}`}
-                                        aria-label="Edit student"
+                                        aria-label={`Edit ${stu.name}`}
                                         title="Edit student"
                                       >
                                         <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                                        <span className="hidden xl:inline">Edit Student</span>
+                                        <span className="hidden xl:inline">Edit</span>
                                       </Link>
                                     </Button>
                                   )}
@@ -1975,8 +1948,7 @@ export function StudentCardsPage() {
               {/* Pagination Bar */}
               {filteredClassStudents.length > 0 && (
                 <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                  <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                    Showing{' '}
+                  <div className="text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
                     <span className="font-extrabold text-slate-900 dark:text-white">
                       {pageStartIndex + 1}–
                       {Math.min(pageStartIndex + pageSize, filteredClassStudents.length)}
@@ -1984,8 +1956,7 @@ export function StudentCardsPage() {
                     of{' '}
                     <span className="font-extrabold text-slate-900 dark:text-white">
                       {filteredClassStudents.length}
-                    </span>{' '}
-                    students
+                    </span>
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2">
@@ -1996,7 +1967,7 @@ export function StudentCardsPage() {
                           type="button"
                           onClick={() => setPageSize(size)}
                           className={cn(
-                            'min-h-[44px] min-w-[44px] px-2.5 rounded-lg text-xs font-bold transition-colors',
+                            'min-h-[44px] min-w-[44px] px-2.5 rounded-lg text-xs font-bold transition-colors tabular-nums',
                             pageSize === size
                               ? 'bg-indigo-600 text-white'
                               : 'text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-900'
@@ -2019,7 +1990,7 @@ export function StudentCardsPage() {
                         >
                           <ChevronLeft className="h-4 w-4" />
                         </Button>
-                        <span className="text-xs font-bold text-slate-700 dark:text-slate-200 px-1.5">
+                        <span className="text-xs font-bold text-slate-700 dark:text-slate-200 px-1.5 tabular-nums">
                           {clampedPage} / {totalPages}
                         </span>
                         <Button
@@ -2040,17 +2011,17 @@ export function StudentCardsPage() {
             </div>
           )}
 
-          {/* Upgraded Multi-Action Floating Selection Dock */}
+          {/* Floating Selection Dock */}
           {selectedBatchStudents.length > 0 && (
-            <div className="fixed left-3 right-3 md:left-auto md:right-6 w-auto max-w-[calc(100vw-1.5rem)] lg:max-w-2xl bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-5 z-40 rounded-2xl border border-slate-700 dark:border-indigo-700/70 bg-slate-900 dark:bg-slate-950 text-white shadow-2xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="fixed left-3 right-3 md:left-auto md:right-6 w-auto max-w-[calc(100vw-1.5rem)] lg:max-w-2xl bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-5 z-40 rounded-2xl border border-slate-700/80 bg-slate-900 dark:bg-slate-950 text-white shadow-2xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
               <div className="flex items-center justify-between sm:justify-start gap-2.5 min-w-0">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="inline-flex h-9 min-w-[36px] px-2.5 items-center justify-center rounded-xl bg-indigo-600 text-xs font-extrabold">
+                  <span className="inline-flex h-9 min-w-[36px] px-2.5 items-center justify-center rounded-xl bg-indigo-600 text-xs font-extrabold tabular-nums">
                     {selectedBatchStudents.length}
                   </span>
                   <div className="min-w-0">
                     <div className="text-xs font-bold truncate">
-                      Student{selectedBatchStudents.length === 1 ? '' : 's'} Selected
+                      Selected
                     </div>
                     <div className="text-[11px] text-slate-300 truncate">
                       {validityLabel}

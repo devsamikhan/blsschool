@@ -1,6 +1,60 @@
 /**
  * Enterprise RBAC Engine, Active Session Registry & Maker-Checker Approval Queue.
+ *
+ * SECURITY BOUNDARY NOTICE (DEFENSE-IN-DEPTH ONLY):
+ * Client-side RBAC checks in this module exist strictly for UX gating and
+ * client-side defense-in-depth. Because browser/desktop JavaScript state can
+ * be inspected or tampered with locally, ALL authoritative authorization MUST
+ * be enforced server-side via verified Supabase JWT RLS policies, database
+ * triggers (`trg_prevent_user_self_escalation`), `SECURITY DEFINER` RPC guards,
+ * and Edge Functions (`bls-auth`, `bls-activation`).
  */
+
+const WILDCARD_STUDENT_ID_TOKENS = new Set(['*', 'all', 'any', '%', 'null', 'undefined']);
+
+/**
+ * Sanitizes parent `studentIds` lists by dropping non-strings, empty/whitespace values,
+ * wildcard tokens (`*`, `all`, `%`, `any`), and duplicates.
+ */
+export function sanitizeParentStudentIds(studentIds: unknown): string[] {
+  if (!Array.isArray(studentIds)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of studentIds) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (WILDCARD_STUDENT_ID_TOKENS.has(trimmed.toLowerCase())) continue;
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+/**
+ * Checks whether an active, non-archived parent account is explicitly linked to
+ * a concrete (non-empty, non-wildcard) student ID.
+ * Note: UI defense-in-depth helper — authoritative enforcement lives in SQL `app_is_parent_of`.
+ */
+export function isParentLinkedToStudent(
+  parent:
+    | (Pick<User, 'role' | 'studentIds'> & Partial<Pick<User, 'status' | 'isArchived'>>)
+    | null
+    | undefined,
+  studentId: string | null | undefined
+): boolean {
+  if (!parent || parent.role !== 'parent' || parent.isArchived || parent.status === 'inactive') {
+    return false;
+  }
+  if (typeof studentId !== 'string') return false;
+  const target = studentId.trim();
+  if (!target || WILDCARD_STUDENT_ID_TOKENS.has(target.toLowerCase())) {
+    return false;
+  }
+  return sanitizeParentStudentIds(parent.studentIds).includes(target);
+}
 
 import type {
   StudentLifecycleStatus,
@@ -326,7 +380,14 @@ function resolveAuthenticatedActorState(): ActorSessionResolution {
     if (!isHeadlessTestEnvironment()) {
       return { status: 'invalid', reason: 'missing sealed session token.' };
     }
-    return { status: 'valid', user: parsed };
+    if (parsed.role === 'parent') {
+    parsed = {
+      ...parsed,
+      studentIds: sanitizeParentStudentIds(parsed.studentIds),
+    };
+  }
+
+  return { status: 'valid', user: parsed };
   }
 
   const tokenCheck = verifySealedSessionTokenForUser(rawSession, parsed);
@@ -344,6 +405,13 @@ function resolveAuthenticatedActorState(): ActorSessionResolution {
   const matchingTracked = trackedSessions.find((s) => s.issuedAt === tokenCheck.iat);
   if (matchingTracked?.revoked) {
     return { status: 'invalid', reason: 'active session has been revoked.' };
+  }
+
+  if (parsed.role === 'parent') {
+    parsed = {
+      ...parsed,
+      studentIds: sanitizeParentStudentIds(parsed.studentIds),
+    };
   }
 
   return { status: 'valid', user: parsed };
@@ -825,9 +893,17 @@ function buildPatchForApprovedRequest(
         VALID_LIFECYCLE_STATUSES.has(rawLifecycle as StudentLifecycleStatus)
           ? (rawLifecycle as StudentLifecycleStatus)
           : 'Struck Off';
+      const archiveReason =
+        typeof payload.archiveReason === 'string' && payload.archiveReason.trim()
+          ? payload.archiveReason.trim()
+          : req.reason || `Marked ${lifecycle} via approval request`;
       return {
         studentLifecycleStatus: lifecycle,
+        isArchived: true,
         status: 'inactive',
+        archivedAt: new Date().toISOString(),
+        archivedBy: actorName || req.reviewedBy || req.requestedBy || 'Administrator',
+        archiveReason,
         sessionRevokedBefore: Date.now(),
       };
     }
@@ -839,7 +915,7 @@ function buildPatchForApprovedRequest(
         typeof payload.archiveReason === 'string' && payload.archiveReason.trim()
           ? payload.archiveReason.trim()
           : req.reason || 'Approved archive request';
-      return {
+      const patch: Partial<User> = {
         isArchived: true,
         status: 'inactive',
         archivedAt: new Date().toISOString(),
@@ -847,6 +923,17 @@ function buildPatchForApprovedRequest(
         archiveReason,
         sessionRevokedBefore: Date.now(),
       };
+      if (targetUser.role === 'student') {
+        const rawLifecycle = payload.studentLifecycleStatus ?? payload.lifecycleStatus;
+        patch.studentLifecycleStatus =
+          typeof rawLifecycle === 'string' &&
+          VALID_LIFECYCLE_STATUSES.has(rawLifecycle as StudentLifecycleStatus)
+            ? (rawLifecycle as StudentLifecycleStatus)
+            : targetUser.studentLifecycleStatus && targetUser.studentLifecycleStatus !== 'Active'
+            ? targetUser.studentLifecycleStatus
+            : 'Left';
+      }
+      return patch;
     }
     case 'permission_escalation': {
       const rawPerms = Array.isArray(payload.permissions) ? payload.permissions : [];

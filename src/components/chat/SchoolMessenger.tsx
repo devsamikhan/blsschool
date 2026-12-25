@@ -251,41 +251,42 @@ export const SchoolMessenger: React.FC<SchoolMessengerProps> = ({
 
   return (
     <>
-      {/* Sleek, Professional Floating Launcher Button */}
+      {/* Floating Launcher Button */}
       <button
         type="button"
         onClick={() => setIsOpen(true)}
-        className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] lg:bottom-6 right-4 lg:right-6 z-40 min-h-[44px] min-w-[44px] flex items-center justify-center gap-2 bg-slate-900 dark:bg-white text-white dark:text-slate-900 border border-slate-700/60 dark:border-slate-300 font-semibold px-3.5 py-2.5 rounded-full shadow-2xl hover:scale-105 active:scale-95 transition-all text-xs"
-        title="Open School Messenger"
+        aria-label="Open School Messenger"
+        className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] lg:bottom-6 right-4 lg:right-6 z-40 min-h-[44px] min-w-[44px] flex items-center justify-center gap-2 bg-slate-900 dark:bg-white text-white dark:text-slate-900 border border-slate-700/60 dark:border-slate-300 font-semibold px-3.5 py-2.5 rounded-full shadow-lg hover:scale-[1.03] active:scale-95 transition-all text-xs"
+        title="School Messenger"
       >
         <MessageSquare className="w-4 h-4 text-emerald-400 dark:text-emerald-600 shrink-0" />
-        <span className="hidden sm:inline">School Messenger</span>
+        <span className="hidden sm:inline">Messenger</span>
         {totalUnread > 0 && (
-          <span className="bg-rose-500 text-white text-[10px] font-bold w-4 h-4 rounded-full flex items-center justify-center shrink-0">
+          <span className="bg-rose-500 text-white text-[10px] font-bold min-w-[18px] h-[18px] px-1 rounded-full flex items-center justify-center tabular-nums shrink-0">
             {totalUnread}
           </span>
         )}
       </button>
 
-      {/* Modern Professional Chat Drawer */}
+      {/* Chat Drawer */}
       {isOpen && (
-        <div className="fixed inset-0 z-[99999] flex justify-end bg-slate-950/60 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="w-full max-w-3xl bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 h-[100dvh] pt-safe pb-safe pl-safe pr-safe flex flex-col shadow-2xl">
+        <div className="fixed inset-0 z-[99999] flex justify-end bg-slate-950/60 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="w-full max-w-3xl bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 h-[100dvh] pt-safe pb-safe pl-safe pr-safe flex flex-col shadow-2xl min-w-0">
             
             {/* Top Bar Header */}
-            <div className="min-h-[56px] border-b border-slate-200 dark:border-slate-800 px-3 sm:px-5 py-2 flex items-center justify-between gap-2 bg-slate-50/80 dark:bg-slate-900/80 shrink-0">
+            <div className="min-h-[56px] border-b border-slate-200 dark:border-slate-800 px-3 sm:px-5 py-2 flex items-center justify-between gap-2 bg-slate-50/80 dark:bg-slate-900/90 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                <div className="p-1.5 rounded-lg bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 shrink-0">
+                <div className="p-1.5 rounded-lg bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 shrink-0">
                   <MessageSquare className="w-4 h-4" />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <h2 className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2 min-w-0">
+                  <h2 className="font-semibold text-sm text-slate-900 dark:text-white flex items-center gap-2 min-w-0">
                     <span className="truncate">School Messenger</span>
-                    <span className="text-[9px] bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 px-1.5 py-0.2 rounded font-mono uppercase shrink-0">
-                      Encrypted P2P
-                    </span>
                   </h2>
-                  <p className="text-[10px] text-slate-400 truncate">Zero Server Logging &bull; Direct Peer Sync</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 truncate">
+                    <Lock className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span className="truncate">Direct encrypted sync</span>
+                  </p>
                 </div>
               </div>
               
@@ -297,7 +298,7 @@ export const SchoolMessenger: React.FC<SchoolMessengerProps> = ({
                   setIsOpen(false);
                 }}
                 aria-label="Close Messenger"
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-800 transition-colors shrink-0"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
                 title="Close Messenger"
               >
                 <X className="w-4 h-4" />
@@ -323,7 +324,7 @@ export const SchoolMessenger: React.FC<SchoolMessengerProps> = ({
                   />
                 </div>
 
-                <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/60">
+                <div className="flex-1 overflow-y-auto overscroll-y-contain divide-y divide-slate-100 dark:divide-slate-800/60 min-h-0">
                   {filteredConversations.map((c) => {
                     const online = isUserOnline(c.id);
                     const isActive = activePeerId === c.id;
@@ -332,35 +333,35 @@ export const SchoolMessenger: React.FC<SchoolMessengerProps> = ({
                         key={c.id}
                         type="button"
                         onClick={() => handleSelectPeer(c.id)}
-                        className={`w-full text-left min-h-[44px] p-3 cursor-pointer transition-colors flex items-start gap-2.5 hover:bg-slate-100 dark:hover:bg-slate-800/50 ${
+                        className={`w-full text-left min-h-[56px] p-3 cursor-pointer transition-colors flex items-center gap-2.5 hover:bg-slate-100 dark:hover:bg-slate-800/50 min-w-0 ${
                           isActive ? 'bg-slate-100 dark:bg-slate-800 border-l-2 border-indigo-600' : ''
                         }`}
                       >
                         <div className="relative shrink-0">
-                          <div className="w-8 h-8 rounded-lg bg-slate-200 dark:bg-slate-800 flex items-center justify-center text-slate-700 dark:text-slate-300 font-bold text-xs">
+                          <div className="w-9 h-9 rounded-lg bg-slate-200 dark:bg-slate-800 flex items-center justify-center text-slate-700 dark:text-slate-300 font-semibold text-xs">
                             {c.peer_role === 'Broadcast' ? (
-                              <Megaphone className="w-4 h-4 text-indigo-500" />
+                              <Megaphone className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
                             ) : (
                               c.peer_name.charAt(0)
                             )}
                           </div>
                           {online && (
-                            <span className="absolute -bottom-0.5 -right-0.5 w-2 h-2 bg-emerald-500 border border-white dark:border-slate-900 rounded-full"></span>
+                            <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 bg-emerald-500 border-2 border-white dark:border-slate-900 rounded-full" />
                           )}
                         </div>
 
                         <div className="flex-1 min-w-0">
-                          <div className="flex items-center justify-between gap-2">
-                            <h4 className="text-xs font-bold text-slate-900 dark:text-white truncate">{c.peer_name}</h4>
-                            <span className="text-[9px] text-slate-400 font-mono shrink-0">
+                          <div className="flex items-center justify-between gap-2 min-w-0">
+                            <h4 className="text-xs font-semibold text-slate-900 dark:text-white truncate">{c.peer_name}</h4>
+                            <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono tabular-nums shrink-0">
                               {new Date(c.updated_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                             </span>
                           </div>
-                          <p className="text-[11px] text-slate-500 truncate mt-0.5">{c.last_message}</p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">{c.last_message}</p>
                         </div>
 
                         {c.unread_count > 0 && (
-                          <span className="bg-rose-500 text-white font-bold text-[9px] w-4 h-4 rounded-full flex items-center justify-center shrink-0">
+                          <span className="bg-rose-500 text-white font-bold text-[10px] min-w-[18px] h-[18px] px-1 rounded-full flex items-center justify-center tabular-nums shrink-0">
                             {c.unread_count}
                           </span>
                         )}
@@ -397,21 +398,20 @@ export const SchoolMessenger: React.FC<SchoolMessengerProps> = ({
                           )}
                         </div>
                         <div className="min-w-0 flex-1">
-                          <h3 className="text-xs font-bold text-slate-900 dark:text-white truncate">{activePeer.peer_name}</h3>
-                          <p className="text-[10px] text-slate-400 flex items-center gap-1 truncate">
+                          <h3 className="text-xs font-semibold text-slate-900 dark:text-white truncate">{activePeer.peer_name}</h3>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                             {isUserOnline(activePeer.id) ? (
-                              <span className="text-emerald-600 dark:text-emerald-400 font-semibold">Online</span>
+                              <span className="text-emerald-600 dark:text-emerald-400 font-medium">Online</span>
                             ) : (
                               <span>Offline</span>
                             )}
-                            &bull; <Lock className="w-2.5 h-2.5 text-emerald-500 inline shrink-0" /> Encrypted
                           </p>
                         </div>
                       </div>
                     </div>
 
                     {/* Messages Scroll Area */}
-                    <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-3 bg-slate-50/30 dark:bg-slate-950/20 min-h-0">
+                    <div className="flex-1 overflow-y-auto overscroll-y-contain p-3 sm:p-4 space-y-3 bg-slate-50/40 dark:bg-slate-950/20 min-h-0">
                       {messages.map((m) => {
                         const isMine = m.is_mine;
                         const isAudio = (m.media_type === 'audio' || (m.media_url && m.media_url.startsWith('data:audio'))) && isValidAudioDataUri(m.media_url || '');
@@ -423,7 +423,7 @@ export const SchoolMessenger: React.FC<SchoolMessengerProps> = ({
                             className={`flex flex-col min-w-0 ${isMine ? 'items-end' : 'items-start'}`}
                           >
                             <div
-                              className={`max-w-[85%] sm:max-w-[80%] min-w-0 rounded-xl px-3.5 py-2 text-xs shadow-2xs ${
+                              className={`max-w-[85%] sm:max-w-[80%] min-w-0 rounded-xl px-3.5 py-2 text-xs shadow-sm ${
                                 isMine
                                   ? 'bg-indigo-600 text-white rounded-tr-none'
                                   : 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 rounded-tl-none border border-slate-200 dark:border-slate-700'
@@ -432,7 +432,11 @@ export const SchoolMessenger: React.FC<SchoolMessengerProps> = ({
                               <p className="whitespace-pre-wrap break-words leading-relaxed">{m.content}</p>
 
                               {isAudio && m.media_url && (
-                                <div className="mt-2 pt-2 border-t border-current/15 flex items-center gap-2.5 min-w-0">
+                                <div
+                                  className={`mt-2 pt-2 border-t flex items-center gap-2.5 min-w-0 ${
+                                    isMine ? 'border-white/20' : 'border-slate-200 dark:border-slate-700'
+                                  }`}
+                                >
                                   <button
                                     type="button"
                                     onClick={() => handlePlayAudio(m.id, m.media_url!)}
@@ -450,16 +454,20 @@ export const SchoolMessenger: React.FC<SchoolMessengerProps> = ({
                                     )}
                                   </button>
                                   <div className="min-w-0 flex-1 space-y-1">
-                                    <div className="text-[11px] font-semibold flex items-center gap-1 truncate">
+                                    <div className="text-[11px] font-medium flex items-center gap-1 truncate">
                                       <Volume2 className="w-3.5 h-3.5 shrink-0 opacity-80" />
                                       <span className="truncate">
-                                        {playingAudioId === m.id ? 'Playing Voice Note...' : 'Voice Note'}
+                                        {playingAudioId === m.id ? 'Playing...' : 'Voice Note'}
                                       </span>
                                     </div>
-                                    <div className="w-full max-w-[140px] h-1.5 bg-black/15 dark:bg-white/20 rounded-full overflow-hidden">
+                                    <div
+                                      className={`w-full max-w-[140px] h-1.5 rounded-full overflow-hidden ${
+                                        isMine ? 'bg-white/25' : 'bg-slate-200 dark:bg-slate-700'
+                                      }`}
+                                    >
                                       <div
                                         className={`h-full rounded-full transition-all duration-300 ${
-                                          isMine ? 'bg-white' : 'bg-indigo-600'
+                                          isMine ? 'bg-white' : 'bg-indigo-600 dark:bg-indigo-400'
                                         } ${playingAudioId === m.id ? 'w-full animate-pulse' : 'w-1/3'}`}
                                       />
                                     </div>
@@ -473,7 +481,7 @@ export const SchoolMessenger: React.FC<SchoolMessengerProps> = ({
                                 </div>
                               )}
                               
-                              <div className="flex items-center justify-end gap-1 mt-1 text-[9px] opacity-70">
+                              <div className="flex items-center justify-end gap-1 mt-1 text-[10px] opacity-75 tabular-nums">
                                 <span>
                                   {new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                                 </span>
@@ -495,38 +503,37 @@ export const SchoolMessenger: React.FC<SchoolMessengerProps> = ({
                     </div>
 
                     {/* Quick Templates */}
-                    <div className="px-3 py-1.5 bg-slate-50 dark:bg-slate-950/40 border-t border-slate-200 dark:border-slate-800 flex items-center gap-1.5 overflow-x-auto text-xs shrink-0">
-                      <span className="text-slate-400 font-mono text-[10px] whitespace-nowrap">Templates:</span>
+                    <div className="px-3 py-1.5 bg-slate-50 dark:bg-slate-950/40 border-t border-slate-200 dark:border-slate-800 flex items-center gap-1.5 overflow-x-auto text-xs shrink-0 min-w-0">
                       <button
                         type="button"
                         onClick={() => handleQuickTemplate("Notice: Dear Parent, kindly review the monthly academic update.")}
-                        className="min-h-[44px] sm:min-h-[32px] bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 px-2.5 py-1 rounded-lg text-[11px] whitespace-nowrap hover:border-indigo-400 shrink-0"
+                        className="min-h-[40px] sm:min-h-[32px] bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap hover:border-indigo-400 transition-colors shrink-0"
                       >
                         Academic Notice
                       </button>
                       <button
                         type="button"
                         onClick={() => handleQuickTemplate("Notice: Class homework assigned for today. Please review.")}
-                        className="min-h-[44px] sm:min-h-[32px] bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 px-2.5 py-1 rounded-lg text-[11px] whitespace-nowrap hover:border-indigo-400 shrink-0"
+                        className="min-h-[40px] sm:min-h-[32px] bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap hover:border-indigo-400 transition-colors shrink-0"
                       >
                         Homework Alert
                       </button>
                     </div>
 
                     {/* Input Bar & Recording UI */}
-                    <div className="p-2.5 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center gap-1.5 shrink-0">
+                    <div className="p-2.5 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center gap-1.5 shrink-0 min-w-0">
                       {isRecording ? (
-                        <div className="flex-1 flex flex-wrap items-center justify-between gap-2 bg-rose-50 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-800 rounded-xl px-3 py-1.5 text-rose-600 dark:text-rose-400 text-xs min-w-0">
+                        <div className="flex-1 flex flex-wrap items-center justify-between gap-2 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 rounded-xl px-3 py-1.5 text-rose-700 dark:text-rose-300 text-xs min-w-0">
                           <div className="flex items-center gap-2 min-w-0">
-                            <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping shrink-0"></span>
-                            <span className="font-mono text-xs truncate">Recording... ({recordingSeconds}s)</span>
+                            <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping shrink-0" />
+                            <span className="font-mono text-xs tabular-nums truncate">Recording {recordingSeconds}s</span>
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
                             <button 
                               type="button" 
                               onClick={handleCancelRecording}
                               aria-label="Cancel recording"
-                              className="min-h-[44px] min-w-[44px] flex items-center justify-center hover:bg-rose-100 dark:hover:bg-rose-900/40 rounded-lg text-rose-500"
+                              className="min-h-[44px] min-w-[44px] flex items-center justify-center hover:bg-rose-100 dark:hover:bg-rose-900/40 rounded-lg text-rose-600 dark:text-rose-400"
                               title="Cancel"
                             >
                               <Trash2 className="w-4 h-4" />
@@ -546,33 +553,34 @@ export const SchoolMessenger: React.FC<SchoolMessengerProps> = ({
                         <form onSubmit={handleSendMessage} className="flex-1 flex items-center gap-1.5 min-w-0">
                           <input 
                             type="file" 
-                            ref={fileInputRef} 
+                            ref={fileInputRef}
+                            accept="image/png,image/jpeg,image/webp,image/gif"
                             onChange={handleFileUpload} 
                             className="hidden" 
                           />
                           <button
                             type="button"
                             onClick={() => fileInputRef.current?.click()}
-                            aria-label="Attach File"
-                            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
-                            title="Attach File"
+                            aria-label="Attach Image"
+                            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+                            title="Attach Image"
                           >
                             <Paperclip className="w-4 h-4" />
                           </button>
 
                           <input
                             type="text"
-                            placeholder="Type message..."
+                            placeholder="Message..."
                             value={inputText}
                             onChange={(e) => setInputText(e.target.value)}
-                            className="flex-1 min-w-0 min-h-[44px] bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-indigo-500 text-slate-900 dark:text-white"
+                            className="flex-1 min-w-0 min-h-[44px] bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-indigo-500 text-slate-900 dark:text-white placeholder:text-slate-400"
                           />
 
                           <button
                             type="button"
                             onClick={handleStartRecording}
                             aria-label="Record Voice Note"
-                            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+                            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
                             title="Record Voice Note"
                           >
                             <Mic className="w-4 h-4" />
@@ -591,11 +599,11 @@ export const SchoolMessenger: React.FC<SchoolMessengerProps> = ({
                     </div>
                   </>
                 ) : (
-                  <div className="flex-1 flex flex-col items-center justify-center p-6 text-center text-slate-400">
-                    <MessageSquare className="w-10 h-10 mb-2 opacity-40" />
-                    <h3 className="text-xs font-bold text-slate-600 dark:text-slate-300">Select a Conversation</h3>
-                    <p className="text-[11px] text-slate-400 mt-0.5">
-                      Choose a teacher, parent, or broadcast group to start messaging.
+                  <div className="flex-1 flex flex-col items-center justify-center p-6 text-center text-slate-500 dark:text-slate-400">
+                    <MessageSquare className="w-9 h-9 mb-2 opacity-35" />
+                    <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-200">Select a conversation</h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      Choose a contact or broadcast to message.
                     </p>
                   </div>
                 )}

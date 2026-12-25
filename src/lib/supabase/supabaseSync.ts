@@ -405,6 +405,53 @@ function quarantineToDlq(
   }
 }
 
+export const UNIQUE_ID_CONFLICT_EVENT = 'bls-unique-id-conflict';
+
+/**
+ * Allocates a collision-free sequential identifier atomically via Postgres RPC
+ * `public.next_campus_identifier`. Returns `null` when offline, unconfigured,
+ * or when the RPC cannot be reached so callers can fall back seamlessly to
+ * local sequence allocation.
+ */
+export async function allocateAtomicCampusIdentifier(params: {
+  tenantId?: string;
+  kind: string;
+  prefix: string;
+  pad?: number;
+}): Promise<string | null> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return null;
+  }
+  const client = getSupabaseClient();
+  if (!client || !isSupabaseConfigured()) {
+    return null;
+  }
+  const tenantId = normalizeTenantId(params.tenantId || resolveActiveTenantIdFromStorage());
+  const kind = params.kind.trim();
+  const prefix = params.prefix.trim();
+  const pad = params.pad ?? 4;
+  if (!kind || !prefix) return null;
+
+  try {
+    const { data, error } = await client.rpc('next_campus_identifier', {
+      p_tenant_id: tenantId,
+      p_kind: kind,
+      p_prefix: prefix,
+      p_pad: pad,
+    });
+    if (error || typeof data !== 'string') {
+      return null;
+    }
+    const cleaned = data.trim();
+    if (!cleaned || !cleaned.toUpperCase().startsWith(prefix.toUpperCase())) {
+      return null;
+    }
+    return cleaned;
+  } catch {
+    return null;
+  }
+}
+
 function getErrorDetails(err: unknown): { code: string; message: string } {
   if (err && typeof err === 'object') {
     const obj = err as { code?: unknown; message?: unknown };
@@ -426,7 +473,8 @@ function isNonRetryableSupabaseError(err: unknown): boolean {
   ) {
     return true;
   }
-  if (message.toLowerCase().includes('permanently locked')) {
+  const lowerMsg = message.toLowerCase();
+  if (lowerMsg.includes('permanently locked') || lowerMsg.includes('user_tombstoned')) {
     return true;
   }
   return false;
@@ -487,13 +535,36 @@ export function buildSupabaseRow(resource: string, rawItem: SyncRecord): SyncRec
   };
 
   switch (resource) {
-    case 'users':
-      // IMPORTANT: Live Supabase `public.users` schema stores security/hash/RBAC fields
-      // (`passwordHash`, `pinHash`, `mustChangePassword`, `sessionRevokedBefore`,
-      // `isArchived`, `householdId`, `permissions`, `lastLoginAt`, `lastLoginDevice`)
-      // inside the `data` JSONB column — never emit unmigrated top-level columns that trigger PGRST204.
+    case 'users': {
+      // Never emit plaintext secrets when their corresponding PBKDF2 hash is already present.
+      const hasPasswordHash =
+        typeof item.passwordHash === 'string' && item.passwordHash.trim().length > 0;
+      const hasPinHash =
+        typeof item.pinHash === 'string' && item.pinHash.trim().length > 0;
+      const hasParentAccessPasswordHash =
+        typeof item.parentAccessPasswordHash === 'string' &&
+        item.parentAccessPasswordHash.trim().length > 0;
+
+      const userData =
+        hasPasswordHash || hasPinHash || hasParentAccessPasswordHash ? { ...item } : item;
+      if (hasPasswordHash) delete userData.password;
+      if (hasPinHash) delete userData.pin;
+      if (hasParentAccessPasswordHash) delete userData.parentAccessPassword;
+
+      const sessionRevokedBefore =
+        item.sessionRevokedBefore != null && Number.isFinite(Number(item.sessionRevokedBefore))
+          ? Math.floor(Number(item.sessionRevokedBefore))
+          : null;
+      const lifecycleVersion =
+        item.lifecycleVersion != null &&
+        Number.isFinite(Number(item.lifecycleVersion)) &&
+        Number(item.lifecycleVersion) >= 1
+          ? Math.floor(Number(item.lifecycleVersion))
+          : 1;
+
       return {
         ...base,
+        data: userData,
         school_id: item.schoolId || null,
         reg_no: item.regNo || null,
         name: item.name || '',
@@ -501,14 +572,22 @@ export function buildSupabaseRow(resource: string, rawItem: SyncRecord): SyncRec
         role: item.role || 'student',
         phone: item.phone || '',
         whatsapp_phone: item.whatsappPhone || '',
-        parent_access_password: item.parentAccessPassword || '',
-        pin: item.pin || '',
-        password: item.password || '',
+        parent_access_password: hasParentAccessPasswordHash
+          ? ''
+          : item.parentAccessPassword || '',
+        pin: hasPinHash ? '' : item.pin || '',
+        password: hasPasswordHash ? '' : item.password || '',
         class_id: item.classId || '',
         student_ids: Array.isArray(item.studentIds) ? item.studentIds : [],
         status: item.status || 'active',
         student_lifecycle_status: item.studentLifecycleStatus || 'active',
+        is_archived: Boolean(item.isArchived ?? false),
+        archived_at: item.archivedAt || null,
+        deleted_at: item.deletedAt || null,
+        session_revoked_before: sessionRevokedBefore,
+        lifecycle_version: lifecycleVersion,
       };
+    }
     case 'classes':
       return {
         ...base,
@@ -926,12 +1005,36 @@ async function executePushMutationToSupabase(
     statusState.lastError = null;
     return true;
   } catch (err: unknown) {
-    const { message: msg } = getErrorDetails(err);
-    // Never retry immutable attendance trigger rejections or non-retryable Postgres/PostgREST 4xx errors
+    const { code, message: msg } = getErrorDetails(err);
+    // Never retry immutable attendance trigger rejections, tombstoned user conflicts, or non-retryable Postgres/PostgREST 4xx errors
     if (isNonRetryableSupabaseError(err)) {
-      statusState.lastError = msg;
-      console.error(`[SupabaseSync] Non-retryable push failure on ${resource} (${mutationType} ${record.id}):`, msg);
-      if (!msg.toLowerCase().includes('permanently locked')) {
+      const lowerMsg = msg.toLowerCase();
+      const isUniqueViolation = code === '23505';
+      const displayMsg = isUniqueViolation
+        ? `Unique ID conflict on ${resource} (${record.id}): another device already assigned this Registration No or School ID. ${msg}`
+        : msg;
+      statusState.lastError = displayMsg;
+      if (lowerMsg.includes('user_tombstoned')) {
+        console.warn(`[SupabaseSync] Dropping stale mutation for tombstoned user ${record.id}:`, msg);
+      } else if (isUniqueViolation) {
+        console.error(`[SupabaseSync] Unique ID conflict (23505) on ${resource} (${mutationType} ${record.id}):`, msg);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent(UNIQUE_ID_CONFLICT_EVENT, {
+              detail: {
+                resource,
+                id: String(record.id),
+                tenantId: rowTenantId,
+                code,
+                message: displayMsg,
+              },
+            })
+          );
+        }
+      } else {
+        console.error(`[SupabaseSync] Non-retryable push failure on ${resource} (${mutationType} ${record.id}):`, msg);
+      }
+      if (!lowerMsg.includes('permanently locked') && !lowerMsg.includes('user_tombstoned')) {
         const nowIso = new Date().toISOString();
         quarantineToDlq(
           {
@@ -943,9 +1046,9 @@ async function executePushMutationToSupabase(
             queuedAt: nowIso,
             attempts: 1,
             nextRetryAt: nowIso,
-            lastError: msg,
+            lastError: displayMsg,
           },
-          msg,
+          displayMsg,
           rowTenantId
         );
       }
@@ -987,18 +1090,43 @@ export async function flushSupabaseOutbox(tenantIdOverride?: string): Promise<nu
     let lastFlushError: string | null = null;
 
     const recordEntryFailure = (entry: OutboxEntry, entryKey: string, err: unknown) => {
-      const { message: msg } = getErrorDetails(err);
-      lastFlushError = msg;
+      const { code, message: msg } = getErrorDetails(err);
+      const isUniqueViolation = code === '23505';
+      const displayMsg = isUniqueViolation
+        ? `Unique ID conflict on ${entry.resource} (${entry.item?.id ?? entry.id}): another device already assigned this Registration No or School ID. ${msg}`
+        : msg;
+      lastFlushError = displayMsg;
       const nextAttempts = (entry.attempts ?? 0) + 1;
 
       if (isNonRetryableSupabaseError(err) || nextAttempts >= MAX_OUTBOX_ATTEMPTS) {
         quarantinedKeys.set(entryKey, entry.queuedAt);
-        if (!String(msg).toLowerCase().includes('permanently locked')) {
-          quarantineToDlq(
-            { ...entry, attempts: nextAttempts, lastError: msg },
-            msg,
-            activeTenantId
+        const lowerMsg = String(msg).toLowerCase();
+        const isTombstoned = lowerMsg.includes('user_tombstoned');
+        if (isTombstoned) {
+          console.warn(
+            `[SupabaseSync] Dropping stale outbox entry for tombstoned user ${entry.item?.id ?? entry.id}`
           );
+        } else {
+          if (isUniqueViolation && typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent(UNIQUE_ID_CONFLICT_EVENT, {
+                detail: {
+                  resource: entry.resource,
+                  id: String(entry.item?.id ?? entry.id),
+                  tenantId: activeTenantId,
+                  code,
+                  message: displayMsg,
+                },
+              })
+            );
+          }
+          if (!lowerMsg.includes('permanently locked')) {
+            quarantineToDlq(
+              { ...entry, attempts: nextAttempts, lastError: displayMsg },
+              displayMsg,
+              activeTenantId
+            );
+          }
         }
       } else {
         const backoffMs = Math.min(
@@ -1009,7 +1137,7 @@ export async function flushSupabaseOutbox(tenantIdOverride?: string): Promise<nu
           ...entry,
           attempts: nextAttempts,
           nextRetryAt: new Date(Date.now() + backoffMs).toISOString(),
-          lastError: msg,
+          lastError: displayMsg,
         });
       }
     };
@@ -1163,6 +1291,7 @@ const SENSITIVE_SYNC_FIELDS = [
   'pin',
   'pinHash',
   'parentAccessPassword',
+  'parentAccessPasswordHash',
 ] as const;
 
 interface ActiveSyncUserContext {

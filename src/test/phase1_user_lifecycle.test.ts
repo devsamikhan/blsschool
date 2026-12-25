@@ -193,6 +193,7 @@ describe('Phase 1: User Lifecycle, Soft-Archive & Family Graph Engine', () => {
       const sibling1 = {
         id: 'stu-1',
         name: 'Ayesha Khan',
+        fatherName: 'Tariq Khan',
         role: 'student',
         schoolId: 'STU001',
         regNo: 'BLS-26-0001',
@@ -250,9 +251,17 @@ describe('Phase 1: User Lifecycle, Soft-Archive & Family Graph Engine', () => {
         tenantId: DEFAULT_TENANT_ID,
       } as User;
 
-      // Match 1 sibling via local 03... phone (even before CNIC entered)
+      // Phone-only without fatherName must NOT merge unrelated families
+      const phoneOnly = findFamilyMatches({
+        phone: '0300-1234567',
+        users: [sibling1, archivedSibling, otherTenantStudent, parent],
+      });
+      expect(phoneOnly.siblings).toEqual([]);
+
+      // Match 1 sibling via local 03... phone + matching fatherName
       const phoneMatch = findFamilyMatches({
         phone: '0300-1234567',
+        fatherName: 'Tariq Khan',
         users: [sibling1, archivedSibling, otherTenantStudent, parent],
       });
       expect(phoneMatch.siblings.map((s) => s.id)).toEqual(['stu-1']);

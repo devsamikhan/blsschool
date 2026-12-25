@@ -284,7 +284,9 @@ function openViaWindowOpen(url: string): boolean {
     return false;
   }
   try {
-    const win = window.open(url, '_blank', 'noopener,noreferrer');
+    // Per HTML Living Standard, passing `noopener` in windowFeatures forces browsers to return `null`
+    // even when the tab opened — breaking popup-blocker detection. Sever `opener` immediately instead.
+    const win = window.open(url, '_blank');
     if (win) {
       try {
         win.opener = null;

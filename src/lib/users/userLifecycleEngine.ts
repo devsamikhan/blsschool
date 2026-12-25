@@ -25,11 +25,46 @@ export interface ArchiveUserOptions {
 
 export interface FamilyMatchQuery {
   fatherCnic?: string;
+  fatherName?: string;
   phone?: string;
   whatsappPhone?: string;
   excludeUserId?: string;
   users?: User[];
   tenantId?: string;
+}
+
+function isActiveEnrolledStudent(u: User): boolean {
+  if (u.isArchived) return false;
+  const status = (u.status || '').trim().toLowerCase();
+  if (status === 'inactive' || status === 'archived' || status === 'deleted') return false;
+  const lifecycle = (u.studentLifecycleStatus || '').trim().toLowerCase();
+  if (lifecycle && lifecycle !== 'active') return false;
+  return true;
+}
+
+const PLACEHOLDER_FATHERS = new Set([
+  'guardian',
+  'n/a',
+  'na',
+  'none',
+  'null',
+  'undefined',
+  'unknown',
+  'father',
+  'parent',
+]);
+
+function normalizeFatherNameForMatch(raw?: string | null): string {
+  if (!raw) return '';
+  const cleaned = String(raw)
+    .trim()
+    .replace(/\s*\(parent\)\s*$/i, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned.length < 2 || PLACEHOLDER_FATHERS.has(cleaned)) return '';
+  return cleaned;
 }
 
 export interface FamilyMatchResult {
@@ -187,14 +222,28 @@ export async function archiveUserRecord(
   if (target.role === 'student') {
     const allUsers = await getAllUsers();
     const userById = new Map(allUsers.map((u) => [u.id, u]));
-    const linkedParents = allUsers.filter(
-      (u) =>
-        u.role === 'parent' &&
-        Array.isArray(u.studentIds) &&
-        u.studentIds.includes(userId)
-    );
+    const targetHouseholdId = target.householdId?.trim() || '';
+    const linkedParents = allUsers.filter((u) => {
+      if (u.role !== 'parent') return false;
+      const inStudentIds = Array.isArray(u.studentIds) && u.studentIds.includes(userId);
+      const sharesHousehold = Boolean(
+        targetHouseholdId && u.householdId?.trim() === targetHouseholdId
+      );
+      return inStudentIds || sharesHousehold;
+    });
     for (const parent of linkedParents) {
-      const remainingActiveChildren = (parent.studentIds || []).filter((sid) => {
+      const parentHouseholdId = parent.householdId?.trim() || '';
+      const candidateChildIds = new Set<string>(
+        Array.isArray(parent.studentIds) ? parent.studentIds : []
+      );
+      if (parentHouseholdId) {
+        for (const u of allUsers) {
+          if (u.role === 'student' && u.householdId?.trim() === parentHouseholdId) {
+            candidateChildIds.add(u.id);
+          }
+        }
+      }
+      const remainingActiveChildren = Array.from(candidateChildIds).filter((sid) => {
         if (sid === userId) return false;
         const child = userById.get(sid);
         return Boolean(
@@ -278,12 +327,14 @@ export async function restoreArchivedUser(
 
 /**
  * Pure family-graph matching engine.
- * Detects non-archived siblings in the same tenant by normalized 13-digit Father CNIC
- * or 10-digit PK mobile number (`phone` / `whatsappPhone`), locates linked/matching
- * parent accounts, and recommends sibling discount tier + deterministic household ID.
+ * Detects Active enrolled siblings in the same tenant strictly by:
+ * - normalized 13-digit Father CNIC, OR
+ * - normalized 10-digit PK mobile number (`phone` / `whatsappPhone`) + normalized `fatherName`
+ * Never grants sibling matches or discounts to Left/Struck-Off/archived students or phone-only collisions.
  */
 export function findFamilyMatches({
   fatherCnic,
+  fatherName,
   phone,
   whatsappPhone,
   excludeUserId,
@@ -293,6 +344,7 @@ export function findFamilyMatches({
   const effectiveTenantId = tenantId || getActiveTenantId();
   const targetCnic = normalizeCnicDigits(fatherCnic);
   const hasValidCnic = targetCnic.length === 13;
+  const targetFatherNorm = normalizeFatherNameForMatch(fatherName);
 
   const phone10 = normalizeMobile10(phone);
   const wa10 = normalizeMobile10(whatsappPhone);
@@ -303,18 +355,23 @@ export function findFamilyMatches({
   );
 
   const siblings =
-    hasValidCnic || targetPhones.size > 0
+    hasValidCnic || (targetPhones.size > 0 && Boolean(targetFatherNorm))
       ? tenantUsers.filter((u) => {
           if (u.role !== 'student' || u.id === excludeUserId) return false;
+          if (!isActiveEnrolledStudent(u)) return false;
           const cnicMatch =
             hasValidCnic && normalizeCnicDigits(u.fatherCnic) === targetCnic;
           const uPhone10 = normalizeMobile10(u.phone);
           const uWa10 = normalizeMobile10(u.whatsappPhone);
-          const phoneMatch =
+          const uFatherNorm = normalizeFatherNameForMatch(u.fatherName);
+          const phoneAndFatherMatch =
             targetPhones.size > 0 &&
+            Boolean(targetFatherNorm) &&
+            Boolean(uFatherNorm) &&
+            uFatherNorm === targetFatherNorm &&
             ((uPhone10 && targetPhones.has(uPhone10)) ||
               (uWa10 && targetPhones.has(uWa10)));
-          return cnicMatch || phoneMatch;
+          return cnicMatch || phoneAndFatherMatch;
         })
       : [];
 

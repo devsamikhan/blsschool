@@ -4,12 +4,16 @@ import {
   type ErpAccountingBundle,
   fetchAccountingBundle,
   fetchFinancialStatements,
+  filterBundleByLaunch,
   subscribeToAccountingRealtime,
 } from '@/lib/accounting/erpService';
 import type { FinancialStatementsResponse } from '@/lib/accounting/erpTypes';
 import { buildDefaultCoa } from '@/lib/accounting/ledgerEngine';
 import { getSupabaseClient } from '@/lib/supabase/client';
-import type { User } from '@/types';
+import {
+  getFinanceLaunchConfig,
+} from '@/lib/finance/launchConfig';
+import type { SaaSTenant, User } from '@/types';
 
 const DEFAULT_TENANT_ID = 'bls-esakhel-main';
 
@@ -69,17 +73,29 @@ function formatLocalYmd(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
-function getDefaultDateRange(): { fromDate: string; toDate: string } {
+function getDefaultDateRange(launchStartDate: string): { fromDate: string; toDate: string } {
   const now = new Date();
+  const todayYmd = formatLocalYmd(now);
+  if (todayYmd < launchStartDate) {
+    const [yStr, mStr] = launchStartDate.split('-');
+    const y = Number(yStr) || 2027;
+    const m = Number(mStr) || 1;
+    const endOfMonth = new Date(y, m, 0);
+    return {
+      fromDate: launchStartDate,
+      toDate: formatLocalYmd(endOfMonth),
+    };
+  }
   const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
   return {
     fromDate: formatLocalYmd(startOfMonth),
-    toDate: formatLocalYmd(now),
+    toDate: todayYmd,
   };
 }
 
 export interface UseAccountingErpResult {
   tenantId: string;
+  activeTenant: SaaSTenant | null;
   user: User | null;
   bundle: ErpAccountingBundle;
   statements: FinancialStatementsResponse;
@@ -96,10 +112,11 @@ export interface UseAccountingErpResult {
  * for the school Accounting ERP bundle and derived financial statements.
  */
 export function useAccountingErp(): UseAccountingErpResult {
-  const { user, activeTenantId } = useAuth();
+  const { user, activeTenantId, activeTenant } = useAuth();
   const tenantId = activeTenantId?.trim() || DEFAULT_TENANT_ID;
+  const launchConfig = getFinanceLaunchConfig(activeTenant);
 
-  const initialRange = getDefaultDateRange();
+  const initialRange = getDefaultDateRange(launchConfig.launchStartDate);
   const [fromDate, setFromDate] = useState<string>(initialRange.fromDate);
   const [toDate, setToDate] = useState<string>(initialRange.toDate);
   const [bundle, setBundle] = useState<ErpAccountingBundle>(() => createEmptyBundle(tenantId));
@@ -131,7 +148,7 @@ export function useAccountingErp(): UseAccountingErpResult {
         ]);
 
         if (seq !== requestSeqRef.current) return;
-        setBundle(nextBundle);
+        setBundle(filterBundleByLaunch(tenantId, nextBundle));
         setStatements(nextStatements);
       } catch (err) {
         if (seq !== requestSeqRef.current) return;
@@ -197,6 +214,7 @@ export function useAccountingErp(): UseAccountingErpResult {
 
   return {
     tenantId,
+    activeTenant: activeTenant ?? null,
     user,
     bundle,
     statements,

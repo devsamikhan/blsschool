@@ -66,7 +66,21 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _PDF_RENDER_SEMAPHORE = threading.Semaphore(8)
 
 
+def _get_configured_pdf_token() -> str:
+    return (os.environ.get("BLS_PDF_TOKEN") or "").strip()
+
+
+def _has_configured_auth_secret() -> bool:
+    if _get_configured_pdf_token():
+        return True
+    secret = (os.environ.get("BLS_PDF_HMAC_SECRET") or os.environ.get("JWT_SECRET") or "").strip()
+    return len(secret) >= 16
+
+
 def _is_auth_required_for_host(host: str) -> bool:
+    # Always require auth (even on loopback) when a token or HMAC/JWT secret is configured.
+    if _has_configured_auth_secret():
+        return True
     env_val = os.environ.get("BLS_PDF_AUTH_REQUIRED", "").strip().lower()
     if env_val in ("1", "true", "yes"):
         return True
@@ -173,10 +187,21 @@ class A4PdfRequestHandler(BaseHTTPRequestHandler):
         required = _is_auth_required_for_host(host)
         if not required:
             return True
-        secret = os.environ.get("BLS_PDF_HMAC_SECRET") or os.environ.get("JWT_SECRET") or ""
+
+        auth_header = self.headers.get("Authorization") or ""
+        configured_token = _get_configured_pdf_token()
+        if configured_token:
+            token_hdr = (self.headers.get("X-BLS-PDF-Token") or "").strip()
+            if token_hdr and hmac.compare_digest(token_hdr, configured_token):
+                return True
+            if auth_header.startswith("Bearer "):
+                bearer = auth_header[7:].strip()
+                if bearer and hmac.compare_digest(bearer, configured_token):
+                    return True
+
+        secret = (os.environ.get("BLS_PDF_HMAC_SECRET") or os.environ.get("JWT_SECRET") or "").strip()
         if len(secret) < 16:
             return False
-        auth_header = self.headers.get("Authorization") or ""
         if auth_header.startswith("Bearer "):
             token = auth_header[7:].strip()
             if _verify_hs256_jwt(token, secret):
@@ -220,7 +245,10 @@ class A4PdfRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-BLS-Timestamp, X-BLS-Signature")
+            self.send_header(
+                "Access-Control-Allow-Headers",
+                "Content-Type, Authorization, X-BLS-PDF-Token, X-BLS-Timestamp, X-BLS-Signature",
+            )
             self.send_header("Access-Control-Max-Age", "600")
 
     def _send_json(

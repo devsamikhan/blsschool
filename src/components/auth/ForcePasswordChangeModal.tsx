@@ -128,15 +128,15 @@ export function ForcePasswordChangeModal({
             >
               Personal Password Required
             </h2>
-            <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-snug">
-              Signed in as <span className="font-semibold">{user.name}</span> ({user.schoolId}).
-              Replace your temporary password before continuing.
+            <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-snug break-words">
+              <span className="font-semibold">{user.name}</span>{' '}
+              <span className="tabular-nums">({user.schoolId})</span> — replace your temporary password to continue.
             </p>
           </div>
         </div>
 
         {/* Form Body */}
-        <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto">
+        <form onSubmit={handleSubmit} className="p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-4 overflow-y-auto flex-1 min-h-0">
           <div className="space-y-1.5">
             <label
               htmlFor="force-new-password"
@@ -153,13 +153,13 @@ export function ForcePasswordChangeModal({
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder="At least 6 characters"
                 required
-                className="w-full min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 pr-11 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 pr-12 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
               <button
                 type="button"
                 onClick={() => setShowPasswords((prev) => !prev)}
                 aria-label={showPasswords ? 'Hide passwords' : 'Show passwords'}
-                className="absolute right-1 top-1/2 -translate-y-1/2 h-10 w-10 flex items-center justify-center text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                className="absolute right-0.5 top-1/2 -translate-y-1/2 h-11 w-11 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
               >
                 {showPasswords ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
               </button>
@@ -190,29 +190,29 @@ export function ForcePasswordChangeModal({
             <div
               className={cn(
                 'flex items-center gap-2',
-                hasMinLength ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'
+                hasMinLength ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'
               )}
             >
               <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-              <span>Minimum 6 characters</span>
+              <span>At least 6 characters</span>
             </div>
             <div
               className={cn(
                 'flex items-center gap-2',
-                notDefault ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'
+                notDefault ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'
               )}
             >
               <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-              <span>Cannot reuse the default &ldquo;welcome123&rdquo; password</span>
+              <span>Not default &ldquo;welcome123&rdquo;</span>
             </div>
             <div
               className={cn(
                 'flex items-center gap-2',
-                passwordsMatch ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'
+                passwordsMatch ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'
               )}
             >
               <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-              <span>Both password fields match</span>
+              <span>Passwords match</span>
             </div>
           </div>
 

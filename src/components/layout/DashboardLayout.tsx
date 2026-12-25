@@ -111,7 +111,7 @@ export function DashboardLayout() {
               <div className="flex items-center gap-2 min-w-0 text-xs font-semibold text-amber-950 dark:text-amber-200">
                 <ShieldAlert className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
                 <span className="truncate">
-                  SuperAdmin Viewing Mode: <strong className="font-extrabold">{schoolName}</strong>
+                  Viewing: <strong className="font-bold">{schoolName}</strong>
                   {activeTenant?.schoolCode ? ` (${activeTenant.schoolCode})` : ''}
                 </span>
               </div>
@@ -137,12 +137,11 @@ export function DashboardLayout() {
               <div className="flex items-center gap-2 min-w-0 text-amber-900 dark:text-amber-200">
                 <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" />
                 <p className="text-[11px] sm:text-xs font-medium leading-snug line-clamp-2 sm:line-clamp-none">
-                  <strong className="font-bold">Subscription Renewal Grace Period:</strong>{' '}
-                  {schoolName} is currently in grace period
+                  <strong className="font-bold">Grace Period:</strong> {schoolName}
                   {activeTenant?.graceEndsAt
-                    ? ` (ends ${new Date(activeTenant.graceEndsAt).toLocaleDateString()})`
+                    ? ` ends ${new Date(activeTenant.graceEndsAt).toLocaleDateString()}`
                     : ''}
-                  . Please renew your plan to avoid campus suspension.
+                  . Renew to avoid suspension.
                 </p>
               </div>
               <button

@@ -60,7 +60,18 @@ import {
 } from '@/lib/studentIdentity';
 import { openWhatsApp } from '@/lib/whatsapp';
 import { validatePasswordStrength } from '@/lib/security/credentialCrypto';
+import {
+  compressProfilePhotoFile,
+  uploadProfilePhotoDataUrl,
+} from '@/lib/storage/profilePhotoStorage';
+import { updateUser } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
+import {
+  getFinanceLaunchConfig,
+  isAnnualChargeActiveForCycle,
+  isOtherChargeActiveForCycle,
+  getEffectiveBillingCycle,
+} from '@/lib/finance/launchConfig';
 
 export interface StudentAdmissionModalProps {
   isOpen: boolean;
@@ -92,7 +103,11 @@ export function StudentAdmissionModal({
   recordedBy,
   recordedByRole,
 }: StudentAdmissionModalProps) {
-  const { user: authUser } = useAuth();
+  const { user: authUser, activeTenant } = useAuth();
+  const launchConfig = useMemo(
+    () => getFinanceLaunchConfig(activeTenant),
+    [activeTenant]
+  );
   const admissionFormId = useId();
   const contentRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -123,6 +138,8 @@ export function StudentAdmissionModal({
   const [previousSchoolName, setPreviousSchoolName] = useState('');
   const [address, setAddress] = useState('');
   const [admissionDate, setAdmissionDate] = useState(() => todayLocalYmd());
+  const [dateOfBirth, setDateOfBirth] = useState('');
+  const [confirmCapacityOverride, setConfirmCapacityOverride] = useState(false);
   const [pin, setPin] = useState('');
   const [profilePic, setProfilePic] = useState('');
   const [createParentAccount, setCreateParentAccount] = useState(true);
@@ -150,15 +167,43 @@ export function StudentAdmissionModal({
   const [confirmNotDuplicate, setConfirmNotDuplicate] = useState(false);
 
   const selectedClass = classes.find((c) => c.id === classId);
+  const classEnrollmentCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const u of existingUsers) {
+      if (
+        u.role === 'student' &&
+        !u.isArchived &&
+        u.status !== 'inactive' &&
+        u.classId
+      ) {
+        counts.set(u.classId, (counts.get(u.classId) || 0) + 1);
+      }
+    }
+    return counts;
+  }, [existingUsers]);
+  const selectedClassEnrolledCount = selectedClass
+    ? classEnrollmentCounts.get(selectedClass.id) || 0
+    : 0;
+  const selectedClassMaxStudents =
+    selectedClass && typeof selectedClass.maxStudents === 'number' && selectedClass.maxStudents > 0
+      ? selectedClass.maxStudents
+      : 0;
+  const isClassAtCapacity =
+    selectedClassMaxStudents > 0 && selectedClassEnrolledCount >= selectedClassMaxStudents;
+  const canOverrideClassCapacity = ['admin', 'principal', 'superadmin'].includes(
+    String(authUser?.role || recordedByRole || '').toLowerCase()
+  );
+  const isCapacityBlocked = isClassAtCapacity && !(canOverrideClassCapacity && confirmCapacityOverride);
   const familyMatches = useMemo(
     () =>
       findFamilyMatches({
+        fatherName,
         fatherCnic,
         phone,
         whatsappPhone: sameAsCallPhone ? phone : whatsappPhone,
         users: existingUsers,
       }),
-    [fatherCnic, phone, whatsappPhone, sameAsCallPhone, existingUsers]
+    [fatherName, fatherCnic, phone, whatsappPhone, sameAsCallPhone, existingUsers]
   );
   const duplicateMatches = useMemo(
     () =>
@@ -217,6 +262,8 @@ export function StudentAdmissionModal({
     setPreviousSchoolName('');
     setAddress('');
     setAdmissionDate(todayLocalYmd());
+    setDateOfBirth('');
+    setConfirmCapacityOverride(false);
     setPin('');
     setProfilePic('');
     setCreateParentAccount(true);
@@ -249,6 +296,10 @@ export function StudentAdmissionModal({
   useEffect(() => {
     setConfirmNotDuplicate(false);
   }, [name, fatherName, classId, bFormNumber, regNo, phone, whatsappPhone]);
+
+  useEffect(() => {
+    setConfirmCapacityOverride(false);
+  }, [classId]);
 
   useEffect(() => {
     if (isOpen) {
@@ -304,21 +355,34 @@ export function StudentAdmissionModal({
           : ''
       );
     }
+    const cycle = getEffectiveBillingCycle(activeTenant);
+    const annualActive = isAnnualChargeActiveForCycle(
+      launchConfig,
+      cycle.month,
+      cycle.year
+    );
+    const otherActive = isOtherChargeActiveForCycle(
+      launchConfig,
+      cycle.month,
+      cycle.year
+    );
     if (!touchedFeeFieldsRef.current.annualCharges) {
       setAnnualCharges(
-        selectedClass.defaultAnnualCharges !== undefined
+        annualActive && selectedClass.defaultAnnualCharges !== undefined
           ? String(selectedClass.defaultAnnualCharges)
           : ''
       );
     }
     if (!touchedFeeFieldsRef.current.otherCharges) {
       setOtherCharges(
-        selectedClass.defaultOtherCharges !== undefined && selectedClass.defaultOtherCharges > 0
+        otherActive &&
+          selectedClass.defaultOtherCharges !== undefined &&
+          selectedClass.defaultOtherCharges > 0
           ? String(selectedClass.defaultOtherCharges)
           : ''
       );
     }
-  }, [isOpen, selectedClass]);
+  }, [isOpen, selectedClass, activeTenant, launchConfig]);
 
   // Live Fee Calculations (mirroring AddStudentForm.kt)
   const parsedMonthly = Math.max(0, Number(monthlyFee) || 0);
@@ -374,6 +438,21 @@ export function StudentAdmissionModal({
     /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim());
   const isAdmissionDateValid =
     admissionDate.trim().length === 0 || admissionDate.trim() <= todayYmd;
+  const cleanDob = dateOfBirth.trim();
+  const isDobFormatValid =
+    cleanDob.length === 0 || (/^\d{4}-\d{2}-\d{2}$/.test(cleanDob) && cleanDob <= todayYmd);
+  const dobAgeYears = useMemo(() => {
+    if (!cleanDob || !/^\d{4}-\d{2}-\d{2}$/.test(cleanDob) || cleanDob > todayYmd) return null;
+    const [by, bm, bd] = cleanDob.split('-').map(Number);
+    const [ty, tm, td] = todayYmd.split('-').map(Number);
+    let age = ty - by;
+    if (tm < bm || (tm === bm && td < bd)) age -= 1;
+    return age;
+  }, [cleanDob, todayYmd]);
+  const dobAgeWarning =
+    dobAgeYears !== null && (dobAgeYears < 2 || dobAgeYears > 25)
+      ? `Unusual school age (${dobAgeYears} yrs). Please double-check Date of Birth.`
+      : '';
   const bFormDigits = bFormNumber.replace(/\D/g, '');
   const fatherCnicDigits = fatherCnic.replace(/\D/g, '');
   const isBFormValid = bFormDigits.length === 0 || bFormDigits.length === 13;
@@ -389,10 +468,12 @@ export function StudentAdmissionModal({
     isNameValid &&
     isFatherValid &&
     isClassValid &&
+    !isCapacityBlocked &&
     isPhoneValid &&
     isWhatsappValid &&
     isEmailValid &&
     isAdmissionDateValid &&
+    isDobFormatValid &&
     isPinValid &&
     !isDuplicateBlocked;
   const isSection2Valid = isBFormValid && isFatherCnicValid;
@@ -402,10 +483,14 @@ export function StudentAdmissionModal({
     if (!isNameValid) return 'Student full name (minimum 2 characters) is required.';
     if (!isFatherValid) return 'Father / Guardian name (minimum 2 characters) is required.';
     if (!isClassValid) return 'Please select a valid existing classroom / grade level.';
+    if (isCapacityBlocked && selectedClass) {
+      return `${selectedClass.name} (${selectedClass.section}) is full (${selectedClassEnrolledCount}/${selectedClassMaxStudents} students). Choose another class or confirm Admin capacity override.`;
+    }
     if (!isPhoneValid) return 'Valid Pakistani mobile number is required (e.g. 03001234567 or +923001234567).';
     if (!isWhatsappValid) return 'Valid Pakistani WhatsApp mobile number (e.g. 03001234567 or +923001234567) is required or check "Same as Call Number".';
     if (!isEmailValid) return 'Please enter a valid email address (e.g. parent@example.com) or leave it blank.';
     if (!isAdmissionDateValid) return `Admission date cannot be in the future (max ${todayYmd}).`;
+    if (!isDobFormatValid) return `Date of Birth cannot be in the future (max ${todayYmd}).`;
     if (!isPinValid) return pinValidation.reason || 'Please choose a stronger 4-digit numeric PIN.';
     if (hasHardDuplicate) return formatDuplicateAdmissionError(duplicateMatches[0]);
     if (hasStrongDuplicate && !confirmNotDuplicate) {
@@ -419,10 +504,15 @@ export function StudentAdmissionModal({
     isNameValid,
     isFatherValid,
     isClassValid,
+    isCapacityBlocked,
+    selectedClass,
+    selectedClassEnrolledCount,
+    selectedClassMaxStudents,
     isPhoneValid,
     isWhatsappValid,
     isEmailValid,
     isAdmissionDateValid,
+    isDobFormatValid,
     todayYmd,
     isPinValid,
     pinValidation.reason,
@@ -622,7 +712,7 @@ export function StudentAdmissionModal({
     );
   };
 
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
@@ -637,23 +727,22 @@ export function StudentAdmissionModal({
       toast.error('Please select a valid raster image file (PNG, JPEG, or WebP only).');
       return;
     }
-    const maxBytes = 2 * 1024 * 1024; // 2 MB
+    const maxBytes = 5 * 1024 * 1024; // 5 MB input limit — compressed to ~20-35 KB before storage
     if (file.size > maxBytes) {
-      toast.error('Photo is too large. Please choose an image smaller than 2 MB.');
+      toast.error('Photo is too large. Please choose an image smaller than 5 MB.');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        if (/^data:image\/svg/i.test(reader.result)) {
-          toast.error('SVG images are not allowed.');
-          return;
-        }
-        setProfilePic(reader.result);
-        setDocuments((prev) => ({ ...prev, picsAttached: true }));
+    try {
+      const compressed = await compressProfilePhotoFile(file, 400, 0.8);
+      if (!compressed || /^data:image\/svg/i.test(compressed)) {
+        toast.error('Unable to process the selected image. Try a PNG, JPEG, or WebP photo.');
+        return;
       }
-    };
-    reader.readAsDataURL(file);
+      setProfilePic(compressed);
+      setDocuments((prev) => ({ ...prev, picsAttached: true }));
+    } catch {
+      toast.error('Failed to compress photo. Please try another image.');
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -701,8 +790,18 @@ export function StudentAdmissionModal({
         ? normalizedPhone
         : formatPkPhone(whatsappPhone) || normalizedPhone;
 
+      const resolvedProfilePic = profilePic
+        ? (
+            await uploadProfilePhotoDataUrl(profilePic, {
+              tenantId: authUser?.tenantId,
+              role: 'student',
+              entityKey: (isRegNoCustom ? regNo.trim() : autoRegNo) || name.trim() || 'student',
+            })
+          ).url
+        : '';
+
       const result = await admitStudentWithInitialFees({
-        regNo: regNo.trim() || autoRegNo,
+        regNo: isRegNoCustom ? regNo.trim() : undefined,
         name: name.trim(),
         fatherName: fatherName.trim(),
         classId,
@@ -722,7 +821,7 @@ export function StudentAdmissionModal({
         otherCharges: parsedOther,
         discountType,
         documents,
-        profilePic,
+        profilePic: resolvedProfilePic,
         pin: pin.trim() || undefined,
         createParentAccount,
         initialFeeCollected: parsedCollected,
@@ -731,6 +830,15 @@ export function StudentAdmissionModal({
         recordedBy: recordedBy || authUser?.name || 'Admissions Office',
         recordedByRole: recordedByRole || authUser?.role || 'principal',
       });
+
+      if (cleanDob) {
+        try {
+          await updateUser(result.student.id, { dateOfBirth: cleanDob } as Partial<User>);
+          (result.student as User & { dateOfBirth?: string }).dateOfBirth = cleanDob;
+        } catch {
+          toast.warning('Student admitted, but Date of Birth could not be saved.');
+        }
+      }
 
       if (householdId) {
         try {
@@ -1085,8 +1193,8 @@ Welcome to the BLS School Community!`;
       title={completedResult ? 'Admission Registered Successfully!' : 'BLS Student Admission Wizard'}
       subtitle={
         completedResult
-          ? 'Official student record, parent portal link, and initial fee ledger created.'
-          : '3-step registration, NADRA document verification & 4-head waterfall fee allocation'
+          ? 'Student record, parent link & fee ledger created.'
+          : 'Profile, NADRA documents & fee setup.'
       }
       maxWidth="2xl"
       footer={modalFooter}
@@ -1117,7 +1225,7 @@ Welcome to the BLS School Community!`;
           </div>
 
           {/* Summary Card */}
-          <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 p-3 sm:p-4">
+          <div className="rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm p-3.5 sm:p-4">
             <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center">
               {completedResult.student.profilePic ? (
                 <img
@@ -1134,7 +1242,7 @@ Welcome to the BLS School Community!`;
               <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 gap-3 flex-1 w-full text-xs min-w-0">
                 <div className="min-w-0">
                   <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">Student RegNo</span>
-                  <span className="font-mono font-extrabold text-emerald-600 dark:text-emerald-400 break-all block">
+                  <span className="font-mono tabular-nums font-extrabold text-emerald-600 dark:text-emerald-400 break-all block">
                     {completedResult.student.regNo || completedResult.regNo}
                   </span>
                 </div>
@@ -1152,19 +1260,19 @@ Welcome to the BLS School Community!`;
                 </div>
                 <div className="min-w-0">
                   <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">Call Number</span>
-                  <span className="font-mono font-bold text-slate-900 dark:text-white break-all block">
+                  <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white break-all block">
                     {completedResult.student.phone || '—'}
                   </span>
                 </div>
                 <div className="min-w-0">
                   <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">WhatsApp Number</span>
-                  <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300 break-all block">
+                  <span className="font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-300 break-all block">
                     {completedResult.student.whatsappPhone || completedResult.student.phone || '—'}
                   </span>
                 </div>
                 <div className="min-w-0">
                   <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">Net Monthly Fee</span>
-                  <span className="font-bold text-emerald-600 dark:text-emerald-400 break-all block">
+                  <span className="font-bold tabular-nums text-emerald-600 dark:text-emerald-400 break-all block">
                     Rs.{' '}
                     {calculateDiscountedFee(
                       completedResult.student.monthlyFee || 0,
@@ -1247,7 +1355,7 @@ Welcome to the BLS School Community!`;
                       </span>
                     )}
                   </span>
-                  <span className="font-extrabold text-emerald-600 dark:text-emerald-400 shrink-0">
+                  <span className="font-extrabold tabular-nums text-emerald-600 dark:text-emerald-400 shrink-0">
                     Collected: Rs. {completedCollectedTotal.toLocaleString()}
                   </span>
                 </div>
@@ -1504,7 +1612,7 @@ Welcome to the BLS School Community!`;
                   className={cn(
                     'flex flex-col sm:flex-row items-center gap-1 sm:gap-2 px-1.5 sm:px-3 py-1.5 sm:py-2 min-h-[44px] rounded-xl text-center sm:text-left transition-all min-w-0',
                     active
-                      ? 'bg-white dark:bg-slate-900 shadow-xs border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white'
+                      ? 'bg-white dark:bg-slate-900 shadow-sm border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white'
                       : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                   )}
                 >
@@ -1524,7 +1632,7 @@ Welcome to the BLS School Community!`;
                       <span className="sm:hidden">{s.shortLabel}</span>
                       <span className="hidden sm:inline">{s.id}. {s.label}</span>
                     </div>
-                    <div className="hidden sm:block text-[10px] text-slate-500 dark:text-slate-400 truncate">{s.sub}</div>
+                    <div className="hidden sm:block text-[10px] tabular-nums text-slate-500 dark:text-slate-400 truncate">{s.sub}</div>
                   </div>
                 </button>
               );
@@ -1533,7 +1641,7 @@ Welcome to the BLS School Community!`;
 
           {/* SECTION 1: STUDENT & GUARDIAN PROFILE + PHOTO */}
           {step === 1 && (
-            <div className="space-y-4 rounded-2xl border border-slate-200 dark:border-slate-800 p-3 sm:p-4 bg-white dark:bg-slate-900/60">
+            <div className="space-y-4 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 bg-white dark:bg-slate-900 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2.5">
                 <div className="flex items-center gap-2 min-w-0">
                   <div className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
@@ -1544,7 +1652,7 @@ Welcome to the BLS School Community!`;
                       Student &amp; Guardian Profile
                     </h4>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Registration details, classroom placement &amp; photo
+                      Details, class &amp; photo
                     </p>
                   </div>
                 </div>
@@ -1586,7 +1694,7 @@ Welcome to the BLS School Community!`;
                     {profilePic ? 'Passport Photo Attached ✓' : 'Student Photograph (Optional)'}
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Click the squircle to upload a passport-size photo (DataURL stored locally).
+                    Upload passport photo (PNG, JPEG, WebP).
                   </p>
                   {profilePic && (
                     <button
@@ -1681,15 +1789,73 @@ Welcome to the BLS School Community!`;
                   <select
                     value={classId}
                     onChange={(e) => setClassId(e.target.value)}
-                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className={cn(
+                      'w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border px-3 text-base sm:text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500',
+                      isCapacityBlocked ? 'border-rose-400 dark:border-rose-700' : 'border-slate-200 dark:border-slate-700'
+                    )}
                   >
                     <option value="">Select Classroom</option>
-                    {classes.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} ({c.section})
-                      </option>
-                    ))}
+                    {classes.map((c) => {
+                      const count = classEnrollmentCounts.get(c.id) || 0;
+                      const capLabel = c.maxStudents > 0 ? ` — ${count}/${c.maxStudents}${count >= c.maxStudents ? ' FULL' : ''}` : '';
+                      return (
+                        <option key={c.id} value={c.id}>
+                          {c.name} ({c.section}){capLabel}
+                        </option>
+                      );
+                    })}
                   </select>
+                  {isClassAtCapacity && selectedClass && (
+                    <div className="mt-2 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 p-2.5 space-y-1.5 text-[11px] text-rose-800 dark:text-rose-200">
+                      <p className="font-bold flex items-center gap-1.5">
+                        <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                        Class Capacity Reached ({selectedClassEnrolledCount}/{selectedClassMaxStudents})
+                      </p>
+                      {canOverrideClassCapacity ? (
+                        <label className="flex items-center gap-2 cursor-pointer font-semibold">
+                          <input
+                            type="checkbox"
+                            checked={confirmCapacityOverride}
+                            onChange={(e) => setConfirmCapacityOverride(e.target.checked)}
+                            className="h-4 w-4 rounded border-rose-400 text-rose-600 focus:ring-rose-500"
+                          />
+                          <span>Admin override: admit beyond class capacity</span>
+                        </label>
+                      ) : (
+                        <p>Select another class with available seats or ask Principal/Admin to override capacity.</p>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Date of Birth (Optional)
+                  </label>
+                  <input
+                    type="date"
+                    max={todayYmd}
+                    value={dateOfBirth}
+                    onChange={(e) => setDateOfBirth(e.target.value)}
+                    className={cn(
+                      'w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border px-3 text-base sm:text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500',
+                      !isDobFormatValid
+                        ? 'border-rose-400 dark:border-rose-700'
+                        : dobAgeWarning
+                          ? 'border-amber-400 dark:border-amber-700'
+                          : 'border-slate-200 dark:border-slate-700'
+                    )}
+                  />
+                  {!isDobFormatValid && (
+                    <p className="mt-1 text-[10px] font-semibold text-rose-600 dark:text-rose-400">
+                      Date of Birth cannot be in the future.
+                    </p>
+                  )}
+                  {isDobFormatValid && dobAgeWarning && (
+                    <p className="mt-1 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                      {dobAgeWarning}
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -1853,7 +2019,7 @@ Welcome to the BLS School Community!`;
                     Auto-Create / Link Parent Portal Account
                   </span>
                   <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Links this student to an existing guardian with the same mobile number or creates a new parent login.
+                    Links to an existing guardian by phone or creates a new login.
                   </span>
                 </div>
               </label>
@@ -1862,7 +2028,7 @@ Welcome to the BLS School Community!`;
 
           {/* SECTION 2: NADRA & VERIFIED DOCUMENT CHECKLIST */}
           {step === 2 && (
-            <div className="space-y-4 rounded-2xl border border-slate-200 dark:border-slate-800 p-3 sm:p-4 bg-white dark:bg-slate-900/60">
+            <div className="space-y-4 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 bg-white dark:bg-slate-900 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2.5">
                 <div className="flex items-center gap-2 min-w-0">
                   <div className="h-7 w-7 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
@@ -1870,10 +2036,10 @@ Welcome to the BLS School Community!`;
                   </div>
                   <div className="min-w-0">
                     <h4 className="text-xs font-extrabold text-slate-900 dark:text-white">
-                      NADRA &amp; Verified Document Checklist
+                      NADRA &amp; Document Checklist
                     </h4>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Child Form-B, Father CNIC &amp; physical admission file verification
+                      Form-B, CNIC &amp; file verification
                     </p>
                   </div>
                 </div>
@@ -1928,23 +2094,23 @@ Welcome to the BLS School Community!`;
                     [
                       {
                         key: 'schoolCertAttached',
-                        label: 'School Leaving Certificate Attached',
-                        desc: 'SLC / Transfer certificate from previous school',
+                        label: 'School Leaving Certificate',
+                        desc: 'SLC / Transfer certificate',
                       },
                       {
                         key: 'formBAttached',
-                        label: 'Child Form-B / ID Card Attached',
-                        desc: 'Verified NADRA B-Form photocopy',
+                        label: 'Child Form-B / ID Card',
+                        desc: 'NADRA B-Form copy',
                       },
                       {
                         key: 'fatherCnicAttached',
-                        label: 'Father CNIC Copy Attached',
-                        desc: 'Guardian NADRA CNIC front & back',
+                        label: 'Father CNIC Copy',
+                        desc: 'Front & back copy',
                       },
                       {
                         key: 'picsAttached',
-                        label: 'Passport Pics Attached (2 Copies)',
-                        desc: 'Recent passport-size photographs',
+                        label: 'Passport Photos (2)',
+                        desc: 'Recent photographs',
                       },
                     ] as const
                   ).map((item) => {
@@ -1986,7 +2152,7 @@ Welcome to the BLS School Community!`;
 
           {/* SECTION 3: FEE STRUCTURE, SMART DISCOUNT & INSTANT COUNTER COLLECTION */}
           {step === 3 && (
-            <div className="space-y-4 rounded-2xl border border-slate-200 dark:border-slate-800 p-3 sm:p-4 bg-white dark:bg-slate-900/60">
+            <div className="space-y-4 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 bg-white dark:bg-slate-900 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2.5">
                 <div className="flex items-center gap-2 min-w-0">
                   <div className="h-7 w-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
@@ -1994,10 +2160,10 @@ Welcome to the BLS School Community!`;
                   </div>
                   <div className="min-w-0">
                     <h4 className="text-xs font-extrabold text-slate-900 dark:text-white">
-                      Fee Package, Discount Policy &amp; Counter Receipt
+                      Fee Package &amp; Counter Receipt
                     </h4>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      4-head waterfall allocation (Admission → 1st Month Tuition → Annual → Other)
+                      Admission &rarr; Tuition &rarr; Annual &rarr; Other
                     </p>
                   </div>
                 </div>
@@ -2102,44 +2268,44 @@ Welcome to the BLS School Community!`;
 
                 <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5 text-slate-600 dark:text-slate-300">
                   <span>Base Monthly Tuition:</span>
-                  <span className="font-semibold shrink-0">Rs. {parsedMonthly.toLocaleString()}</span>
+                  <span className="font-semibold tabular-nums shrink-0">Rs. {parsedMonthly.toLocaleString()}</span>
                 </div>
 
                 {monthlyConcessionAmount > 0 && (
                   <>
                     <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5 text-emerald-700 dark:text-emerald-400 font-semibold">
                       <span>Monthly Concession ({discountType}):</span>
-                      <span className="shrink-0">-Rs. {monthlyConcessionAmount.toLocaleString()}</span>
+                      <span className="tabular-nums shrink-0">-Rs. {monthlyConcessionAmount.toLocaleString()}</span>
                     </div>
                     <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                      Note: Discount applies strictly to monthly tuition only.
+                      Applies to monthly tuition only.
                     </p>
                   </>
                 )}
 
                 <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5 font-bold text-emerald-700 dark:text-emerald-400">
                   <span>Discounted Monthly Fee (Recurring):</span>
-                  <span className="shrink-0">Rs. {discountedMonthlyFee.toLocaleString()} / month</span>
+                  <span className="tabular-nums shrink-0">Rs. {discountedMonthlyFee.toLocaleString()} / month</span>
                 </div>
 
                 {parsedAdmission > 0 && (
                   <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5 text-slate-600 dark:text-slate-300">
                     <span>Admission Fee (One-Time):</span>
-                    <span className="font-semibold shrink-0">Rs. {parsedAdmission.toLocaleString()}</span>
+                    <span className="font-semibold tabular-nums shrink-0">Rs. {parsedAdmission.toLocaleString()}</span>
                   </div>
                 )}
 
                 {parsedAnnual > 0 && (
                   <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5 text-slate-600 dark:text-slate-300">
                     <span>Annual Session Charges:</span>
-                    <span className="font-semibold shrink-0">Rs. {parsedAnnual.toLocaleString()}</span>
+                    <span className="font-semibold tabular-nums shrink-0">Rs. {parsedAnnual.toLocaleString()}</span>
                   </div>
                 )}
 
                 {parsedOther > 0 && (
                   <div className="flex flex-wrap justify-between gap-x-2 gap-y-0.5 text-slate-600 dark:text-slate-300">
                     <span>Other / Prospectus Charges:</span>
-                    <span className="font-semibold shrink-0">Rs. {parsedOther.toLocaleString()}</span>
+                    <span className="font-semibold tabular-nums shrink-0">Rs. {parsedOther.toLocaleString()}</span>
                   </div>
                 )}
 
@@ -2152,7 +2318,7 @@ Welcome to the BLS School Community!`;
                       {convertNumberToWords(totalInitialPayable)}
                     </span>
                   </div>
-                  <span className="text-base font-black text-emerald-700 dark:text-emerald-400 shrink-0">
+                  <span className="text-base font-black tabular-nums text-emerald-700 dark:text-emerald-400 shrink-0">
                     Rs. {totalInitialPayable.toLocaleString()}
                   </span>
                 </div>
@@ -2173,7 +2339,7 @@ Welcome to the BLS School Community!`;
                       Collect Initial Fee Now?
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Receive counter payment now and allocate across the 4 fee heads automatically.
+                      Receive payment now across all 4 fee heads.
                     </p>
                   </div>
                   <button
@@ -2234,7 +2400,7 @@ Welcome to the BLS School Community!`;
                             className={cn(
                               'min-h-[44px] h-11 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all',
                               initialFeeMode === 'cash'
-                                ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                                ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
                                 : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
                             )}
                           >
@@ -2246,7 +2412,7 @@ Welcome to the BLS School Community!`;
                             className={cn(
                               'min-h-[44px] h-11 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all',
                               initialFeeMode === 'bank'
-                                ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                                ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
                                 : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
                             )}
                           >
@@ -2269,7 +2435,7 @@ Welcome to the BLS School Community!`;
                           className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 min-w-0 break-words"
                         >
                           <div className="font-bold text-slate-700 dark:text-slate-300">{item.label}</div>
-                          <div className="text-[10px] text-slate-500 dark:text-slate-400 break-words">
+                          <div className="text-[10px] tabular-nums text-slate-500 dark:text-slate-400 break-words">
                             Rs. {item.data.paid.toLocaleString()} / {item.data.due.toLocaleString()}
                           </div>
                         </div>
@@ -2279,7 +2445,7 @@ Welcome to the BLS School Community!`;
                     {waterfallPreview.excess > 0 && (
                       <div className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] font-semibold text-amber-800 dark:text-amber-300 flex items-center justify-between gap-2 min-w-0">
                         <span className="min-w-0 break-words">Advance / Excess Beyond Initial Package:</span>
-                        <span className="font-mono font-extrabold shrink-0">Rs. {waterfallPreview.excess.toLocaleString()}</span>
+                        <span className="font-mono tabular-nums font-extrabold shrink-0">Rs. {waterfallPreview.excess.toLocaleString()}</span>
                       </div>
                     )}
                   </div>

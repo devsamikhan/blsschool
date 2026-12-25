@@ -23,9 +23,27 @@ function getLocalTodayYmd(now?: Date): string {
   return `${y}-${m}-${day}`;
 }
 
-export function isFutureAttendanceDate(dateYmd: string, now?: Date): boolean {
-  const clean = (dateYmd || '').trim().slice(0, 10);
+export function isValidCalendarYmd(dateYmd: string): boolean {
+  if (typeof dateYmd !== 'string') return false;
+  const clean = dateYmd.trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return false;
+  const [yStr, mStr, dStr] = clean.split('-');
+  const year = Number(yStr);
+  const month = Number(mStr);
+  const day = Number(dStr);
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const probe = new Date(year, month - 1, day);
+  return (
+    probe.getFullYear() === year &&
+    probe.getMonth() === month - 1 &&
+    probe.getDate() === day
+  );
+}
+
+export function isFutureAttendanceDate(dateYmd: string, now?: Date): boolean {
+  const clean = (dateYmd || '').trim();
+  if (!isValidCalendarYmd(clean)) return false;
   return clean > getLocalTodayYmd(now);
 }
 
@@ -168,7 +186,13 @@ export interface UpsertTeacherEntryParams {
   markedByName: string;
   scanMethod?: 'qr' | 'manual' | 'usb';
   checkInTime?: string;
+  /** Explicit override required before modifying a locked or approved register. */
+  allowUnlock?: boolean;
+  /** Role of the actor attempting an explicit unlock (principal/vice_principal/admin/superadmin). */
+  actorRole?: string;
 }
+
+const UNLOCK_AUTHORIZED_ROLES = new Set(['principal', 'vice_principal', 'admin', 'superadmin']);
 
 export function buildUpdatedTeacherAttendanceRecord({
   existingRecord,
@@ -180,10 +204,31 @@ export function buildUpdatedTeacherAttendanceRecord({
   markedByName,
   scanMethod = 'manual',
   checkInTime,
+  allowUnlock = false,
+  actorRole,
 }: UpsertTeacherEntryParams): AttendanceRecord {
-  if (isFutureAttendanceDate(date)) {
-    throw new Error(`Cannot mark teacher attendance for future date "${date}".`);
+  const cleanDate = typeof date === 'string' ? date.trim() : '';
+  if (!isValidCalendarYmd(cleanDate)) {
+    throw new Error(`Invalid attendance date "${date}". Expected a valid calendar date in YYYY-MM-DD format.`);
   }
+  if (isFutureAttendanceDate(cleanDate)) {
+    throw new Error(`Cannot mark teacher attendance for future date "${cleanDate}".`);
+  }
+
+  const isExistingLockedOrApproved = Boolean(
+    existingRecord &&
+      (existingRecord.isLocked === true || existingRecord.approvalStatus === 'approved')
+  );
+  if (isExistingLockedOrApproved) {
+    const normalizedRole = String(actorRole || '').trim().toLowerCase();
+    const canUnlock = allowUnlock === true && UNLOCK_AUTHORIZED_ROLES.has(normalizedRole);
+    if (!canUnlock) {
+      throw new Error(
+        `Cannot modify locked or approved teacher attendance register for "${cleanDate}". Explicit allowUnlock: true from an authorized Principal/Admin is required.`
+      );
+    }
+  }
+
   const existingEntries: StudentAttendance[] = Array.isArray(existingRecord?.records)
     ? [...existingRecord!.records]
     : [];
@@ -212,10 +257,10 @@ export function buildUpdatedTeacherAttendanceRecord({
   }
 
   return {
-    id: existingRecord?.id || getTeacherAttendanceRecordId(tenantId, date),
+    id: existingRecord?.id || getTeacherAttendanceRecordId(tenantId, cleanDate),
     classId: TEACHER_ATTENDANCE_CLASS_ID,
     className: TEACHER_ATTENDANCE_CLASS_NAME,
-    date,
+    date: cleanDate,
     records: existingEntries,
     markedBy: markedBy || existingRecord?.markedBy || '',
     markedByName: markedByName || existingRecord?.markedByName || '',

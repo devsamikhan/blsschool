@@ -31,6 +31,10 @@ import {
   resolveReceivedAmount,
   sanitizeMoney,
 } from '@/lib/financeEngine';
+import {
+  getFinanceLaunchConfig,
+  isFeeRecordOnOrAfterLaunch,
+} from '@/lib/finance/launchConfig';
 import { downloadSmartA4Pdf, resolveCurrentPrintActor } from '@/lib/pdf/pythonPrintClient';
 import { formatPkPhone } from '@/lib/phoneUtils';
 import { reactiveStore } from '@/lib/reactiveStore';
@@ -115,6 +119,14 @@ export function AccountantStudentLedger() {
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [voucherFee, setVoucherFee] = useState<FeeRecord | null>(null);
 
+  const launchConfigKey = JSON.stringify(activeTenant?.metadata?.financeLaunch || null);
+  const launchConfig = useMemo(
+    () => getFinanceLaunchConfig(activeTenant),
+    // Depend on serialized value so new tenant object refs cannot trigger infinite reload loops
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [launchConfigKey]
+  );
+
   const hydrateFromArrays = useCallback(
     (allUsers: User[], allClasses: Class[], allFees: FeeRecord[]) => {
       const scopedClasses = allClasses.filter((c) => assertTenantIsolation(c.tenantId, targetTenantId));
@@ -130,7 +142,8 @@ export function AccountantStudentLedger() {
             (f) =>
               !f.isDeleted &&
               f.studentId === matched.id &&
-              assertTenantIsolation(f.tenantId, targetTenantId)
+              assertTenantIsolation(f.tenantId, targetTenantId) &&
+              isFeeRecordOnOrAfterLaunch(f, launchConfig)
           )
         : [];
 
@@ -138,7 +151,7 @@ export function AccountantStudentLedger() {
       setStudent(matched || null);
       setStudentFees(scopedFees);
     },
-    [studentId, targetTenantId]
+    [studentId, targetTenantId, launchConfig]
   );
 
   const loadLedger = useCallback(
@@ -194,7 +207,7 @@ export function AccountantStudentLedger() {
       }
       const incoming = delta.item;
       if (!incoming || incoming.studentId !== studentId) return;
-      if (incoming.isDeleted) {
+      if (incoming.isDeleted || !isFeeRecordOnOrAfterLaunch(incoming, launchConfig)) {
         setStudentFees((prev) =>
           applyDeltaToList(prev, { ...delta, mutationType: 'DELETE' })
         );
@@ -202,7 +215,7 @@ export function AccountantStudentLedger() {
       }
       setStudentFees((prev) => applyDeltaToList(prev, delta));
     },
-    [studentId, targetTenantId]
+    [studentId, targetTenantId, launchConfig]
   );
 
   const handleUserDelta = useCallback(
@@ -231,12 +244,13 @@ export function AccountantStudentLedger() {
             (f) =>
               !f.isDeleted &&
               f.studentId === incoming.id &&
-              assertTenantIsolation(f.tenantId, targetTenantId)
+              assertTenantIsolation(f.tenantId, targetTenantId) &&
+              isFeeRecordOnOrAfterLaunch(f, launchConfig)
           );
         setStudentFees(cachedFees);
       }
     },
-    [studentId, targetTenantId]
+    [studentId, targetTenantId, launchConfig]
   );
 
   const handleClassDelta = useCallback(

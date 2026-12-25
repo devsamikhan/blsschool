@@ -216,16 +216,26 @@ function dedupeAttendanceByDateAndClass(records: AttendanceRecord[]): Attendance
       byKey.set(key, rec);
       continue;
     }
-    const prevLocked = prev.isLocked !== false;
-    const nextLocked = rec.isLocked !== false;
-    if (nextLocked && !prevLocked) {
+    const prevApproved = prev.approvalStatus === 'approved' ? 1 : 0;
+    const nextApproved = rec.approvalStatus === 'approved' ? 1 : 0;
+    if (nextApproved !== prevApproved) {
+      if (nextApproved > prevApproved) byKey.set(key, rec);
+      continue;
+    }
+    const prevLocked = prev.isLocked !== false ? 1 : 0;
+    const nextLocked = rec.isLocked !== false ? 1 : 0;
+    if (nextLocked !== prevLocked) {
+      if (nextLocked > prevLocked) byKey.set(key, rec);
+      continue;
+    }
+    const prevTs = getAttendanceTimestampMs(prev as AttendanceRecord & { updatedAt?: string });
+    const nextTs = getAttendanceTimestampMs(rec as AttendanceRecord & { updatedAt?: string });
+    if (nextTs !== prevTs) {
+      if (nextTs > prevTs) byKey.set(key, rec);
+      continue;
+    }
+    if (String(rec.id || '').localeCompare(String(prev.id || '')) >= 0) {
       byKey.set(key, rec);
-    } else if (nextLocked === prevLocked) {
-      const prevTs = getAttendanceTimestampMs(prev as AttendanceRecord & { updatedAt?: string });
-      const nextTs = getAttendanceTimestampMs(rec as AttendanceRecord & { updatedAt?: string });
-      if (nextTs >= prevTs) {
-        byKey.set(key, rec);
-      }
     }
   }
   return Array.from(byKey.values());
@@ -382,10 +392,9 @@ export function ParentDashboard() {
         setLinkedChildren(childrenList);
 
         const linkedChildIds = new Set(childrenList.map((c) => c.id));
-        const isAttendanceVisibleToParent = (rec: AttendanceRecord): boolean =>
-          rec.approvalStatus !== 'open_window' && rec.approvalStatus !== 'pending_principal';
-        const dedupedAttendance = dedupeAttendanceByDateAndClass(allAttendance).filter(
-          isAttendanceVisibleToParent
+        // Strictly show ONLY Principal-approved attendance registers to parents
+        const dedupedAttendance = dedupeAttendanceByDateAndClass(
+          allAttendance.filter((rec) => rec.approvalStatus === 'approved')
         );
 
         const todayYmd = todayLocalYmd();
@@ -459,14 +468,21 @@ export function ParentDashboard() {
         const childClass = allClasses.find((c) => c.id === child.classId) || null;
         setCls(childClass);
 
-        // Extract deduplicated date-by-date attendance logs for this child (including QR checkInTime & scanMethod)
-        const logsByDateClass = new Map<string, ChildAttendanceLog>();
-        dedupedAttendance.forEach((record: AttendanceRecord) => {
+        // Extract deterministically deduplicated date-by-date approved attendance logs for this child
+        const logsByDate = new Map<string, ChildAttendanceLog>();
+        const sortedApprovedRecords = [...dedupedAttendance].sort((a, b) => {
+          const tsA = getAttendanceTimestampMs(a as AttendanceRecord & { updatedAt?: string });
+          const tsB = getAttendanceTimestampMs(b as AttendanceRecord & { updatedAt?: string });
+          if (tsA !== tsB) return tsA - tsB;
+          return String(a.id || '').localeCompare(String(b.id || ''));
+        });
+        sortedApprovedRecords.forEach((record: AttendanceRecord) => {
+          if (record.approvalStatus !== 'approved') return;
           const entry = record.records?.find((r) => r.studentId === child.id);
           if (entry) {
             const matchedCls = allClasses.find((c) => c.id === record.classId);
             const showCheckIn = entry.status === 'present' || entry.status === 'late';
-            logsByDateClass.set(`${record.date}::${record.classId}`, {
+            logsByDate.set(record.date, {
               id: record.id,
               classId: record.classId,
               date: record.date,
@@ -483,7 +499,7 @@ export function ParentDashboard() {
             });
           }
         });
-        const logs = Array.from(logsByDateClass.values()).sort(
+        const logs = Array.from(logsByDate.values()).sort(
           (a, b) =>
             (parseLocalDate(b.date)?.getTime() || 0) - (parseLocalDate(a.date)?.getTime() || 0)
         );
@@ -510,23 +526,9 @@ export function ParentDashboard() {
         const studentSubs = allSubmissions.filter((s) => s.studentId === child.id);
         setChildSubmissions(studentSubs);
 
-        // Exam Results — hide draft / unpublished / unapproved results from parents
+        // Exam Results — strictly hide unpublished drafts from parents until Principal publishes
         const studentResults = allResults
-          .filter((r) => {
-            if (r.studentId !== child.id) return false;
-            const meta = r as ExamResult & {
-              status?: string;
-              isPublished?: boolean;
-              published?: boolean;
-              approvalStatus?: string;
-            };
-            if (meta.status === 'draft' || meta.status === 'pending' || meta.status === 'unpublished') {
-              return false;
-            }
-            if (meta.isPublished === false || meta.published === false) return false;
-            if (meta.approvalStatus === 'pending' || meta.approvalStatus === 'rejected') return false;
-            return true;
-          })
+          .filter((r) => r.studentId === child.id && r.isPublished === true)
           .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         setExamResults(studentResults);
 

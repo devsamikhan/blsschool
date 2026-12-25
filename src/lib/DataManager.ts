@@ -29,9 +29,46 @@ import {
 } from '@/lib/financeEngine';
 import { formatPkPhone } from '@/lib/phoneUtils';
 import {
+  ROLE_ID_PREFIXES,
+  arePersonNamesPhoneticallyMatching,
   findDuplicateStudentMatches,
+  formatCanonicalStudentRegNo,
   formatDuplicateAdmissionError,
 } from '@/lib/studentIdentity';
+
+export { ROLE_ID_PREFIXES };
+
+const CANONICAL_REG_SEQ_RE = /^[A-Z]+-\d{2}-(\d{4,})$/i;
+const LEGACY_REG_SEQ_RE = /^BLS-\d[A-Za-z0-9]*-(\d{4,})$/i;
+
+const extractCanonicalRegSeq = (raw?: string | null): number | null => {
+  const cleaned = raw?.trim();
+  if (!cleaned) return null;
+  const match = cleaned.match(CANONICAL_REG_SEQ_RE) || cleaned.match(LEGACY_REG_SEQ_RE);
+  if (!match) return null;
+  const seq = parseInt(match[1], 10);
+  return Number.isNaN(seq) ? null : seq;
+};
+
+const resolveRegYear2Digit = (referenceDate: Date = new Date()): string =>
+  String(Math.max(27, referenceDate.getFullYear() % 100)).padStart(2, '0');
+
+const generateRandomTempPassword = (): string => {
+  const charset = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+  const bytes = new Uint8Array(10);
+  if (
+    typeof globalThis.crypto !== 'undefined' &&
+    typeof globalThis.crypto.getRandomValues === 'function'
+  ) {
+    globalThis.crypto.getRandomValues(bytes);
+    let out = 'BLS-';
+    for (let i = 0; i < bytes.length; i += 1) {
+      out += charset.charAt(bytes[i] % charset.length);
+    }
+    return out;
+  }
+  return `BLS-${Date.now().toString(36).slice(-5)}${Math.random().toString(36).slice(2, 7)}`.toUpperCase();
+};
 
 const inFlightAdmissionKeys = new Set<string>();
 import { syncEngine } from '@/lib/p2p/syncEngine';
@@ -42,6 +79,7 @@ import {
   getActiveTenantId,
   normalizeTenantId,
 } from '@/lib/saas/tenantManager';
+import { allocateAtomicCampusIdentifier } from '@/lib/supabase/supabaseSync';
 
 // ─────────────────────────────────────────
 // ID GENERATORS
@@ -56,17 +94,6 @@ const generateSafeEntityId = (prefix: string): string => {
     return `${prefix}-${globalThis.crypto.randomUUID()}`;
   }
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-};
-
-export const ROLE_ID_PREFIXES: Record<UserRole, string> = {
-  admin: 'ADM',
-  principal: 'PRN',
-  vice_principal: 'VP',
-  teacher: 'TCH',
-  accountant: 'ACC',
-  parent: 'PAR',
-  student: 'STU',
-  superadmin: 'SUP',
 };
 
 const ROLE_PREFIX_ENTRY_LIST = Object.entries(ROLE_ID_PREFIXES).map(
@@ -151,15 +178,10 @@ export function buildUserIdentifierIndex(
           }
         }
       }
-    }
 
-    if (u.regNo?.trim()) {
-      const regMatch = u.regNo.trim().match(/-(\d+)$/);
-      if (regMatch) {
-        const suffix = parseInt(regMatch[1], 10);
-        if (!Number.isNaN(suffix) && suffix > maxRegSeq) {
-          maxRegSeq = suffix;
-        }
+      const regSeq = extractCanonicalRegSeq(cleaned);
+      if (regSeq !== null && regSeq > maxRegSeq) {
+        maxRegSeq = regSeq;
       }
     }
   }
@@ -196,23 +218,23 @@ export function allocateNextSchoolIdFromIndex(
 }
 
 /**
- * Allocates the next unique sequential Registration No in `BLS-<Session><Class>-0001` format
+ * Allocates the next unique sequential class-free immutable Registration No
+ * in `BLS-<YY>-0001` format (defaulting `YY` to `27` for 2027 launch or later year)
  * in O(1) amortized time and updates `index` in place.
+ * Accepts and ignores `_classLabel` for backward compatibility with callers.
  */
 export function allocateNextRegNoFromIndex(
   index: UserIdentifierIndex,
-  classLabel?: string,
+  _classLabel?: string,
   referenceDate: Date = new Date()
 ): string {
-  const sessionNum = getCurrentSessionNumber(referenceDate);
-  const classToken = formatClassCode(classLabel);
-  const prefix = `BLS-${sessionNum}${classToken}-`;
+  const yy = resolveRegYear2Digit(referenceDate);
 
   let nextSeq = index.maxRegSeq + 1;
-  let candidate = `${prefix}${String(nextSeq).padStart(4, '0')}`;
+  let candidate = formatCanonicalStudentRegNo(yy, nextSeq, 'BLS');
   while (index.usedIds.has(candidate.toUpperCase())) {
     nextSeq += 1;
-    candidate = `${prefix}${String(nextSeq).padStart(4, '0')}`;
+    candidate = formatCanonicalStudentRegNo(yy, nextSeq, 'BLS');
   }
   index.maxRegSeq = nextSeq;
   index.usedIds.add(candidate.toUpperCase());
@@ -348,20 +370,21 @@ export const generateParentAccessPassword = (): string => {
 };
 
 /**
- * Generates sequential Registration No in BLS-<Session><Class>-0001 format.
+ * Generates sequential class-free immutable Registration No in `BLS-<YY>-0001` format
+ * (defaulting `YY` to `27` for 2027 launch or later year).
  * Checks across ALL users in the active tenant (`regNo` and `schoolId`, case-insensitive)
- * so `regNo` can never collide with any existing user's `regNo` or `schoolId`.
+ * matching only canonical patterns (`BLS-YY-0001` or legacy `BLS-2Nursery-0117`) so
+ * custom IDs ending in arbitrary digits/years never hijack the counter.
+ * Accepts and ignores `_classLabel` for backward compatibility with callers.
  */
 export const generateNextRegNo = (
   existingUsers: User[],
-  classLabel?: string,
+  _classLabel?: string,
   referenceDate: Date = new Date(),
   tenantId?: string
 ): string => {
   const targetTenantId = normalizeTenantId(tenantId || getActiveTenantId());
-  const sessionNum = getCurrentSessionNumber(referenceDate);
-  const classToken = formatClassCode(classLabel);
-  const prefix = `BLS-${sessionNum}${classToken}-`;
+  const yy = resolveRegYear2Digit(referenceDate);
 
   const tenantUsers = existingUsers.filter(
     (u) => assertTenantIsolation(u.tenantId, targetTenantId)
@@ -371,27 +394,22 @@ export const generateNextRegNo = (
 
   const usedIds = new Set<string>();
   for (const u of tenantUsers) {
-    if (u.schoolId?.trim()) {
-      usedIds.add(u.schoolId.trim().toUpperCase());
-    }
-    if (u.regNo?.trim()) {
-      const cleanedReg = u.regNo.trim();
-      usedIds.add(cleanedReg.toUpperCase());
-      const match = cleanedReg.match(/-(\d+)$/);
-      if (match) {
-        const suffix = parseInt(match[1], 10);
-        if (!Number.isNaN(suffix) && suffix > maxSeq) {
-          maxSeq = suffix;
-        }
+    for (const rawVal of [u.schoolId, u.regNo]) {
+      const cleaned = rawVal?.trim();
+      if (!cleaned) continue;
+      usedIds.add(cleaned.toUpperCase());
+      const seq = extractCanonicalRegSeq(cleaned);
+      if (seq !== null && seq > maxSeq) {
+        maxSeq = seq;
       }
     }
   }
 
   let nextSeq = maxSeq + 1;
-  let candidate = `${prefix}${String(nextSeq).padStart(4, '0')}`;
+  let candidate = formatCanonicalStudentRegNo(yy, nextSeq, 'BLS');
   while (usedIds.has(candidate.toUpperCase())) {
     nextSeq += 1;
-    candidate = `${prefix}${String(nextSeq).padStart(4, '0')}`;
+    candidate = formatCanonicalStudentRegNo(yy, nextSeq, 'BLS');
   }
 
   return candidate;
@@ -501,7 +519,7 @@ export const createUserWithRelations = async (data: {
     name: data.name,
     role: data.role,
     schoolId,
-    password: data.passwordHash ? '' : data.password || 'welcome123',
+    password: data.passwordHash ? '' : data.password?.trim() || generateRandomTempPassword(),
     ...(data.passwordHash
       ? {
           passwordHash: data.passwordHash,
@@ -972,13 +990,32 @@ export const admitStudentWithInitialFees = async (
   if (requestedRegNo && userIndex.usedIds.has(requestedRegNo.toUpperCase())) {
     throw new Error(`Registration No "${requestedRegNo}" is already in use in this campus.`);
   }
+  const yy = resolveRegYear2Digit(new Date());
+  const atomicRegNo = !requestedRegNo
+    ? await allocateAtomicCampusIdentifier({
+        tenantId: activeTenantId,
+        kind: 'student_reg',
+        prefix: `BLS-${yy}-`,
+        pad: 4,
+      })
+    : null;
   const assignedRegNo = requestedRegNo
     ? requestedRegNo
-    : allocateNextRegNoFromIndex(userIndex, classLabelForReg, new Date());
-  if (requestedRegNo) {
-    userIndex.usedIds.add(assignedRegNo.toUpperCase());
-  }
-  const studentSchoolId = allocateNextSchoolIdFromIndex(userIndex, 'student');
+    : atomicRegNo && !userIndex.usedIds.has(atomicRegNo.toUpperCase())
+      ? atomicRegNo
+      : allocateNextRegNoFromIndex(userIndex, classLabelForReg, new Date());
+  userIndex.usedIds.add(assignedRegNo.toUpperCase());
+  const atomicStudentSchoolId = await allocateAtomicCampusIdentifier({
+    tenantId: activeTenantId,
+    kind: 'school_id_student',
+    prefix: ROLE_ID_PREFIXES.student || 'STU',
+    pad: 3,
+  });
+  const studentSchoolId =
+    atomicStudentSchoolId && !userIndex.usedIds.has(atomicStudentSchoolId.toUpperCase())
+      ? atomicStudentSchoolId
+      : allocateNextSchoolIdFromIndex(userIndex, 'student');
+  userIndex.usedIds.add(studentSchoolId.toUpperCase());
 
   const resolvedClassName = targetClass
     ? `${targetClass.name} (${targetClass.section})`
@@ -1087,7 +1124,7 @@ export const admitStudentWithInitialFees = async (
         const matchesName =
           Boolean(normalizedInputFather) &&
           Boolean(existingParentName) &&
-          existingParentName === normalizedInputFather;
+          arePersonNamesPhoneticallyMatching(u.name, input.fatherName);
         return matchesName || Boolean(input.confirmExistingParentLink);
       })
     : undefined;
@@ -1121,7 +1158,7 @@ export const admitStudentWithInitialFees = async (
       role: 'student',
       schoolId: studentSchoolId,
       skipUserScan: true,
-      password: input.password || 'welcome123',
+      password: input.password?.trim() || undefined,
       classId: input.classId,
       email: input.email?.trim() || '',
       phone: callPhone,
@@ -1168,7 +1205,17 @@ export const admitStudentWithInitialFees = async (
           studentIds: mergedIds,
         });
       } else {
-        const parentSchoolId = allocateNextSchoolIdFromIndex(userIndex, 'parent');
+        const atomicParentSchoolId = await allocateAtomicCampusIdentifier({
+          tenantId: activeTenantId,
+          kind: 'school_id_parent',
+          prefix: ROLE_ID_PREFIXES.parent || 'PAR',
+          pad: 3,
+        });
+        const parentSchoolId =
+          atomicParentSchoolId && !userIndex.usedIds.has(atomicParentSchoolId.toUpperCase())
+            ? atomicParentSchoolId
+            : allocateNextSchoolIdFromIndex(userIndex, 'parent');
+        userIndex.usedIds.add(parentSchoolId.toUpperCase());
         savedParent = await createUserWithRelations({
           name: input.fatherName.trim(),
           role: 'parent',

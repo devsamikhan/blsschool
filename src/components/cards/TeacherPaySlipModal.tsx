@@ -130,28 +130,28 @@ export function TeacherPaySlipModal({
   };
 
   const footer = (
-    <div className="flex flex-wrap items-center justify-end gap-2 w-full">
+    <div className="grid grid-cols-1 min-[380px]:grid-cols-2 sm:flex sm:flex-wrap sm:items-center sm:justify-end gap-2 w-full min-w-0">
       <button
         type="button"
         onClick={handlePrint}
-        className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl text-sm font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition-colors cursor-pointer flex-1 sm:flex-none"
+        className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition-colors cursor-pointer min-w-0"
       >
         <Printer className="h-4 w-4 shrink-0" />
-        <span>Print A4 Pay Slip</span>
+        <span>Print Pay Slip</span>
       </button>
       <button
         type="button"
         onClick={handleWhatsAppShare}
         title={getWhatsAppActionLabel('Share via')}
-        className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] rounded-xl text-sm font-bold bg-[#128C7E] hover:bg-[#0E7266] text-white shadow-sm transition-colors cursor-pointer flex-1 sm:flex-none"
+        className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl text-sm font-semibold bg-[#128C7E] hover:bg-[#0E7266] text-white shadow-sm transition-colors cursor-pointer min-w-0"
       >
         <MessageCircle className="h-4 w-4 shrink-0" />
-        <span>Share on WhatsApp</span>
+        <span>WhatsApp</span>
       </button>
       <button
         type="button"
         onClick={onClose}
-        className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[42px] rounded-xl text-sm font-semibold border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer w-full sm:w-auto"
+        className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-xl text-sm font-semibold border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer min-[380px]:col-span-2 sm:col-span-1 sm:w-auto"
       >
         <X className="h-4 w-4 shrink-0" />
         <span>Close</span>
@@ -202,8 +202,8 @@ export function TeacherPaySlipModal({
               </div>
             </div>
 
-            <div className="flex sm:flex-col items-start sm:items-end justify-between gap-1.5 sm:gap-1 shrink-0 bg-slate-50 dark:bg-slate-800/70 sm:bg-transparent sm:dark:bg-transparent p-2.5 sm:p-0 rounded-lg sm:rounded-none">
-              <div className="text-sm font-extrabold text-emerald-700 dark:text-emerald-400">
+            <div className="flex flex-wrap sm:flex-col items-center sm:items-end justify-between gap-1.5 sm:gap-1 shrink-0 bg-slate-50 dark:bg-slate-800/70 sm:bg-transparent sm:dark:bg-transparent p-2.5 sm:p-0 rounded-lg sm:rounded-none min-w-0">
+              <div className="text-sm font-extrabold text-emerald-700 dark:text-emerald-400 tabular-nums">
                 {monthLabel}
               </div>
               <span
@@ -214,7 +214,7 @@ export function TeacherPaySlipModal({
               >
                 {slip.status.toUpperCase()}
               </span>
-              <div className="w-full sm:w-auto flex flex-col sm:items-end text-[11px] text-slate-500 dark:text-slate-400 gap-0.5">
+              <div className="w-full sm:w-auto flex flex-col sm:items-end text-[11px] text-slate-500 dark:text-slate-400 gap-0.5 tabular-nums">
                 <div>
                   Slip #:{' '}
                   <span className="font-mono font-semibold text-slate-800 dark:text-slate-200 break-all">
@@ -249,7 +249,7 @@ export function TeacherPaySlipModal({
                 <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                   Employee ID
                 </div>
-                <div className="text-xs font-bold font-mono text-slate-900 dark:text-white break-all">
+                <div className="text-xs font-bold font-mono tabular-nums text-slate-900 dark:text-white break-all">
                   {employeeCode}
                 </div>
               </div>
@@ -265,7 +265,7 @@ export function TeacherPaySlipModal({
                 <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                   Contact
                 </div>
-                <div className="text-xs font-bold font-mono text-slate-900 dark:text-white break-all">
+                <div className="text-xs font-bold font-mono tabular-nums text-slate-900 dark:text-white break-all">
                   {formattedPhone}
                 </div>
               </div>
@@ -273,7 +273,7 @@ export function TeacherPaySlipModal({
                 <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                   CNIC
                 </div>
-                <div className="text-xs font-bold font-mono text-slate-900 dark:text-white break-all">
+                <div className="text-xs font-bold font-mono tabular-nums text-slate-900 dark:text-white break-all">
                   {slip.cnic || '—'}
                 </div>
               </div>
@@ -371,7 +371,7 @@ export function TeacherPaySlipModal({
           </div>
 
           {/* Main Hisab Kitab Table */}
-          <div className="rounded-lg border border-slate-300 dark:border-slate-700 overflow-hidden">
+          <div className="rounded-lg border border-slate-300 dark:border-slate-700 overflow-x-auto min-w-0">
             <table className="w-full border-collapse text-left">
               <thead>
                 <tr className="bg-slate-900 dark:bg-slate-950 text-white text-[10px] sm:text-[11px] font-extrabold uppercase tracking-wider">
@@ -402,7 +402,7 @@ export function TeacherPaySlipModal({
                       Allowance (Best Teacher)
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Monthly performance / appreciation allowance
+                      Performance allowance
                     </div>
                   </td>
                   <td className="py-2.5 px-3 text-right font-bold tabular-nums text-emerald-700 dark:text-emerald-400 whitespace-nowrap align-top">
@@ -418,7 +418,7 @@ export function TeacherPaySlipModal({
                         Other Allowance
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Additional monthly allowance
+                        Additional allowance
                       </div>
                     </td>
                     <td className="py-2.5 px-3 text-right font-bold tabular-nums text-emerald-700 dark:text-emerald-400 whitespace-nowrap align-top">
@@ -469,7 +469,7 @@ export function TeacherPaySlipModal({
                       Insurance Deduct
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Monthly staff insurance / contribution
+                      Staff insurance
                     </div>
                   </td>
                   <td className="py-2.5 px-3 text-right font-bold tabular-nums text-rose-700 dark:text-rose-400 whitespace-nowrap align-top">
@@ -485,7 +485,7 @@ export function TeacherPaySlipModal({
                         Advance Recovery
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Monthly salary advance adjustment
+                        Advance adjustment
                       </div>
                     </td>
                     <td className="py-2.5 px-3 text-right font-bold tabular-nums text-rose-700 dark:text-rose-400 whitespace-nowrap align-top">
@@ -502,7 +502,7 @@ export function TeacherPaySlipModal({
                         Other Deduction
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Manual adjustment / recovery
+                        Manual adjustment
                       </div>
                     </td>
                     <td className="py-2.5 px-3 text-right font-bold tabular-nums text-rose-700 dark:text-rose-400 whitespace-nowrap align-top">
@@ -545,10 +545,9 @@ export function TeacherPaySlipModal({
             <div className="flex items-start gap-2 p-2.5 rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-800 dark:text-rose-200">
               <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
               <p className="leading-snug">
-                <strong>Notice:</strong> Total deductions exceed total earnings by{' '}
+                Deductions exceed earnings by{' '}
                 <strong className="tabular-nums">{formatMoneyExact(slip.excessDeduction)}</strong>.
-                Net balance payable is floored at <strong>Rs 0</strong>. Please reconcile the excess
-                balance separately.
+                Net payable is floored at <strong className="tabular-nums">Rs 0</strong>.
               </p>
             </div>
           )}

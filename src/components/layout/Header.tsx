@@ -1,30 +1,29 @@
 import { useEffect, useState } from 'react';
-import { useAuth } from '../../contexts/AuthContext/AuthContext';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { useTheme } from 'next-themes';
 import {
+  ArrowUpCircle,
+  Building2,
+  CloudOff,
   LogOut,
   Menu,
   Moon,
-  Sun,
   Search,
-  ShieldCheck,
-  Cloud,
-  CloudOff,
-  ArrowUpCircle,
-  Building2,
+  Sun,
 } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
-import { useTheme } from 'next-themes';
+import { toast } from 'sonner';
+import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import { cn } from '../../lib/utils';
 import { NotificationCenter } from './NotificationCenter';
 import { isSupabaseConfigured } from '../../lib/supabase/client';
 import { reactiveStore } from '../../lib/reactiveStore';
 import { SUPERADMIN_TENANT_ID } from '../../lib/saas/tenantManager';
+import { sanitizeUrl } from '@/lib/api';
 import {
   checkForAppUpdate,
-  detectRuntimePlatform,
   CURRENT_APP_VERSION,
+  detectRuntimePlatform,
 } from '@/lib/updater/updateService';
-import { toast } from 'sonner';
 import { formatRoleLabel } from '@/lib/pdf/pythonPrintClient';
 
 interface HeaderProps {
@@ -32,25 +31,62 @@ interface HeaderProps {
   onOpenCommandPalette?: () => void;
 }
 
-const roleBadgeColors: Record<string, string> = {
-  superadmin: 'bg-violet-50 text-violet-700 border-violet-200 dark:bg-violet-950/50 dark:text-violet-300 dark:border-violet-800',
-  admin: 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800',
-  teacher: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800',
-  student: 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800',
-  principal: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800',
-  vice_principal: 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-800',
-  accountant: 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-800',
-  parent: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700',
+const ROUTE_TITLES: Record<string, string> = {
+  dashboard: 'Dashboard',
+  users: 'Users',
+  classes: 'Classes',
+  'teacher-assignment': 'Assignments',
+  'student-cards': 'Student Cards',
+  'teacher-cards': 'Teacher Cards',
+  'qr-attendance': 'QR Attendance',
+  'teacher-attendance': 'Staff Attendance',
+  attendance: 'Attendance',
+  bulk: 'Bulk Ops',
+  'accounting-erp': 'ERP & Inventory',
+  erp: 'ERP & Inventory',
+  fees: 'Fees',
+  expenses: 'Expenses',
+  reports: 'Reports',
+  'student-ledger': 'Student Ledger',
+  diaries: 'Diaries',
+  diary: 'Class Diary',
+  approvals: 'Approvals',
+  teachers: 'Teachers',
+  students: 'Students',
+  'exam-results': 'Results',
+  announcements: 'Announcements',
+  'news-manage': 'News Feed',
+  tenants: 'Campuses',
+  plans: 'Plans',
+  releases: 'Releases',
+  children: 'Children',
+  settings: 'Settings',
 };
+
+function resolvePageTitle(pathname: string): string {
+  const segments = pathname.split('/').filter(Boolean);
+  for (let i = segments.length - 1; i >= 0; i -= 1) {
+    const seg = segments[i];
+    if (ROUTE_TITLES[seg]) return ROUTE_TITLES[seg];
+  }
+  return 'Dashboard';
+}
 
 export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
   const { user, activeTenant, impersonatedTenantId, logout } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const { theme, resolvedTheme, setTheme } = useTheme();
-  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
   const [updateAvailable, setUpdateAvailable] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
   const [avatarError, setAvatarError] = useState(false);
   const [logoError, setLogoError] = useState(false);
+  const [customLogoError, setCustomLogoError] = useState(false);
+
+  const customLogoSrc = activeTenant?.logoUrl ? sanitizeUrl(activeTenant.logoUrl) : '';
 
   useEffect(() => {
     setAvatarError(false);
@@ -58,7 +94,8 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
 
   useEffect(() => {
     setLogoError(false);
-  }, [activeTenant?.id]);
+    setCustomLogoError(false);
+  }, [activeTenant?.id, activeTenant?.logoUrl]);
 
   useEffect(() => {
     const handleOnline = () => setIsOnline(true);
@@ -93,14 +130,29 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
     window.dispatchEvent(new CustomEvent('bls-open-update-modal'));
   };
 
+  const handleManualSync = async () => {
+    if (isSyncing) return;
+    if (!isSupabaseConfigured()) {
+      toast.error('Cloud sync not configured.');
+      return;
+    }
+    setIsSyncing(true);
+    try {
+      await reactiveStore.initSupabaseCloudSync(true);
+      toast.success('Synced.');
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
   const isSuperAdminImpersonating = Boolean(
     user?.role === 'superadmin' &&
       impersonatedTenantId &&
       impersonatedTenantId !== SUPERADMIN_TENANT_ID
   );
   const effectiveRole = isSuperAdminImpersonating ? 'admin' : user?.role;
-  const badgeClass = roleBadgeColors[effectiveRole || 'admin'] || roleBadgeColors.admin;
   const schoolTitle = activeTenant?.schoolName || 'BLS Esakhel';
+  const pageTitle = resolvePageTitle(location.pathname);
   const runtimePlatform = detectRuntimePlatform();
   const currentTheme = resolvedTheme || theme || 'light';
   const isApplePlatform =
@@ -108,157 +160,156 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
     /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
   const homePath = effectiveRole ? `/${effectiveRole}/dashboard` : '/';
   const settingsPath = effectiveRole === 'admin' ? '/admin/settings' : '/settings';
+  const isCloudLive = isOnline && isSupabaseConfigured();
+  const roleLabel = isSuperAdminImpersonating
+    ? 'SuperAdmin'
+    : formatRoleLabel(user?.role || 'admin');
+  const avatarSrc = user?.profilePic ? sanitizeUrl(user.profilePic) : '';
+  const resolvedLogoSrc =
+    customLogoSrc && !customLogoError
+      ? customLogoSrc
+      : !logoError
+        ? '/assets/logo.png'
+        : '';
+
+  const iconBtnClass =
+    'relative h-11 w-11 sm:h-9 sm:w-9 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-white dark:hover:bg-white/[0.07] transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70';
 
   return (
-    <header className="sticky top-0 z-30 min-h-[4rem] pt-safe pl-safe pr-safe print:hidden border-b border-slate-200/80 dark:border-slate-800/80 bg-white/[0.97] dark:bg-slate-950/[0.97] backdrop-blur-sm select-none">
-      <div className="min-h-[4rem] px-2 sm:px-5 lg:px-6 w-full flex items-center justify-between gap-1.5 sm:gap-3 lg:gap-4 max-w-full min-w-0 overflow-hidden">
-
-        {/* Left Section: Mobile Menu (student-only) & School Identity */}
-        <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1 lg:max-w-[260px] xl:max-w-[310px]">
+    <header className="sticky top-0 z-30 h-16 pt-safe pl-safe pr-safe print:hidden border-b border-slate-200/80 dark:border-white/[0.07] bg-white/95 dark:bg-slate-950/95 backdrop-blur-md select-none">
+      <div className="h-16 px-2.5 sm:px-5 lg:px-7 w-full flex items-center justify-between gap-2 sm:gap-4 max-w-full min-w-0">
+        {/* Left: Brand on mobile/tablet (<lg), Clean Page Context on desktop (lg+) */}
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           {user?.role === 'student' && (
             <button
               type="button"
               data-compact="true"
               onClick={toggleSidebar}
-              className="lg:hidden h-11 w-11 sm:h-9 sm:w-9 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 flex items-center justify-center rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-              aria-label="Toggle Navigation"
+              className={cn(iconBtnClass, 'lg:hidden')}
+              aria-label="Toggle navigation"
             >
               <Menu className="h-5 w-5" />
             </button>
           )}
 
+          {/* Mobile/Tablet brand mark (hidden on lg+ to avoid duplicating Sidebar crest) */}
           <button
             type="button"
             data-compact="true"
-            className="flex items-center gap-2 sm:gap-2.5 cursor-pointer group min-w-0 w-full overflow-hidden min-h-[44px] text-left rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             onClick={() => navigate(homePath)}
-            aria-label="Go to dashboard home"
+            aria-label="Go to dashboard"
+            className="lg:hidden flex items-center gap-2.5 min-w-0 min-h-[44px] rounded-lg text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70"
           >
-            {/* Crisp Circular School Emblem Badge */}
-            <div className="flex h-9 w-9 sm:h-10 sm:w-10 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm items-center justify-center p-1 group-hover:border-indigo-500/60 transition-all shrink-0 overflow-hidden">
-              {!logoError ? (
+            <span className="flex h-9 w-9 rounded-lg bg-white border border-slate-200 dark:border-slate-700 shadow-sm items-center justify-center p-[2px] shrink-0 overflow-hidden">
+              {resolvedLogoSrc ? (
                 <img
-                  src="/assets/logo.png"
+                  src={resolvedLogoSrc}
                   alt={schoolTitle}
                   className="h-full w-full object-contain"
-                  onError={() => setLogoError(true)}
+                  onError={() => {
+                    if (customLogoSrc && !customLogoError) {
+                      setCustomLogoError(true);
+                    } else {
+                      setLogoError(true);
+                    }
+                  }}
                 />
               ) : (
-                <div
-                  className="h-full w-full rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-extrabold text-xs"
-                  aria-hidden="true"
-                >
-                  <Building2 className="h-4 w-4" />
-                </div>
+                <Building2 className="h-4 w-4 text-emerald-700" aria-hidden="true" />
               )}
-            </div>
-
-            <div className="flex flex-col leading-tight min-w-0">
-              <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
-                <span className="font-extrabold text-slate-900 dark:text-white text-xs sm:text-sm tracking-tight truncate" title={schoolTitle}>
-                  {schoolTitle}
-                </span>
-                <ShieldCheck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-              </div>
-              <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 tracking-wider uppercase mt-0.5 truncate hidden sm:block">
-                {activeTenant?.schoolCode ? `${activeTenant.schoolCode} • 21st Century Skills` : '21st Century Skills'}
-              </span>
-            </div>
+            </span>
+            <span
+              className="font-bold text-slate-900 dark:text-white text-sm tracking-tight truncate"
+              title={schoolTitle}
+            >
+              {schoolTitle}
+            </span>
           </button>
+
+          {/* Desktop clean page title (zero duplicate logo or slogan filler) */}
+          <h2 className="hidden lg:block text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white truncate min-w-0">
+            {pageTitle}
+          </h2>
         </div>
 
-        {/* Center Section: Responsive Command Palette Search Bar */}
-        <div className="hidden md:flex items-center justify-center flex-1 min-w-0 md:max-w-[230px] lg:max-w-[300px] xl:max-w-sm 2xl:max-w-md mx-1 xl:mx-2 overflow-hidden">
+        {/* Right: Unified 36px control baseline */}
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          {/* Desktop Command Search */}
           <button
             type="button"
+            data-compact="true"
             onClick={onOpenCommandPalette}
             aria-haspopup="dialog"
             aria-keyshortcuts="Control+K Meta+K"
-            aria-label="Search students, pages, or commands"
-            className="w-full h-11 min-h-[44px] flex items-center justify-between gap-2 bg-slate-50 hover:bg-slate-100/80 dark:bg-slate-900/90 dark:hover:bg-slate-900 border border-slate-200/90 dark:border-slate-800 text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-xl px-3 text-xs transition-all shadow-sm group min-w-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            aria-label="Search"
+            className="hidden md:flex w-[190px] lg:w-[220px] xl:w-[260px] h-9 items-center justify-between gap-2 bg-slate-100/80 hover:bg-slate-100 dark:bg-white/[0.05] dark:hover:bg-white/[0.09] border border-slate-200/80 dark:border-white/[0.08] text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-lg px-2.5 text-xs transition-colors min-w-0 me-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70"
           >
-            <div className="flex items-center gap-2 min-w-0">
-              <Search className="w-3.5 h-3.5 text-slate-400 group-hover:text-indigo-500 transition-colors shrink-0" aria-hidden="true" />
-              <span className="font-medium text-xs truncate">Search students, pages...</span>
-            </div>
-            <kbd className="inline-flex items-center font-mono text-[10px] font-bold bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 shadow-sm shrink-0">
+            <span className="flex items-center gap-2 min-w-0">
+              <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+              <span className="font-medium truncate">Search...</span>
+            </span>
+            <kbd className="inline-flex items-center font-mono text-[10px] font-semibold bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 px-1.5 py-0.5 rounded border border-slate-200 dark:border-white/10 shrink-0">
               {isApplePlatform ? '⌘K' : 'Ctrl K'}
             </kbd>
           </button>
-        </div>
 
-        {/* Right Section: Search, Cloud Sync Status, Updates, System Actions & User Profile */}
-        <div className="flex items-center gap-1 sm:gap-1.5 md:gap-2 shrink-0">
-
-          {/* Mobile Command Palette Search Trigger */}
+          {/* Mobile Search Icon */}
           <button
             type="button"
             data-compact="true"
             onClick={onOpenCommandPalette}
             aria-haspopup="dialog"
             aria-keyshortcuts="Control+K Meta+K"
-            className="md:hidden min-h-[44px] min-w-[44px] h-11 px-2.5 min-[380px]:px-3 rounded-xl inline-flex items-center justify-center gap-1.5 bg-slate-50 hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800 border border-slate-200/90 dark:border-slate-800 text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-            title="Search records & pages"
-            aria-label="Search records and pages"
+            className={cn(iconBtnClass, 'md:hidden')}
+            title="Search"
+            aria-label="Search"
           >
-            <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span className="hidden min-[380px]:inline text-xs font-semibold">Search</span>
+            <Search className="h-[18px] w-[18px]" aria-hidden="true" />
           </button>
 
-          {/* Live Supabase Cloud Status Pill (compact icon+dot on <xl, full pill on xl+) */}
+          {/* Minimal Live Sync Status Pill (no vendor jargon) */}
           <button
             type="button"
             data-compact="true"
-            onClick={async () => {
-              if (!isSupabaseConfigured()) {
-                toast.error('Supabase URL/Key not configured in .env.');
-                return;
-              }
-              await reactiveStore.initSupabaseCloudSync(true);
-              toast.success('Synced live with Supabase Cloud Database!');
-            }}
+            disabled={isSyncing}
+            onClick={() => void handleManualSync()}
+            title={isCloudLive ? 'Online — click to sync' : 'Offline'}
+            aria-label={isCloudLive ? 'Online — sync now' : 'Offline'}
             className={cn(
-              'relative flex h-11 min-w-[44px] sm:h-9 sm:min-w-[36px] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] [@media(pointer:coarse)]:h-11 px-2.5 xl:px-3 rounded-xl border text-[10px] font-bold uppercase tracking-wider items-center justify-center gap-1.5 shrink-0 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500',
-              isOnline && isSupabaseConfigured()
-                ? 'bg-emerald-50/80 text-emerald-700 border-emerald-200/80 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-800/60'
-                : 'bg-amber-50/80 text-amber-700 border-amber-200/80 dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-800/60'
+              'h-11 min-w-[44px] sm:h-9 sm:min-w-[36px] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] [@media(pointer:coarse)]:h-11 px-2 sm:px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center justify-center gap-1.5 shrink-0 transition-colors disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70',
+              isCloudLive
+                ? 'bg-emerald-50/70 text-emerald-700 border-emerald-200/70 hover:bg-emerald-100/70 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/20 dark:hover:bg-emerald-500/15'
+                : 'bg-amber-50/80 text-amber-700 border-amber-200/80 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/20'
             )}
-            title={
-              isOnline && isSupabaseConfigured()
-                ? 'Connected to Supabase Online Database — Click to Sync Now'
-                : 'Offline Mode (Changes queued for Supabase sync)'
-            }
-            aria-label={isOnline && isSupabaseConfigured() ? 'Supabase Online — Sync Now' : 'Offline Mode'}
           >
-            {isOnline && isSupabaseConfigured() ? (
-              <Cloud className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            {isCloudLive ? (
+              <span
+                className={cn(
+                  'h-2 w-2 rounded-full bg-emerald-500 shrink-0',
+                  isSyncing && 'animate-pulse'
+                )}
+                aria-hidden="true"
+              />
             ) : (
-              <CloudOff className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+              <CloudOff className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
             )}
-            <span
-              className={cn(
-                'xl:hidden w-1.5 h-1.5 rounded-full shrink-0',
-                isOnline && isSupabaseConfigured() ? 'bg-emerald-500' : 'bg-amber-500'
-              )}
-              aria-hidden="true"
-            />
-            <span className="hidden xl:inline">{isOnline && isSupabaseConfigured() ? 'Supabase Online' : 'Offline'}</span>
+            <span className="hidden xl:inline">{isCloudLive ? (isSyncing ? 'Syncing' : 'Online') : 'Offline'}</span>
           </button>
 
-          {/* OTA App Update Check Button (desktop/tablet) */}
+          {/* Updates */}
           <button
             type="button"
             data-compact="true"
             onClick={handleOpenUpdater}
-            className="hidden sm:flex relative h-11 w-11 sm:h-9 sm:w-9 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 rounded-xl items-center justify-center text-slate-600 hover:text-indigo-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-emerald-400 dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            className={cn(iconBtnClass, 'hidden sm:flex')}
             title={
               updateAvailable
-                ? `Update available! (Current: v${CURRENT_APP_VERSION} • ${runtimePlatform})`
-                : `Check App Updates (v${CURRENT_APP_VERSION} • ${runtimePlatform})`
+                ? `Update available (v${CURRENT_APP_VERSION})`
+                : `v${CURRENT_APP_VERSION} • ${runtimePlatform}`
             }
-            aria-label="Check for App Updates"
+            aria-label="Check updates"
           >
-            <ArrowUpCircle className="h-4 w-4" />
+            <ArrowUpCircle className="h-[18px] w-[18px]" />
             {updateAvailable && (
               <span
                 className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-950"
@@ -267,75 +318,74 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
             )}
           </button>
 
-          {/* Theme Switcher (sm+; mobile uses Sidebar quick toggle) */}
+          {/* Theme Toggle */}
           <button
             type="button"
             data-compact="true"
             onClick={() => setTheme(currentTheme === 'dark' ? 'light' : 'dark')}
-            className="hidden sm:flex h-11 w-11 sm:h-9 sm:w-9 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 rounded-xl items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-            title={currentTheme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-            aria-label={currentTheme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            className={cn(iconBtnClass, 'hidden sm:flex')}
+            title={currentTheme === 'dark' ? 'Light mode' : 'Dark mode'}
+            aria-label={currentTheme === 'dark' ? 'Light mode' : 'Dark mode'}
           >
             {currentTheme === 'dark' ? (
-              <Sun className="h-4 w-4 text-amber-400 transition-transform hover:rotate-45" />
+              <Sun className="h-[18px] w-[18px] text-amber-400" />
             ) : (
-              <Moon className="h-4 w-4 transition-transform hover:-rotate-12" />
+              <Moon className="h-[18px] w-[18px]" />
             )}
           </button>
 
-          {/* Notifications Center */}
+          {/* Notifications */}
           <div className="shrink-0">
             <NotificationCenter />
           </div>
 
-          {/* Subtle Vertical Divider */}
-          <div className="h-6 w-[1px] bg-slate-200 dark:bg-slate-800 mx-0.5 sm:mx-1 hidden sm:block shrink-0" />
+          <div className="hidden sm:block h-5 w-px bg-slate-200 dark:bg-white/10 mx-1 shrink-0" />
 
-          {/* User Profile Section with zero edge-clipping */}
-          <div className="flex items-center gap-1.5 sm:gap-2 pl-0 sm:pl-1 shrink-0 min-w-0">
-            <div className="hidden xl:flex flex-col items-end leading-tight max-w-[140px] 2xl:max-w-[180px] min-w-0">
-              <span className="text-xs font-bold text-slate-900 dark:text-white truncate block w-full text-right" title={user?.name || 'User'}>
-                {user?.name || 'Institutional Admin'}
+          {/* Clean Profile Trigger (Name + subtle Role + circular avatar) */}
+          <button
+            type="button"
+            data-compact="true"
+            onClick={() => navigate(settingsPath)}
+            title={`${user?.name || 'User'} • ${roleLabel}`}
+            aria-label="Account settings"
+            className="flex items-center gap-2.5 h-11 sm:h-9 px-1 sm:px-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-white/[0.06] transition-colors shrink-0 min-w-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70"
+          >
+            <div className="hidden xl:flex flex-col items-end leading-none max-w-[140px] min-w-0">
+              <span className="text-[12.5px] font-semibold text-slate-900 dark:text-white truncate w-full text-right">
+                {user?.name || 'Admin'}
               </span>
-              <span className={cn('text-[10px] font-extrabold uppercase px-1.5 py-0.5 rounded-md border mt-0.5 tracking-wider inline-block', badgeClass)}>
-                {isSuperAdminImpersonating ? 'SuperAdmin • Admin' : formatRoleLabel(user?.role || 'admin')}
+              <span className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400 mt-1 truncate">
+                {roleLabel}
               </span>
             </div>
-
-            {/* Clickable Avatar Button -> Profile / Settings */}
-            <button
-              type="button"
-              data-compact="true"
-              onClick={() => navigate(settingsPath)}
-              className="flex h-11 w-11 sm:h-9 sm:w-9 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 rounded-xl bg-gradient-to-tr from-indigo-600 to-blue-600 text-white font-extrabold text-xs items-center justify-center shadow-sm ring-1 ring-white dark:ring-slate-900 shrink-0 overflow-hidden hover:ring-indigo-400 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-              title={`${user?.name || 'User'} (${formatRoleLabel(user?.role)}) — Open Settings`}
-              aria-label="Open profile and account settings"
-            >
-              {user?.profilePic && !avatarError ? (
+            <span className="flex h-8 w-8 rounded-full bg-slate-900 dark:bg-emerald-600 text-white font-bold text-xs items-center justify-center ring-1 ring-slate-200 dark:ring-white/15 shrink-0 overflow-hidden">
+              {avatarSrc && !avatarError ? (
                 <img
-                  src={user.profilePic}
-                  alt={user?.name || 'User Avatar'}
+                  src={avatarSrc}
+                  alt={user?.name || 'Avatar'}
                   onError={() => setAvatarError(true)}
                   className="h-full w-full object-cover"
                 />
               ) : (
                 user?.name?.charAt(0)?.toUpperCase() || 'A'
               )}
-            </button>
+            </span>
+          </button>
 
-            {/* Clean Logout Trigger (sm+; mobile uses Sidebar quick logout to prevent accidental tap next to Bell) */}
-            <button
-              type="button"
-              data-compact="true"
-              onClick={handleLogout}
-              className="hidden sm:flex h-11 w-11 sm:h-9 sm:w-9 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 rounded-xl items-center justify-center text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:text-slate-400 dark:hover:text-rose-400 dark:hover:bg-rose-950/40 transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
-              title="Logout"
-              aria-label="Logout"
-            >
-              <LogOut className="h-4 w-4" />
-            </button>
-          </div>
-
+          {/* Logout */}
+          <button
+            type="button"
+            data-compact="true"
+            onClick={handleLogout}
+            className={cn(
+              iconBtnClass,
+              'hidden sm:flex hover:text-rose-600 hover:bg-rose-50 dark:hover:text-rose-400 dark:hover:bg-rose-500/10'
+            )}
+            title="Sign out"
+            aria-label="Sign out"
+          >
+            <LogOut className="h-[17px] w-[17px]" />
+          </button>
         </div>
       </div>
     </header>

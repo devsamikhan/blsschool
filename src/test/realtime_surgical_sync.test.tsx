@@ -33,13 +33,24 @@ const mockAccountant: User = {
   createdAt: '2026-01-01T00:00:00.000Z',
 };
 
+const mockActiveTenant = {
+  id: DEFAULT_TENANT_ID,
+  schoolName: 'BLS Esakhel Campus',
+  metadata: {
+    financeLaunch: {
+      launchStartDate: '2026-01-01',
+      startMonth: 1,
+      startYear: 2026,
+      annualCharges: { enabled: false, collectionMonth: null, collectionYear: 2026 },
+      otherCharges: { enabled: false, collectionMonth: null, collectionYear: 2026, label: 'Other Charges' },
+    },
+  },
+};
+
 vi.mock('@/contexts/AuthContext/AuthContext', () => ({
   useAuth: () => ({
     user: mockAccountant,
-    activeTenant: {
-      id: DEFAULT_TENANT_ID,
-      schoolName: 'BLS Esakhel Campus',
-    },
+    activeTenant: mockActiveTenant,
     isAuthenticated: true,
     login: vi.fn(),
     logout: vi.fn(),

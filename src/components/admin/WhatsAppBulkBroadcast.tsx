@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect, useRef } from 'react';
+import React, { useMemo, useState, useEffect, useRef, useCallback } from 'react';
 import { Button } from '@/components/ui/button';
 import {
   MessageSquare,
@@ -10,13 +10,18 @@ import {
   RotateCcw,
   Users,
   Info,
+  AlertTriangle,
+  Search,
+  ChevronRight,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Class, User } from '@/types';
-import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
+import { useAuth } from '@/contexts/AuthContext/AuthContext';
+import { formatPkPhone } from '@/lib/phoneUtils';
 import {
   getWhatsAppActionLabel,
   isDesktopWhatsAppPlatform,
+  normalizeWhatsAppPhone,
   openWhatsApp,
 } from '@/lib/whatsapp';
 
@@ -29,20 +34,39 @@ interface WhatsAppRecipient {
   classNames: string[];
 }
 
-const EVENT_TEMPLATES = [
-  {
-    label: 'School Event',
-    text: 'Assalam-o-Alaikum {parentName},\n\nYou are cordially invited to our School Event tomorrow at BLS School.\nStudent: {studentName} ({className})\nTiming: 9:00 AM\n\nRegards,\nBLS Administration',
-  },
-  {
-    label: 'PTM Notice',
-    text: 'Assalam-o-Alaikum {parentName},\n\nParent-Teacher Meeting (PTM) is scheduled for {studentName} ({className}). Your presence is requested.\n\nRegards,\nBLS Administration',
-  },
-  {
-    label: 'Holiday Notice',
-    text: 'Assalam-o-Alaikum {parentName},\n\nPlease note that BLS School will remain closed tomorrow. Regular classes will resume as scheduled.\n\nRegards,\nBLS Administration',
-  },
-];
+const UNEDITED_PLACEHOLDER_RE = /\[write your event or notice details here\]/i;
+const QUEUE_INTERVAL_MS = 3500;
+
+function pickFirstValidPhone(candidates: Array<string | undefined | null>): {
+  raw: string;
+  waDigits: string;
+} | null {
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const waDigits = normalizeWhatsAppPhone(candidate);
+    if (waDigits) {
+      return { raw: candidate, waDigits };
+    }
+  }
+  return null;
+}
+
+function buildTemplates(schoolName: string) {
+  return [
+    {
+      label: 'School Event',
+      text: `Assalam-o-Alaikum {parentName},\n\nYou are cordially invited to our School Event tomorrow at ${schoolName}.\nStudent: {studentName} ({className})\nTiming: 9:00 AM\n\nRegards,\n${schoolName} Administration`,
+    },
+    {
+      label: 'PTM Notice',
+      text: `Assalam-o-Alaikum {parentName},\n\nParent-Teacher Meeting (PTM) is scheduled for {studentName} ({className}). Your presence is requested.\n\nRegards,\n${schoolName} Administration`,
+    },
+    {
+      label: 'Holiday Notice',
+      text: `Assalam-o-Alaikum {parentName},\n\nPlease note that ${schoolName} will remain closed tomorrow. Regular classes will resume as scheduled.\n\nRegards,\n${schoolName} Administration`,
+    },
+  ];
+}
 
 interface WhatsAppBulkBroadcastProps {
   students: User[];
@@ -55,14 +79,31 @@ export function WhatsAppBulkBroadcast({
   allUsers,
   classes,
 }: WhatsAppBulkBroadcastProps) {
+  const { activeTenant } = useAuth();
+  const schoolName = activeTenant?.schoolName?.trim() || 'BLS School';
+  const templates = useMemo(() => buildTemplates(schoolName), [schoolName]);
+
   const [selectedClassId, setSelectedClassId] = useState<string>('all');
+  const [recipientQuery, setRecipientQuery] = useState('');
   const [messageText, setMessageText] = useState(
-    'Assalam-o-Alaikum {parentName},\n\nImportant announcement from BLS School regarding {studentName} ({className}):\n\n[Write your event or notice details here]\n\nRegards,\nBLS Administration'
+    `Assalam-o-Alaikum {parentName},\n\nImportant announcement from ${schoolName} regarding {studentName} ({className}):\n\n[Write your event or notice details here]\n\nRegards,\n${schoolName} Administration`
   );
   const [sentKeys, setSentKeys] = useState<Record<string, boolean>>({});
+  const [failedKeys, setFailedKeys] = useState<Record<string, string>>({});
   const [isAutoQueueRunning, setIsAutoQueueRunning] = useState(false);
   const [currentIndex, setCurrentIndex] = useState(0);
+
   const timerRef = useRef<number | null>(null);
+  const queueRunningRef = useRef(false);
+  const consecutiveFailuresRef = useRef(0);
+  const sentKeysRef = useRef<Record<string, boolean>>({});
+  const messageRef = useRef(messageText);
+  const recipientsRef = useRef<WhatsAppRecipient[]>([]);
+  const schoolNameRef = useRef(schoolName);
+
+  sentKeysRef.current = sentKeys;
+  messageRef.current = messageText;
+  schoolNameRef.current = schoolName;
 
   const classMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -72,21 +113,45 @@ export function WhatsAppBulkBroadcast({
     return map;
   }, [classes]);
 
-  const recipients = useMemo<WhatsAppRecipient[]>(() => {
+  const { recipients, skippedInvalidCount } = useMemo(() => {
     const byPhone = new Map<string, WhatsAppRecipient>();
+    const activeParentByStudentId = new Map<string, User>();
+
+    for (const u of allUsers) {
+      if (u.role !== 'parent' || u.status !== 'active' || u.isArchived) continue;
+      if (Array.isArray(u.studentIds)) {
+        for (const sid of u.studentIds) {
+          if (sid && !activeParentByStudentId.has(sid)) {
+            activeParentByStudentId.set(sid, u);
+          }
+        }
+      }
+    }
 
     const filteredStudents =
       selectedClassId === 'all'
-        ? students
-        : students.filter((s) => s.classId === selectedClassId);
+        ? students.filter((s) => !s.isArchived)
+        : students.filter((s) => !s.isArchived && s.classId === selectedClassId);
+
+    let invalidCount = 0;
 
     for (const stu of filteredStudents) {
-      const rawPhone = stu.whatsappPhone || stu.phone || '';
-      const waDigits = normalizeWaDigits(rawPhone);
-      if (!waDigits) continue;
+      const linkedParent = activeParentByStudentId.get(stu.id);
+      const validPhone = pickFirstValidPhone([
+        stu.whatsappPhone,
+        stu.phone,
+        linkedParent?.whatsappPhone,
+        linkedParent?.phone,
+      ]);
+      if (!validPhone) {
+        invalidCount += 1;
+        continue;
+      }
 
-      const clsName = (stu.classId && classMap.get(stu.classId)) || 'School';
-      const existing = byPhone.get(waDigits);
+      const clsName = (stu.classId && classMap.get(stu.classId)) || schoolName;
+      const preferredParentName =
+        stu.fatherName?.trim() || linkedParent?.name?.trim() || 'Respected Parent';
+      const existing = byPhone.get(validPhone.waDigits);
       if (existing) {
         if (!existing.studentNames.includes(stu.name)) {
           existing.studentNames.push(stu.name);
@@ -94,12 +159,15 @@ export function WhatsAppBulkBroadcast({
         if (!existing.classNames.includes(clsName)) {
           existing.classNames.push(clsName);
         }
+        if (existing.parentName === 'Respected Parent' && preferredParentName !== 'Respected Parent') {
+          existing.parentName = preferredParentName;
+        }
       } else {
-        byPhone.set(waDigits, {
-          key: waDigits,
-          phoneDisplay: formatPkPhone(rawPhone),
-          waDigits,
-          parentName: stu.fatherName || 'Respected Parent',
+        byPhone.set(validPhone.waDigits, {
+          key: validPhone.waDigits,
+          phoneDisplay: formatPkPhone(validPhone.raw),
+          waDigits: validPhone.waDigits,
+          parentName: preferredParentName,
           studentNames: [stu.name],
           classNames: [clsName],
         });
@@ -108,92 +176,215 @@ export function WhatsAppBulkBroadcast({
 
     if (selectedClassId === 'all') {
       for (const u of allUsers) {
-        if (u.role !== 'parent' || u.status !== 'active') continue;
-        const rawPhone = u.whatsappPhone || u.phone || '';
-        const waDigits = normalizeWaDigits(rawPhone);
-        if (!waDigits || byPhone.has(waDigits)) continue;
-        byPhone.set(waDigits, {
-          key: waDigits,
-          phoneDisplay: formatPkPhone(rawPhone),
-          waDigits,
-          parentName: u.name || 'Respected Parent',
+        if (u.role !== 'parent' || u.status !== 'active' || u.isArchived) continue;
+        const validPhone = pickFirstValidPhone([u.whatsappPhone, u.phone]);
+        if (!validPhone) {
+          invalidCount += 1;
+          continue;
+        }
+        if (byPhone.has(validPhone.waDigits)) continue;
+        byPhone.set(validPhone.waDigits, {
+          key: validPhone.waDigits,
+          phoneDisplay: formatPkPhone(validPhone.raw),
+          waDigits: validPhone.waDigits,
+          parentName: u.name?.trim() || 'Respected Parent',
           studentNames: ['Your Child'],
-          classNames: ['BLS School'],
+          classNames: [schoolName],
         });
       }
     }
 
-    return Array.from(byPhone.values());
-  }, [students, allUsers, selectedClassId, classMap]);
+    return {
+      recipients: Array.from(byPhone.values()),
+      skippedInvalidCount: invalidCount,
+    };
+  }, [students, allUsers, selectedClassId, classMap, schoolName]);
 
-  const buildPersonalizedMessage = (rec: WhatsAppRecipient): string => {
-    return messageText
-      .replace(/\{parentName\}/gi, rec.parentName)
-      .replace(/\{studentName\}/gi, rec.studentNames.join(', '))
-      .replace(/\{className\}/gi, rec.classNames.join(', '));
-  };
+  recipientsRef.current = recipients;
 
-  const openRecipientWhatsApp = (rec: WhatsAppRecipient) => {
-    if (!messageText.trim()) {
+  const visibleRecipients = useMemo(() => {
+    const q = recipientQuery.trim().toLowerCase();
+    if (!q) return recipients;
+    return recipients.filter(
+      (r) =>
+        r.parentName.toLowerCase().includes(q) ||
+        r.waDigits.includes(q.replace(/\D/g, '') || '__nomatch__') ||
+        r.phoneDisplay.toLowerCase().includes(q) ||
+        r.studentNames.some((n) => n.toLowerCase().includes(q)) ||
+        r.classNames.some((c) => c.toLowerCase().includes(q))
+    );
+  }, [recipients, recipientQuery]);
+
+  const buildPersonalizedMessage = useCallback(
+    (rec: WhatsAppRecipient, template: string = messageRef.current): string => {
+      return template
+        .replace(/\{parentName\}/gi, rec.parentName)
+        .replace(/\{studentName\}/gi, rec.studentNames.join(', '))
+        .replace(/\{className\}/gi, rec.classNames.join(', '));
+    },
+    []
+  );
+
+  const validateMessageBeforeSend = useCallback((): boolean => {
+    const text = messageRef.current.trim();
+    if (!text) {
       toast.error('Please write a message first.');
-      return;
+      return false;
     }
-    const personalized = buildPersonalizedMessage(rec);
-    void openWhatsApp({
-      phone: rec.waDigits,
-      message: personalized,
-      recipientName: rec.parentName,
-      requirePhone: true,
-    });
-    setSentKeys((prev) => ({ ...prev, [rec.key]: true }));
-  };
+    if (UNEDITED_PLACEHOLDER_RE.test(text)) {
+      toast.warning(
+        'Please replace "[Write your event or notice details here]" with your actual notice before sending.'
+      );
+      return false;
+    }
+    return true;
+  }, []);
+
+  const stopQueue = useCallback(() => {
+    queueRunningRef.current = false;
+    setIsAutoQueueRunning(false);
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
-    if (!isAutoQueueRunning) {
-      if (timerRef.current) {
-        window.clearInterval(timerRef.current);
-        timerRef.current = null;
+    return () => {
+      stopQueue();
+    };
+  }, [stopQueue]);
+
+  const launchRecipientWhatsApp = useCallback(
+    async (rec: WhatsAppRecipient, opts?: { silent?: boolean }) => {
+      const personalized = buildPersonalizedMessage(rec, messageRef.current);
+      const res = await openWhatsApp({
+        phone: rec.waDigits,
+        message: personalized,
+        recipientName: rec.parentName,
+        requirePhone: true,
+        silent: opts?.silent,
+      });
+
+      if (res.opened) {
+        setSentKeys((prev) => (prev[rec.key] ? prev : { ...prev, [rec.key]: true }));
+        setFailedKeys((prev) => {
+          if (!(rec.key in prev)) return prev;
+          const next = { ...prev };
+          delete next[rec.key];
+          return next;
+        });
+      } else {
+        setFailedKeys((prev) => ({
+          ...prev,
+          [rec.key]: res.reason || 'open_failed',
+        }));
       }
-      return;
-    }
+      return res;
+    },
+    [buildPersonalizedMessage]
+  );
 
-    if (recipients.length === 0) {
-      setIsAutoQueueRunning(false);
-      return;
+  const findNextUnsentIndex = useCallback((startIdx: number): number => {
+    const list = recipientsRef.current;
+    const sent = sentKeysRef.current;
+    for (let i = Math.max(0, startIdx); i < list.length; i += 1) {
+      if (!sent[list[i].key]) return i;
     }
+    return list.length;
+  }, []);
 
-    const launchAt = (idx: number) => {
-      if (idx >= recipients.length) {
-        setIsAutoQueueRunning(false);
-        toast.success(`All ${recipients.length} parent WhatsApp links launched!`);
+  const scheduleQueueStep = useCallback(
+    (idx: number) => {
+      if (!queueRunningRef.current) return;
+      const list = recipientsRef.current;
+      const nextIdx = findNextUnsentIndex(idx);
+
+      if (nextIdx >= list.length) {
+        stopQueue();
+        setCurrentIndex(list.length);
+        toast.success(`All ${list.length} parent WhatsApp chats launched!`);
         return;
       }
-      openRecipientWhatsApp(recipients[idx]);
-      setCurrentIndex(idx + 1);
-    };
 
-    // Launch first immediately, then every 3.5 seconds so popup blockers & WhatsApp Web stay smooth
-    launchAt(currentIndex);
-    timerRef.current = window.setInterval(() => {
-      setCurrentIndex((prevIdx) => {
-        if (prevIdx >= recipients.length) {
-          setIsAutoQueueRunning(false);
-          toast.success(`All ${recipients.length} parent WhatsApp links launched!`);
-          return prevIdx;
+      const rec = list[nextIdx];
+      setCurrentIndex(nextIdx + 1);
+
+      void (async () => {
+        const res = await launchRecipientWhatsApp(rec);
+        if (!queueRunningRef.current) return;
+
+        if (!res.opened) {
+          consecutiveFailuresRef.current += 1;
+          if (res.reason === 'popup_blocked') {
+            stopQueue();
+            setCurrentIndex(nextIdx);
+            toast.warning(
+              'Queue paused because the browser blocked pop-ups. Allow pop-ups or use "Open Next" (1-click per parent).'
+            );
+            return;
+          }
+          if (consecutiveFailuresRef.current >= 2) {
+            stopQueue();
+            setCurrentIndex(nextIdx);
+            toast.error(
+              'Queue paused after repeated launch failures. Check your WhatsApp app/browser and resume.'
+            );
+            return;
+          }
+        } else {
+          consecutiveFailuresRef.current = 0;
         }
-        openRecipientWhatsApp(recipients[prevIdx]);
-        return prevIdx + 1;
-      });
-    }, 3500);
 
-    return () => {
-      if (timerRef.current) {
-        window.clearInterval(timerRef.current);
-        timerRef.current = null;
-      }
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAutoQueueRunning]);
+        if (nextIdx + 1 >= list.length) {
+          stopQueue();
+          toast.success(`Finished launching ${list.length} parent WhatsApp chats!`);
+          return;
+        }
+
+        timerRef.current = window.setTimeout(() => {
+          scheduleQueueStep(nextIdx + 1);
+        }, QUEUE_INTERVAL_MS);
+      })();
+    },
+    [findNextUnsentIndex, launchRecipientWhatsApp, stopQueue]
+  );
+
+  const handleStartQueue = () => {
+    if (!validateMessageBeforeSend()) return;
+    if (recipients.length === 0) {
+      toast.error('No valid WhatsApp numbers found.');
+      return;
+    }
+    const startIdx = findNextUnsentIndex(currentIndex >= recipients.length ? 0 : currentIndex);
+    if (startIdx >= recipients.length) {
+      toast.info('All parents in this list are already marked opened. Click Reset to send again.');
+      return;
+    }
+    consecutiveFailuresRef.current = 0;
+    queueRunningRef.current = true;
+    setIsAutoQueueRunning(true);
+    scheduleQueueStep(startIdx);
+  };
+
+  const handleOpenNextSingle = async () => {
+    if (!validateMessageBeforeSend()) return;
+    const nextIdx = findNextUnsentIndex(currentIndex >= recipients.length ? 0 : currentIndex);
+    if (nextIdx >= recipients.length) {
+      toast.info('All parents in this list have been opened.');
+      return;
+    }
+    const rec = recipients[nextIdx];
+    const res = await launchRecipientWhatsApp(rec);
+    if (res.opened) {
+      setCurrentIndex(nextIdx + 1);
+    }
+  };
+
+  const handleSingleSend = async (rec: WhatsAppRecipient) => {
+    if (!validateMessageBeforeSend()) return;
+    await launchRecipientWhatsApp(rec);
+  };
 
   const handleCopyAllNumbers = async () => {
     if (recipients.length === 0) {
@@ -203,58 +394,90 @@ export function WhatsAppBulkBroadcast({
     const text = recipients.map((r) => `+${r.waDigits}`).join('\n');
     try {
       await navigator.clipboard.writeText(text);
-      toast.success(`Copied ${recipients.length} WhatsApp numbers to clipboard.`);
+      toast.success(`Copied ${recipients.length} valid WhatsApp numbers.`);
+    } catch {
+      toast.error('Clipboard permission denied.');
+    }
+  };
+
+  const handleCopyMessage = async () => {
+    const sample = recipients[0];
+    const preview = sample ? buildPersonalizedMessage(sample, messageText) : messageText;
+    try {
+      await navigator.clipboard.writeText(preview);
+      toast.success('Message text copied to clipboard.');
     } catch {
       toast.error('Clipboard permission denied.');
     }
   };
 
   const sentCount = recipients.filter((r) => sentKeys[r.key]).length;
+  const failedCount = recipients.filter((r) => Boolean(failedKeys[r.key]) && !sentKeys[r.key]).length;
+  const nextUnsentIdx = findNextUnsentIndex(currentIndex >= recipients.length ? 0 : currentIndex);
+  const nextRecipient = nextUnsentIdx < recipients.length ? recipients[nextUnsentIdx] : null;
+  const previewRecipient = recipients[0];
 
   return (
-    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 shadow-sm space-y-4">
+    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm space-y-4 min-w-0">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
           <div className="h-9 w-9 rounded-xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
             <MessageSquare className="h-5 w-5" />
           </div>
-          <div>
-            <h2 className="text-base font-extrabold text-slate-900 dark:text-white">
-              Parent WhatsApp Event &amp; Notice Broadcast
+          <div className="min-w-0">
+            <h2 className="text-base font-bold text-slate-900 dark:text-white truncate">
+              Parent WhatsApp Broadcast
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Write any custom message and send to all parents with WhatsApp numbers (deduplicated per family).
+              Deduplicated per family &middot; Opens in {isDesktopWhatsAppPlatform() ? 'WhatsApp Web' : 'WhatsApp App'}
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2 text-xs font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 px-3 py-1.5 rounded-xl border border-emerald-200/80 dark:border-emerald-800 shrink-0">
-          <Users className="h-3.5 w-3.5" />
-          <span>
-            {recipients.length} Parents Ready ({sentCount} Launched)
-          </span>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 text-xs font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 px-3 py-1.5 rounded-xl border border-emerald-200/80 dark:border-emerald-800 tabular-nums">
+            <Users className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              {recipients.length} Ready &middot; {sentCount} Opened
+            </span>
+          </div>
+          {failedCount > 0 && (
+            <div className="flex items-center gap-1 text-xs font-bold bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 px-2.5 py-1.5 rounded-xl border border-rose-200 dark:border-rose-800 tabular-nums">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span>{failedCount} Blocked</span>
+            </div>
+          )}
         </div>
       </div>
 
-      <div className="flex items-start gap-2 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 p-3 text-xs text-amber-900 dark:text-amber-200">
-        <Info className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
+      {skippedInvalidCount > 0 && (
+        <div className="flex items-start gap-2 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 p-3 text-xs text-amber-900 dark:text-amber-200">
+          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
+          <span>
+            <strong>{skippedInvalidCount}</strong> student/parent record(s) skipped because no valid 10–15 digit WhatsApp/mobile number was found. Update their phone numbers in Users to include them.
+          </span>
+        </div>
+      )}
+
+      <div className="flex items-start gap-2 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 p-3 text-xs text-slate-600 dark:text-slate-300">
+        <Info className="h-4 w-4 shrink-0 mt-0.5 text-slate-400" />
         <span>
-          Per WhatsApp policy, silent background bulk messaging is only available through the paid Meta WhatsApp Business API. Here, the <strong>1-Click Broadcast Queue</strong> opens each parent&apos;s personalized chat at 3.5-second intervals ({isDesktopWhatsAppPlatform() ? 'directly in WhatsApp Web in your default browser' : 'in your WhatsApp app / browser'}), or click <strong>Copy Numbers</strong> to paste into a WhatsApp Broadcast List on your phone.
+          Use <strong>Open Next</strong> for popup-blocker-proof 1-click sending (recommended in browsers), <strong>Auto Queue</strong> (3.5s gap — best in Desktop EXE / Android), or <strong>Copy Numbers</strong> for a WhatsApp Broadcast List.
         </span>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div className="lg:col-span-2 space-y-3">
+        <div className="lg:col-span-2 space-y-3 min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              Custom Message ({'{parentName}'}, {'{studentName}'}, {'{className}'})
+              Message ({'{parentName}'}, {'{studentName}'}, {'{className}'})
             </label>
             <div className="flex flex-wrap gap-1.5">
-              {EVENT_TEMPLATES.map((tpl) => (
+              {templates.map((tpl) => (
                 <button
                   key={tpl.label}
                   type="button"
                   onClick={() => setMessageText(tpl.text)}
-                  className="min-h-[44px] sm:min-h-[32px] px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors"
+                  className="min-h-[36px] sm:min-h-[32px] px-3 py-1 rounded-lg text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors"
                 >
                   {tpl.label}
                 </button>
@@ -270,13 +493,35 @@ export function WhatsAppBulkBroadcast({
             className="w-full rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-3 text-sm text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none"
           />
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          {previewRecipient && (
+            <div className="rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-800/60 p-3 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+                  Preview &middot; {previewRecipient.parentName} (+{previewRecipient.waDigits})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyMessage()}
+                  className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:underline inline-flex items-center gap-1"
+                >
+                  <Copy className="h-3 w-3" /> Copy text
+                </button>
+              </div>
+              <p className="text-xs text-slate-700 dark:text-slate-200 whitespace-pre-wrap break-words max-h-24 overflow-y-auto">
+                {buildPersonalizedMessage(previewRecipient, messageText)}
+              </p>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
             <select
               value={selectedClassId}
               onChange={(e) => {
                 setSelectedClassId(e.target.value);
                 setCurrentIndex(0);
-                setIsAutoQueueRunning(false);
+                setSentKeys({});
+                setFailedKeys({});
+                stopQueue();
               }}
               className="min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-900 dark:text-white"
             >
@@ -288,53 +533,66 @@ export function WhatsAppBulkBroadcast({
               ))}
             </select>
 
+            <Button
+              type="button"
+              disabled={!nextRecipient || !messageText.trim() || isAutoQueueRunning}
+              onClick={() => void handleOpenNextSingle()}
+              className="min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-1.5"
+            >
+              <ChevronRight className="h-4 w-4" />
+              <span>
+                {nextRecipient
+                  ? `Open Next (${sentCount + 1}/${recipients.length})`
+                  : 'All Opened'}
+              </span>
+            </Button>
+
             {!isAutoQueueRunning ? (
               <Button
                 type="button"
-                disabled={recipients.length === 0 || !messageText.trim()}
-                onClick={() => {
-                  if (currentIndex >= recipients.length) setCurrentIndex(0);
-                  setIsAutoQueueRunning(true);
-                }}
-                className="min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold gap-2"
+                variant="outline"
+                disabled={!nextRecipient || !messageText.trim()}
+                onClick={handleStartQueue}
+                className="min-h-[44px] rounded-xl text-xs font-bold gap-1.5"
               >
-                <Play className="h-4 w-4" />
+                <Play className="h-3.5 w-3.5" />
                 <span>
-                  {currentIndex > 0 && currentIndex < recipients.length
-                    ? `Resume Queue (${currentIndex}/${recipients.length})`
-                    : `Start 1-Click Broadcast (${recipients.length})`}
+                  {sentCount > 0 && nextRecipient
+                    ? `Resume Queue (${recipients.length - sentCount} left)`
+                    : `Auto Queue (${recipients.length})`}
                 </span>
               </Button>
             ) : (
               <Button
                 type="button"
                 variant="destructive"
-                onClick={() => setIsAutoQueueRunning(false)}
-                className="min-h-[44px] rounded-xl text-xs font-bold gap-2"
+                onClick={stopQueue}
+                className="min-h-[44px] rounded-xl text-xs font-bold gap-1.5"
               >
                 <Pause className="h-4 w-4" />
-                <span>Pause Queue ({currentIndex}/{recipients.length})</span>
+                <span>Pause ({sentCount}/{recipients.length})</span>
               </Button>
             )}
 
             <Button
               type="button"
               variant="outline"
-              onClick={handleCopyAllNumbers}
+              onClick={() => void handleCopyAllNumbers()}
               disabled={recipients.length === 0}
               className="min-h-[44px] rounded-xl text-xs font-semibold gap-1.5"
             >
               <Copy className="h-3.5 w-3.5" /> <span>Copy Numbers</span>
             </Button>
 
-            {sentCount > 0 && (
+            {(sentCount > 0 || failedCount > 0) && (
               <Button
                 type="button"
                 variant="ghost"
                 onClick={() => {
+                  stopQueue();
                   setSentKeys({});
+                  setFailedKeys({});
                   setCurrentIndex(0);
-                  setIsAutoQueueRunning(false);
                 }}
                 className="min-h-[44px] rounded-xl text-xs font-semibold gap-1"
               >
@@ -344,49 +602,72 @@ export function WhatsAppBulkBroadcast({
           </div>
         </div>
 
-        <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden flex flex-col max-h-72">
-          <div className="px-3 py-2 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-            Target Parents ({recipients.length})
+        <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden flex flex-col max-h-96 min-w-0">
+          <div className="p-2.5 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 space-y-2">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Target Parents ({visibleRecipients.length}
+              {recipientQuery.trim() ? ` / ${recipients.length}` : ''})
+            </div>
+            <div className="relative">
+              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={recipientQuery}
+                onChange={(e) => setRecipientQuery(e.target.value)}
+                placeholder="Search parent, child, phone..."
+                className="w-full h-9 pl-8 pr-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
           </div>
           <div className="divide-y divide-slate-100 dark:divide-slate-800 overflow-y-auto flex-1 min-h-0">
-            {recipients.length === 0 ? (
+            {visibleRecipients.length === 0 ? (
               <p className="p-4 text-xs text-slate-500 text-center">
-                No active parents/students with valid WhatsApp numbers in this selection.
+                {recipients.length === 0
+                  ? 'No active parents/students with valid WhatsApp numbers.'
+                  : 'No recipients match your search.'}
               </p>
             ) : (
-              recipients.map((rec) => (
-                <div
-                  key={rec.key}
-                  className="px-3 py-2 flex items-center justify-between gap-2 text-xs hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                >
-                  <div className="min-w-0">
-                    <div className="font-semibold text-slate-900 dark:text-white truncate">
-                      {rec.parentName}
-                    </div>
-                    <div className="text-[11px] text-slate-500 truncate">
-                      +{rec.waDigits} &bull; {rec.studentNames.join(', ')}
-                    </div>
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={sentKeys[rec.key] ? 'secondary' : 'outline'}
-                    onClick={() => openRecipientWhatsApp(rec)}
-                    title={getWhatsAppActionLabel('Send via')}
-                    className="min-h-[44px] h-auto py-2 px-3 text-[11px] font-semibold shrink-0 gap-1"
+              visibleRecipients.map((rec) => {
+                const isSent = Boolean(sentKeys[rec.key]);
+                const isFailed = Boolean(failedKeys[rec.key]) && !isSent;
+                return (
+                  <div
+                    key={rec.key}
+                    className="px-3 py-2 flex items-center justify-between gap-2 text-xs hover:bg-slate-50 dark:hover:bg-slate-800/40"
                   >
-                    {sentKeys[rec.key] ? (
-                      <>
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" /> Opened
-                      </>
-                    ) : (
-                      <>
-                        <Send className="h-3 w-3" /> Send
-                      </>
-                    )}
-                  </Button>
-                </div>
-              ))
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-900 dark:text-white truncate">
+                        {rec.parentName}
+                      </div>
+                      <div className="text-[11px] text-slate-500 truncate">
+                        +{rec.waDigits} &bull; {rec.studentNames.join(', ')}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={isSent ? 'secondary' : isFailed ? 'destructive' : 'outline'}
+                      onClick={() => void handleSingleSend(rec)}
+                      title={getWhatsAppActionLabel('Send via')}
+                      className="min-h-[40px] h-auto py-1.5 px-3 text-[11px] font-semibold shrink-0 gap-1"
+                    >
+                      {isSent ? (
+                        <>
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" /> Opened
+                        </>
+                      ) : isFailed ? (
+                        <>
+                          <AlertTriangle className="h-3.5 w-3.5" /> Retry
+                        </>
+                      ) : (
+                        <>
+                          <Send className="h-3 w-3" /> Send
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                );
+              })
             )}
           </div>
         </div>

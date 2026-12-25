@@ -25,6 +25,8 @@ import {
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { fetchAPI, getFeeRecordsByStudent, updateFeeRecord } from '@/lib/api';
+import { getFinanceLaunchConfig, isFeeRecordOnOrAfterLaunch } from '@/lib/finance/launchConfig';
+import { getActiveTenantId, getTenantRecordById } from '@/lib/saas/tenantManager';
 import { EVENTS, useEventListener } from '@/lib/events';
 import { reactiveStore } from '@/lib/reactiveStore';
 import { resolveStudentFatherName, resolveStudentRegNo } from '@/lib/studentIdentity';
@@ -186,10 +188,27 @@ async function syncRefundToOperationalFeeRecords(params: {
   reason: string;
   linkedReceiptNo?: string | null;
   linkedPaymentId?: string | null;
-}): Promise<{ matched: boolean; updatedCount: number }> {
+}): Promise<{
+  matched: boolean;
+  updatedCount: number;
+  reopenedInvoiceCount: number;
+  unmatchedRemainder: number;
+}> {
+  const safeRefundAmount = roundMoney(sanitizeMoney(params.refundAmount));
+  const launchCfg = getFinanceLaunchConfig(getTenantRecordById(getActiveTenantId()));
   const opFees = (await getFeeRecordsByStudent(params.studentId))
-    .filter((f) => !f.isDeleted);
-  if (opFees.length === 0) return { matched: false, updatedCount: 0 };
+    .filter((f) => !f.isDeleted && isFeeRecordOnOrAfterLaunch(f, launchCfg));
+  if (opFees.length === 0) {
+    return {
+      matched: false,
+      updatedCount: 0,
+      reopenedInvoiceCount: 0,
+      unmatchedRemainder: safeRefundAmount,
+    };
+  }
+
+  const feeById = new Map<string, FeeRecord>();
+  for (const f of opFees) feeById.set(f.id, f);
 
   const candidates: FeeRecord[] = [];
   const seen = new Set<string>();
@@ -212,7 +231,7 @@ async function syncRefundToOperationalFeeRecords(params: {
     }
   }
 
-  // Only fall back to unapplied Advance Wallet holding records when explicitly refunding from advance
+  // When refunding from advance: prefer unapplied advance records first, then applied advance records
   if (candidates.length === 0 && params.refundFromAdvance) {
     for (const f of opFees) {
       if (
@@ -222,19 +241,73 @@ async function syncRefundToOperationalFeeRecords(params: {
         addCandidate(f);
       }
     }
+    if (candidates.length === 0) {
+      for (const f of opFees) {
+        if (isAdvanceFeeRecord(f)) {
+          addCandidate(f);
+        }
+      }
+    }
   }
 
   // Safety: never deduct refunds from unrelated regular paid monthly tuition records
   if (candidates.length === 0) {
-    return { matched: false, updatedCount: 0 };
+    return {
+      matched: false,
+      updatedCount: 0,
+      reopenedInvoiceCount: 0,
+      unmatchedRemainder: safeRefundAmount,
+    };
   }
 
   const safeRefundDate = /^\d{4}-\d{2}-\d{2}/.test((params.refundDate || '').trim())
     ? `${params.refundDate.trim().slice(0, 10)}T12:00:00.000Z`
     : new Date().toISOString();
 
-  let remaining = roundMoney(sanitizeMoney(params.refundAmount));
+  const extractAppliedTargets = (rec: FeeRecord): FeeRecord[] => {
+    const targets: FeeRecord[] = [];
+    const tSeen = new Set<string>();
+    const addTarget = (inv: FeeRecord | undefined) => {
+      if (inv && inv.id !== rec.id && !isAdvanceFeeRecord(inv) && !tSeen.has(inv.id)) {
+        tSeen.add(inv.id);
+        targets.push(inv);
+      }
+    };
+
+    if (Array.isArray(rec.appliedToFeeIds)) {
+      for (const id of rec.appliedToFeeIds) {
+        addTarget(feeById.get(id));
+      }
+    }
+
+    const desc = rec.description || '';
+    const appliedTagMatches = desc.matchAll(/\[applied(?:\s+to)?\s+([^\]]+)\]/gi);
+    for (const m of appliedTagMatches) {
+      const refToken = (m[1] || '').trim();
+      if (!refToken) continue;
+      for (const f of opFees) {
+        if (f.id === rec.id || isAdvanceFeeRecord(f)) continue;
+        if (
+          (f.voucherNo && f.voucherNo.toLowerCase() === refToken.toLowerCase()) ||
+          f.id === refToken ||
+          (f.payments || []).some(
+            (p) =>
+              p.method === 'advance' &&
+              p.receiptNo &&
+              p.receiptNo.toLowerCase() === refToken.toLowerCase()
+          )
+        ) {
+          addTarget(f);
+        }
+      }
+    }
+    return targets;
+  };
+
+  let remaining = safeRefundAmount;
   let updatedCount = 0;
+  let reopenedInvoiceCount = 0;
+
   for (const target of candidates) {
     if (remaining <= 0.005) break;
     const currentPaid = roundMoney(resolveReceivedAmount(target));
@@ -261,6 +334,70 @@ async function syncRefundToOperationalFeeRecords(params: {
     const refundTag = `[Refund ${params.refundNo} (${params.refundDate}): -Rs. ${deduct.toLocaleString()} (${params.reason})]`;
     const nextDesc = target.description ? `${target.description} ${refundTag}` : refundTag;
 
+    // If this record (advance or invoice) was already applied to another invoice(s),
+    // reopen the target invoice(s) by reversing the applied advance credit so no month stays free!
+    const appliedTargets = extractAppliedTargets(target);
+    if (appliedTargets.length > 0) {
+      let remToReopen = deduct;
+      for (const inv of appliedTargets) {
+        if (remToReopen <= 0.005) break;
+        const invPayments = Array.isArray(inv.payments)
+          ? inv.payments.map((p) => ({ ...p }))
+          : [];
+        const netAdvanceCreditOnInv = roundMoney(
+          Math.max(
+            0,
+            invPayments.reduce(
+              (sum, p) => (p.method === 'advance' ? sum + (Number(p.amount) || 0) : sum),
+              0
+            )
+          )
+        );
+        const reopenAmt = roundMoney(
+          Math.min(remToReopen, netAdvanceCreditOnInv > 0 ? netAdvanceCreditOnInv : resolveReceivedAmount(inv))
+        );
+        if (reopenAmt <= 0.005) continue;
+
+        const reversalEntry = {
+          id: `ref_adv_rev_${Date.now()}_${reopenedInvoiceCount}_${Math.random().toString(36).slice(2, 6)}`,
+          amount: -reopenAmt,
+          date: safeRefundDate,
+          method: 'advance' as const,
+          receiptNo: params.refundNo,
+          receivedBy: params.approvedBy || 'Accountant',
+        };
+        const updatedInvPayments = [...invPayments, reversalEntry];
+        const nextInvPaid = roundMoney(
+          resolveReceivedAmount({ ...inv, payments: updatedInvPayments })
+        );
+        const invTotal = roundMoney(sanitizeMoney(inv.totalFee));
+        const nextInvBalance = roundMoney(Math.max(0, invTotal - nextInvPaid));
+        const nextInvStatus: FeeRecord['status'] =
+          nextInvBalance <= 0.005 ? 'paid' : nextInvPaid > 0.005 ? 'partial' : 'pending';
+        const reopenTag = `[Advance Reversed by Refund ${params.refundNo}: -Rs. ${reopenAmt.toLocaleString()} — invoice reopened]`;
+        const nextInvDesc = inv.description ? `${inv.description} ${reopenTag}` : reopenTag;
+
+        await updateFeeRecord(inv.id, {
+          paid: nextInvPaid,
+          balance: nextInvBalance,
+          status: nextInvStatus,
+          payments: updatedInvPayments,
+          description: nextInvDesc,
+        });
+        feeById.set(inv.id, {
+          ...inv,
+          paid: nextInvPaid,
+          balance: nextInvBalance,
+          status: nextInvStatus,
+          payments: updatedInvPayments,
+          description: nextInvDesc,
+        });
+        remToReopen = roundMoney(remToReopen - reopenAmt);
+        reopenedInvoiceCount += 1;
+        updatedCount += 1;
+      }
+    }
+
     if (isAdvanceFeeRecord(target)) {
       await updateFeeRecord(target.id, {
         baseFee: nextPaid,
@@ -286,15 +423,36 @@ async function syncRefundToOperationalFeeRecords(params: {
     }
     updatedCount += 1;
   }
-  return { matched: true, updatedCount };
+
+  const unmatchedRemainder = roundMoney(Math.max(0, remaining));
+  return {
+    matched: unmatchedRemainder <= 0.005,
+    updatedCount,
+    reopenedInvoiceCount,
+    unmatchedRemainder,
+  };
 }
 
 function invoiceStatusBadge(status: FeeInvoiceStatus): React.ReactNode {
   switch (status) {
     case 'paid':
-      return <Badge className="bg-emerald-600 text-white hover:bg-emerald-600">Paid</Badge>;
+      return (
+        <Badge
+          variant="outline"
+          className="border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
+        >
+          Paid
+        </Badge>
+      );
     case 'partial':
-      return <Badge className="bg-amber-500 text-white hover:bg-amber-500">Partial</Badge>;
+      return (
+        <Badge
+          variant="outline"
+          className="border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
+        >
+          Partial
+        </Badge>
+      );
     case 'issued':
       return <Badge variant="secondary">Issued</Badge>;
     case 'draft':
@@ -439,6 +597,9 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
   const [refFromAdvance, setRefFromAdvance] = useState<boolean>(true);
   const [refReason, setRefReason] = useState<string>('');
   const [submittingRefund, setSubmittingRefund] = useState<boolean>(false);
+  const refundSubmitLockRef = useRef<boolean>(false);
+  const paymentSubmitLockRef = useRef<boolean>(false);
+  const invoiceSubmitLockRef = useRef<boolean>(false);
 
   const incomeAccounts = useMemo(
     () => (resolvedBundle?.accounts ?? []).filter((a) => Boolean(a?.id) && a.account_type === 'income' && a.is_active),
@@ -993,7 +1154,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
 
   const handleIssueInvoiceSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedStudent) return;
+    if (!selectedStudent || invoiceSubmitLockRef.current) return;
 
     const validItems: FeeInvoiceItemInput[] = invItems
       .map((item) => ({
@@ -1012,6 +1173,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
       return;
     }
 
+    invoiceSubmitLockRef.current = true;
     setSubmittingInvoice(true);
     try {
       const created = await issueFeeInvoice(resolvedTenantId, {
@@ -1033,6 +1195,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to issue fee invoice.');
     } finally {
+      invoiceSubmitLockRef.current = false;
       setSubmittingInvoice(false);
     }
   };
@@ -1087,7 +1250,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
 
   const handleCollectPaymentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedStudent) return;
+    if (!selectedStudent || paymentSubmitLockRef.current) return;
 
     const amount = roundMoney(sanitizeMoney(payAmount));
     if (amount <= 0) {
@@ -1108,6 +1271,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
       return;
     }
 
+    paymentSubmitLockRef.current = true;
     setSubmittingPayment(true);
     try {
       const idempotencyKey =
@@ -1139,6 +1303,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to collect fee payment.');
     } finally {
+      paymentSubmitLockRef.current = false;
       setSubmittingPayment(false);
     }
   };
@@ -1172,11 +1337,18 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
 
   const handleIssueRefundSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (refundSubmitLockRef.current) return;
     if (!canIssueRefund) {
       toast.error('Permission denied: Fee refund requires "fees.waive" or approval permission.');
       return;
     }
     if (!selectedStudent) return;
+    const todayYmd = todayIso();
+    const chosenRefundDate = (refDate || todayYmd).trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(chosenRefundDate) || chosenRefundDate > todayYmd) {
+      toast.error('Refund date must be valid and cannot be in the future.');
+      return;
+    }
     const amount = roundMoney(sanitizeMoney(refAmount));
     if (amount <= 0) {
       toast.error('Refund amount must be greater than zero.');
@@ -1194,6 +1366,13 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
       toast.error('Selected payment could not be verified for this student.');
       return;
     }
+    // Lock refund method to match original linked payment's wallet method
+    const effectiveRefundMethod: 'cash' | 'bank' = linkedErpPayment
+      ? linkedErpPayment.payment_method === 'cash'
+        ? 'cash'
+        : 'bank'
+      : refMethod;
+
     if (refFromAdvance) {
       const maxAdvance = linkedErpPayment
         ? parseSignedMoney(linkedErpPayment.unallocated_amount)
@@ -1214,15 +1393,16 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
       }
     }
 
+    refundSubmitLockRef.current = true;
     setSubmittingRefund(true);
     try {
       const rfd = await issueFeeRefund(resolvedTenantId, {
         studentId: selectedStudent.id,
         paymentId: refPaymentId,
-        refundDate: refDate,
+        refundDate: chosenRefundDate,
         amount,
-        paymentMethod: refMethod,
-        bankAccountId: refMethod === 'bank' ? refBankAccountId || null : null,
+        paymentMethod: effectiveRefundMethod,
+        bankAccountId: effectiveRefundMethod === 'bank' ? refBankAccountId || null : null,
         refundFromAdvance: refFromAdvance,
         reason: refReason.trim(),
         approvedBy: resolvedCurrentUserId,
@@ -1232,8 +1412,8 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
         studentId: selectedStudent.id,
         refundNo: rfd.refund_no,
         refundAmount: amount,
-        refundDate: refDate,
-        refundMethod: refMethod,
+        refundDate: chosenRefundDate,
+        refundMethod: effectiveRefundMethod,
         approvedBy: resolvedCurrentUserId,
         refundFromAdvance: refFromAdvance,
         reason: refReason.trim(),
@@ -1241,24 +1421,37 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
         linkedPaymentId: refPaymentId,
       }).catch((err) => {
         console.warn('[StudentFeeHistoryPanel] Operational fee record refund sync warning:', err);
-        toast.warning(
+        toast.error(
           err instanceof Error
             ? `Refund ${rfd.refund_no} posted to GL, but operational fee sync failed: ${err.message}`
             : `Refund ${rfd.refund_no} posted to GL, but operational fee sync failed.`
         );
-        return { matched: true, updatedCount: 0 };
+        return {
+          matched: false,
+          updatedCount: 0,
+          reopenedInvoiceCount: 0,
+          unmatchedRemainder: amount,
+        };
       });
-      if (!syncResult.matched) {
-        toast.warning(
-          `Refund ${rfd.refund_no} posted to GL. No exact matching Fee Collection receipt was found, so operational fee records were left untouched.`
+      if (!syncResult.matched || syncResult.unmatchedRemainder > 0.005) {
+        toast.error(
+          syncResult.updatedCount > 0 && syncResult.unmatchedRemainder > 0.005
+            ? `Refund ${rfd.refund_no} partially synced — ${formatCurrency(syncResult.unmatchedRemainder, activeCurrency)} could not be matched to an operational fee record and needs manual reconciliation!`
+            : `Refund ${rfd.refund_no} posted to GL, but ${formatCurrency(syncResult.unmatchedRemainder || amount, activeCurrency)} did not match any Fee Collection receipt. Manual reconciliation required!`
         );
+      } else if (syncResult.reopenedInvoiceCount > 0) {
+        toast.success(
+          `Refund ${rfd.refund_no} issued and reopened ${syncResult.reopenedInvoiceCount} invoice(s) previously settled with this advance.`
+        );
+      } else {
+        toast.success(`Refund ${rfd.refund_no} issued.`);
       }
-      toast.success(`Refund ${rfd.refund_no} issued.`);
       setRefundModalOpen(false);
       await Promise.all([loadHistory(), Promise.resolve(resolvedOnRefresh())]);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to issue refund.');
     } finally {
+      refundSubmitLockRef.current = false;
       setSubmittingRefund(false);
     }
   };
@@ -1362,16 +1555,16 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
       )}
 
       {/* Sleek 1-Line GL Audit Strip */}
-      <div className="print:hidden rounded-xl border border-indigo-200/80 dark:border-indigo-800/70 bg-indigo-50/70 dark:bg-indigo-950/30 px-3.5 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-        <span className="text-xs font-medium text-indigo-950 dark:text-indigo-100 truncate">
+      <div className="print:hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/60 px-3.5 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
+        <span className="text-xs font-medium text-slate-700 dark:text-slate-300 truncate min-w-0">
           {roleLower === 'admin'
-            ? 'GL Audit History · Select a student to open their dedicated fee ledger'
-            : 'GL Audit History · Use Fee Collection for daily receipts'}
+            ? 'GL Audit · Select a student to view their ledger'
+            : 'GL Audit'}
         </span>
         {roleLower !== 'admin' && (
           <Link
             to={buildFeeCollectionUrl(selectedStudentId || undefined)}
-            className="inline-flex items-center justify-center gap-1 min-h-[36px] sm:min-h-[30px] px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors shrink-0 w-fit"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[32px] px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors shrink-0 w-full sm:w-fit"
           >
             <span>Fee Collection</span>
             <ArrowRight className="h-3.5 w-3.5 shrink-0" />
@@ -1381,19 +1574,16 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
 
       {/* Find & Select Student Card */}
       <Card className="print:hidden border-slate-200/80 dark:border-slate-800 shadow-none">
-        <CardContent className="p-4 sm:p-5 space-y-3">
+        <CardContent className="p-3.5 sm:p-5 space-y-3">
           {/* Unified Instant Searchable Student Combobox */}
           <div ref={comboboxRef} className="relative space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <Label htmlFor="student-combobox-input" className="text-sm font-semibold flex items-center gap-1.5">
                 <Search className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                <span>Find &amp; Select Student</span>
-                <span className="text-xs font-normal text-muted-foreground tabular-nums">
-                  ({loadingStudents ? 'loading...' : `${filteredStudents.length} matching`})
-                </span>
+                <span>Select Student</span>
               </Label>
-              <span className="text-[11px] text-muted-foreground hidden sm:inline">
-                Click or Enter to open ledger
+              <span className="text-xs font-medium text-muted-foreground tabular-nums">
+                {loadingStudents ? 'Loading...' : `${filteredStudents.length} / ${students.length}`}
               </span>
             </div>
             <div className="flex items-center gap-2">
@@ -1453,7 +1643,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                   placeholder={
                     loadingStudents
                       ? 'Loading students...'
-                      : 'Search by Name, Reg No, Father Name, Phone, or Class...'
+                      : 'Search name, reg no, father, phone, or class...'
                   }
                   ariaLabel="Find and select student"
                 />
@@ -1539,8 +1729,8 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                       );
                     })}
                     {filteredStudents.length > 60 && (
-                      <div className="px-3.5 py-2 text-[11px] text-center text-muted-foreground bg-muted/30">
-                        Showing top 60 of {filteredStudents.length} students. Keep typing to narrow down.
+                      <div className="px-3.5 py-2 text-[11px] text-center text-muted-foreground bg-muted/30 tabular-nums">
+                        Showing 60 of {filteredStudents.length} · Refine search
                       </div>
                     )}
                   </>
@@ -1589,12 +1779,12 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
               <UserIcon className="h-8 w-8 text-muted-foreground/60 mx-auto" />
               <div className="space-y-1">
                 <p className="text-sm font-medium text-slate-900 dark:text-white">
-                  No matching students found
+                  No matching students
                 </p>
                 <p className="text-xs text-muted-foreground">
                   {studentSearch
-                    ? `Try a different name, registration number, or phone than "${studentSearch}".`
-                    : 'No students are enrolled in this campus yet.'}
+                    ? `No results for "${studentSearch}".`
+                    : 'No students enrolled yet.'}
                 </p>
               </div>
               {studentSearch && (
@@ -1614,11 +1804,8 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
               <div className="flex items-center justify-between gap-2 px-0.5">
                 <p className="text-xs font-medium text-muted-foreground tabular-nums">
                   {studentSearch.trim()
-                    ? `Matching Students (${filteredStudents.length})`
-                    : `Student Directory (${Math.min(24, filteredStudents.length)} of ${filteredStudents.length})`}
-                </p>
-                <p className="text-[11px] text-muted-foreground hidden sm:block">
-                  Select a card to open their isolated Fee Profile &amp; Ledger
+                    ? `Results (${filteredStudents.length})`
+                    : `Students (${Math.min(24, filteredStudents.length)} of ${filteredStudents.length})`}
                 </p>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-3">
@@ -1669,7 +1856,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
               </div>
               {filteredStudents.length > 24 && (
                 <p className="text-[11px] text-center text-muted-foreground tabular-nums">
-                  Showing first 24 of {filteredStudents.length} students. Type in the search box above to filter.
+                  Showing 24 of {filteredStudents.length} · Search to filter
                 </p>
               )}
             </>
@@ -1680,11 +1867,11 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
       {/* Dedicated Selected Student Profile + Inline GL History (e.g. via ?student=<id>) */}
       {selectedStudent && selectedStudentMeta && (
         <>
-          <Card className="print:hidden border-emerald-200/80 dark:border-emerald-800/70 bg-gradient-to-br from-emerald-50/70 via-white to-white dark:from-emerald-950/30 dark:via-slate-900 dark:to-slate-900 shadow-none">
+          <Card className="print:hidden border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-none">
             <CardContent className="p-4 sm:p-5 space-y-4">
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                 <div className="flex items-start gap-3.5 min-w-0">
-                  <div className="h-12 w-12 sm:h-14 sm:w-14 rounded-2xl bg-emerald-600 text-white font-bold text-base sm:text-lg flex items-center justify-center shrink-0 shadow-sm">
+                  <div className="h-12 w-12 sm:h-14 sm:w-14 rounded-2xl bg-emerald-600 text-white font-bold text-base sm:text-lg flex items-center justify-center shrink-0">
                     {selectedStudentMeta.initials}
                   </div>
                   <div className="min-w-0 space-y-1">
@@ -1692,10 +1879,10 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                       <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate">
                         {selectedStudent.name}
                       </h2>
-                      <Badge variant="outline" className="font-mono text-[11px] bg-white/80 dark:bg-slate-900 border-slate-300 dark:border-slate-700">
+                      <Badge variant="outline" className="font-mono text-[11px] bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 tabular-nums">
                         {selectedStudentMeta.regNo}
                       </Badge>
-                      <Badge className="bg-emerald-100 text-emerald-800 hover:bg-emerald-100 dark:bg-emerald-900/50 dark:text-emerald-200 text-[11px] font-medium">
+                      <Badge variant="outline" className="border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 text-[11px] font-medium">
                         Class {selectedStudentMeta.classLabel}
                       </Badge>
                     </div>
@@ -1719,7 +1906,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                     className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
                   >
                     <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                    <span>Open Full Fee Ledger</span>
+                    <span>Full Ledger</span>
                     <ArrowRight className="h-3.5 w-3.5 shrink-0" />
                   </Link>
                   {roleLower !== 'admin' && (
@@ -1739,7 +1926,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                     className="min-h-[40px] px-3 rounded-xl text-xs font-semibold"
                   >
                     <ArrowLeftRight className="mr-1.5 h-3.5 w-3.5 shrink-0" />
-                    Switch Student
+                    Switch
                   </Button>
                 </div>
               </div>
@@ -1766,7 +1953,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                       type="button"
                       size="sm"
                       variant={rangePreset === preset.key ? 'default' : 'outline'}
-                      className="min-h-[38px] md:min-h-[30px] md:h-7 px-2.5 text-xs"
+                      className="min-h-[40px] md:min-h-[32px] md:h-8 px-2.5 text-xs"
                       onClick={() => setRangePreset(preset.key)}
                     >
                       {preset.label}
@@ -1774,47 +1961,47 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                   ))}
 
                   {rangePreset === 'custom' && (
-                    <div className="flex flex-wrap items-center gap-1.5 mt-1 sm:mt-0 sm:ml-1">
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1 sm:mt-0 sm:ml-1 w-full sm:w-auto">
                       <Input
                         type="date"
                         value={customFromDate}
                         onChange={(e) => setCustomFromDate(e.target.value)}
-                        className="min-h-[38px] md:min-h-[30px] md:h-7 w-36 text-xs"
+                        className="min-h-[40px] md:min-h-[32px] md:h-8 flex-1 sm:flex-none sm:w-36 min-w-0 text-xs tabular-nums"
                       />
-                      <span className="text-xs text-muted-foreground">to</span>
+                      <span className="text-xs text-muted-foreground shrink-0">to</span>
                       <Input
                         type="date"
                         value={customToDate}
                         onChange={(e) => setCustomToDate(e.target.value)}
-                        className="min-h-[38px] md:min-h-[30px] md:h-7 w-36 text-xs"
+                        className="min-h-[40px] md:min-h-[32px] md:h-8 flex-1 sm:flex-none sm:w-36 min-w-0 text-xs tabular-nums"
                       />
                     </div>
                   )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <Button variant="outline" size="sm" className="min-h-[38px] md:min-h-[30px] md:h-7 text-xs" onClick={() => void loadHistory()} disabled={loadingHistory}>
+                  <Button variant="outline" size="sm" className="min-h-[40px] md:min-h-[32px] md:h-8 text-xs" onClick={() => void loadHistory()} disabled={loadingHistory}>
                     <RefreshCw className={cn('mr-1.5 h-3.5 w-3.5', loadingHistory && 'animate-spin')} />
                     Refresh
                   </Button>
                   <Button
                     variant="outline"
                     size="sm"
-                    className="min-h-[38px] md:min-h-[30px] md:h-7 text-xs"
+                    className="min-h-[40px] md:min-h-[32px] md:h-8 text-xs"
                     onClick={() => void handleDownloadStatementPythonPdf()}
                     disabled={exportingPdf}
                   >
                     <FileDown className="mr-1.5 h-3.5 w-3.5" />
                     {exportingPdf ? 'Generating...' : 'A4 PDF'}
                   </Button>
-                  <Button variant="outline" size="sm" className="min-h-[38px] md:min-h-[30px] md:h-7 text-xs" onClick={() => window.print()}>
+                  <Button variant="outline" size="sm" className="min-h-[40px] md:min-h-[32px] md:h-8 text-xs" onClick={() => window.print()}>
                     <Printer className="mr-1.5 h-3.5 w-3.5" />
                     Print
                   </Button>
                   <Button
                     size="sm"
                     variant="secondary"
-                    className="min-h-[38px] md:min-h-[30px] md:h-7 text-xs"
+                    className="min-h-[40px] md:min-h-[32px] md:h-8 text-xs"
                     onClick={() => openRefundModal()}
                     disabled={!canIssueRefund}
                     title={!canIssueRefund ? 'Requires fees.waive or approval permission' : undefined}
@@ -1822,11 +2009,11 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                     <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
                     Refund
                   </Button>
-                  <Button size="sm" variant="outline" className="min-h-[38px] md:min-h-[30px] md:h-7 text-xs" onClick={openIssueInvoiceModal}>
+                  <Button size="sm" variant="outline" className="min-h-[40px] md:min-h-[32px] md:h-8 text-xs" onClick={openIssueInvoiceModal}>
                     <Plus className="mr-1.5 h-3.5 w-3.5" />
                     New Invoice
                   </Button>
-                  <Button size="sm" className="min-h-[38px] md:min-h-[30px] md:h-7 text-xs" onClick={openCollectPaymentModal}>
+                  <Button size="sm" className="min-h-[40px] md:min-h-[32px] md:h-8 text-xs" onClick={openCollectPaymentModal}>
                     <CreditCard className="mr-1.5 h-3.5 w-3.5" />
                     Collect Payment
                   </Button>
@@ -1857,39 +2044,46 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
       )}
 
       {operationalStudentFees.length > 0 && (
-        <Card className="border-emerald-200/80 dark:border-emerald-800/70 bg-emerald-50/40 dark:bg-emerald-950/20 shadow-none">
+        <Card className="border-emerald-200/80 dark:border-emerald-800/60 bg-white dark:bg-slate-900 shadow-none">
           <CardHeader className="p-3.5 sm:p-4 pb-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="min-w-0">
-              <CardTitle className="text-sm flex items-center gap-2 text-emerald-950 dark:text-emerald-100">
+              <CardTitle className="text-sm flex items-center gap-2 text-slate-900 dark:text-slate-100">
                 <Wallet className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                <span>Counter Summary ({operationalSummary.count} Challan{operationalSummary.count === 1 ? '' : 's'})</span>
+                <span className="truncate tabular-nums">Counter Summary ({operationalSummary.count} Challan{operationalSummary.count === 1 ? '' : 's'})</span>
               </CardTitle>
             </div>
             <Link
               to={roleLower === 'admin' ? `/${roleBasePath}/student-ledger/${encodeURIComponent(selectedStudent.id)}` : feeCollectionBase + `?student=${encodeURIComponent(selectedStudent.id)}`}
-              className="inline-flex items-center justify-center gap-1.5 min-h-[34px] px-3 py-1 rounded-lg bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-semibold shrink-0 print:hidden w-fit"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[40px] sm:min-h-[32px] px-3 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-semibold shrink-0 print:hidden w-full sm:w-fit"
             >
-              <span>{roleLower === 'admin' ? 'Open Fee Ledger' : 'Collect / Print Challan'}</span>
+              <span>{roleLower === 'admin' ? 'Open Ledger' : 'Fee Counter'}</span>
               <ArrowRight className="h-3.5 w-3.5 shrink-0" />
             </Link>
           </CardHeader>
           <CardContent className="p-3.5 pt-0 sm:p-4 sm:pt-0">
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
-              <div className="min-w-0 overflow-hidden rounded-lg bg-white/90 dark:bg-slate-900/80 border border-emerald-100 dark:border-emerald-900/60 p-2.5">
+              <div className="min-w-0 overflow-hidden rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60 p-2.5">
                 <span className="text-[11px] text-muted-foreground block truncate">Counter Billed</span>
-                <span className="font-bold text-sm sm:text-base tabular-nums truncate block text-slate-900 dark:text-white">
+                <span
+                  title={formatCurrency(operationalSummary.totalBilled, activeCurrency)}
+                  className="font-bold text-sm sm:text-base tabular-nums truncate block text-slate-900 dark:text-white"
+                >
                   {formatCurrency(operationalSummary.totalBilled, activeCurrency)}
                 </span>
               </div>
-              <div className="min-w-0 overflow-hidden rounded-lg bg-white/90 dark:bg-slate-900/80 border border-emerald-100 dark:border-emerald-900/60 p-2.5">
+              <div className="min-w-0 overflow-hidden rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60 p-2.5">
                 <span className="text-[11px] text-muted-foreground block truncate">Counter Collected</span>
-                <span className="font-bold text-sm sm:text-base tabular-nums truncate block text-emerald-600 dark:text-emerald-400">
+                <span
+                  title={formatCurrency(operationalSummary.totalCollected, activeCurrency)}
+                  className="font-bold text-sm sm:text-base tabular-nums truncate block text-emerald-600 dark:text-emerald-400"
+                >
                   {formatCurrency(operationalSummary.totalCollected, activeCurrency)}
                 </span>
               </div>
-              <div className="min-w-0 overflow-hidden rounded-lg bg-white/90 dark:bg-slate-900/80 border border-emerald-100 dark:border-emerald-900/60 p-2.5">
+              <div className="min-w-0 overflow-hidden rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60 p-2.5">
                 <span className="text-[11px] text-muted-foreground block truncate">Counter Due</span>
                 <span
+                  title={formatCurrency(operationalSummary.totalPending, activeCurrency)}
                   className={cn(
                     'font-bold text-sm sm:text-base tabular-nums truncate block',
                     operationalSummary.totalPending < 0
@@ -1902,9 +2096,12 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                   {formatCurrency(operationalSummary.totalPending, activeCurrency)}
                 </span>
               </div>
-              <div className="min-w-0 overflow-hidden rounded-lg bg-white/90 dark:bg-slate-900/80 border border-emerald-100 dark:border-emerald-900/60 p-2.5">
+              <div className="min-w-0 overflow-hidden rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60 p-2.5">
                 <span className="text-[11px] text-muted-foreground block truncate">Advance Wallet</span>
-                <span className="font-bold text-sm sm:text-base tabular-nums truncate block text-blue-600 dark:text-blue-400">
+                <span
+                  title={formatCurrency(operationalSummary.advanceBalance, activeCurrency)}
+                  className="font-bold text-sm sm:text-base tabular-nums truncate block text-blue-600 dark:text-blue-400"
+                >
                   {formatCurrency(operationalSummary.advanceBalance, activeCurrency)}
                 </span>
               </div>
@@ -2010,7 +2207,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
           <CardTitle className="text-base">Fee Invoices</CardTitle>
           <Badge variant="outline" className="w-fit tabular-nums">{sortedInvoices.length} invoices</Badge>
         </CardHeader>
-        <CardContent>
+        <CardContent className="p-4 pt-0 sm:p-5 sm:pt-0">
           {/* Mobile Cards */}
           <div className="md:hidden print:hidden space-y-2.5">
             {loadingHistory ? (
@@ -2023,8 +2220,8 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
               <div className="py-6 text-center text-xs text-muted-foreground border rounded-lg space-y-2">
                 <p>
                   {!selectedStudent
-                    ? 'Select a student above to view fee invoices.'
-                    : 'No fee invoices found for this period.'}
+                    ? 'Select a student to view invoices.'
+                    : 'No invoices for this period.'}
                 </p>
                 {selectedStudent && (
                   <Button size="sm" variant="outline" className="min-h-[40px]" onClick={openIssueInvoiceModal}>
@@ -2035,29 +2232,29 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
               </div>
             ) : (
               sortedInvoices.map((inv) => (
-                <div key={inv.id} className="rounded-xl border p-3 space-y-2 text-xs">
+                <div key={inv.id} className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 space-y-2 text-xs min-w-0">
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <span className="font-mono font-semibold block">{inv.invoice_no}</span>
-                      <span className="text-muted-foreground">{inv.billing_month}</span>
+                      <span className="font-mono font-semibold block truncate tabular-nums">{inv.invoice_no}</span>
+                      <span className="text-muted-foreground tabular-nums">{inv.billing_month}</span>
                     </div>
                     {invoiceStatusBadge(inv.status)}
                   </div>
                   <div className="grid grid-cols-3 gap-2 pt-2 border-t text-[11px] tabular-nums">
-                    <div>
+                    <div className="min-w-0">
                       <span className="text-muted-foreground block">Total</span>
                       <span className="font-medium whitespace-nowrap">{formatCurrency(inv.total_amount, activeCurrency)}</span>
                     </div>
-                    <div className="text-center">
+                    <div className="text-center min-w-0">
                       <span className="text-muted-foreground block">Paid</span>
                       <span className="text-emerald-600 dark:text-emerald-400 font-medium whitespace-nowrap">{formatCurrency(inv.paid_amount, activeCurrency)}</span>
                     </div>
-                    <div className="text-right">
+                    <div className="text-right min-w-0">
                       <span className="text-muted-foreground block">Balance</span>
                       <span className="font-semibold whitespace-nowrap">{formatCurrency(inv.balance_amount, activeCurrency)}</span>
                     </div>
                   </div>
-                  <div className="flex justify-between text-[11px] text-muted-foreground pt-1">
+                  <div className="flex justify-between text-[11px] text-muted-foreground pt-1 tabular-nums">
                     <span>Issue: {inv.issue_date}</span>
                     <span>Due: {inv.due_date}</span>
                   </div>
@@ -2095,8 +2292,8 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                       <div className="space-y-2">
                         <p>
                           {!selectedStudent
-                            ? 'Select a student above to view fee invoices.'
-                            : 'No fee invoices found for this period.'}
+                            ? 'Select a student to view invoices.'
+                            : 'No invoices for this period.'}
                         </p>
                         {selectedStudent && (
                           <Button size="sm" variant="outline" className="min-h-[34px]" onClick={openIssueInvoiceModal}>
@@ -2110,10 +2307,10 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                 ) : (
                   sortedInvoices.map((inv) => (
                     <TableRow key={inv.id}>
-                      <TableCell className="font-mono text-xs font-medium">{inv.invoice_no}</TableCell>
-                      <TableCell>{inv.billing_month}</TableCell>
-                      <TableCell>{inv.issue_date}</TableCell>
-                      <TableCell>{inv.due_date}</TableCell>
+                      <TableCell className="font-mono text-xs font-medium tabular-nums">{inv.invoice_no}</TableCell>
+                      <TableCell className="tabular-nums">{inv.billing_month}</TableCell>
+                      <TableCell className="tabular-nums whitespace-nowrap">{inv.issue_date}</TableCell>
+                      <TableCell className="tabular-nums whitespace-nowrap">{inv.due_date}</TableCell>
                       <TableCell className="text-right font-medium tabular-nums whitespace-nowrap">
                         {formatCurrency(inv.total_amount, activeCurrency)}
                       </TableCell>
@@ -2139,7 +2336,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
           <CardTitle className="text-base">Payment History</CardTitle>
           <Badge variant="outline" className="w-fit tabular-nums">{sortedPayments.length} receipts</Badge>
         </CardHeader>
-        <CardContent>
+        <CardContent className="p-4 pt-0 sm:p-5 sm:pt-0">
           {/* Mobile Cards */}
           <div className="md:hidden print:hidden space-y-2.5">
             {loadingHistory ? (
@@ -2152,8 +2349,8 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
               <div className="py-6 text-center text-xs text-muted-foreground border rounded-lg space-y-2">
                 <p>
                   {!selectedStudent
-                    ? 'Select a student above to view payment receipts.'
-                    : 'No payments recorded for this period.'}
+                    ? 'Select a student to view receipts.'
+                    : 'No payments for this period.'}
                 </p>
                 {selectedStudent && (
                   <Button size="sm" variant="outline" className="min-h-[40px]" onClick={openCollectPaymentModal}>
@@ -2164,11 +2361,11 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
               </div>
             ) : (
               sortedPayments.map((pmt) => (
-                <div key={pmt.id} className="rounded-xl border p-3 space-y-2.5 text-xs">
+                <div key={pmt.id} className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 space-y-2.5 text-xs min-w-0">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <span className="font-mono font-semibold block">{pmt.receipt_no}</span>
-                      <span className="text-[11px] text-muted-foreground capitalize">
+                      <span className="font-mono font-semibold block truncate tabular-nums">{pmt.receipt_no}</span>
+                      <span className="text-[11px] text-muted-foreground capitalize tabular-nums">
                         {pmt.payment_date} &bull; {pmt.payment_method}
                       </span>
                     </div>
@@ -2182,7 +2379,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                       <span className="text-blue-600 dark:text-blue-400 font-medium">Advance: {formatCurrency(pmt.unallocated_amount, activeCurrency)}</span>
                     )}
                   </div>
-                  <div className="text-[11px] text-muted-foreground">
+                  <div className="text-[11px] text-muted-foreground truncate">
                     Received By: {resolveReceivedByLabel(pmt.received_by)}
                   </div>
                   <div className="grid grid-cols-2 gap-2 pt-1">
@@ -2241,8 +2438,8 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                       <div className="space-y-2">
                         <p>
                           {!selectedStudent
-                            ? 'Select a student above to view payment receipts.'
-                            : 'No payments recorded for this period.'}
+                            ? 'Select a student to view receipts.'
+                            : 'No payments for this period.'}
                         </p>
                         {selectedStudent && (
                           <Button size="sm" variant="outline" className="min-h-[34px]" onClick={openCollectPaymentModal}>
@@ -2256,8 +2453,8 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                 ) : (
                   sortedPayments.map((pmt) => (
                     <TableRow key={pmt.id}>
-                      <TableCell className="font-mono text-xs font-medium">{pmt.receipt_no}</TableCell>
-                      <TableCell>{pmt.payment_date}</TableCell>
+                      <TableCell className="font-mono text-xs font-medium tabular-nums">{pmt.receipt_no}</TableCell>
+                      <TableCell className="tabular-nums whitespace-nowrap">{pmt.payment_date}</TableCell>
                       <TableCell className="text-right font-semibold tabular-nums whitespace-nowrap">
                         {formatCurrency(pmt.amount, activeCurrency)}
                       </TableCell>
@@ -2287,7 +2484,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                             ))}
                           </div>
                         ) : (
-                          <span className="text-muted-foreground">Unallocated / Advance</span>
+                          <span className="text-muted-foreground">Advance</span>
                         )}
                       </TableCell>
                       <TableCell className="text-xs font-medium">
@@ -2298,7 +2495,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                           <Button
                             size="sm"
                             variant="ghost"
-                            className="min-h-[32px] h-8 text-xs"
+                            className="min-h-[34px] h-8 text-xs"
                             onClick={() => void openSinglePaymentReceiptPrint(pmt)}
                           >
                             <Printer className="mr-1 h-3.5 w-3.5" />
@@ -2307,7 +2504,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                           <Button
                             size="sm"
                             variant="ghost"
-                            className="min-h-[32px] h-8 text-xs"
+                            className="min-h-[34px] h-8 text-xs"
                             onClick={() => openRefundModal(pmt)}
                             disabled={!canIssueRefund}
                             title={!canIssueRefund ? 'Requires fees.waive or approval permission' : undefined}
@@ -2407,8 +2604,8 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
               </div>
               <div className="space-y-2 rounded-md border p-3">
                 {invItems.map((item, idx) => (
-                  <div key={item.id} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
-                    <div className="sm:col-span-5">
+                  <div key={item.id} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center min-w-0">
+                    <div className="sm:col-span-5 min-w-0">
                       <Input
                         placeholder="Fee description"
                         value={item.description}
@@ -2420,7 +2617,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                         required
                       />
                     </div>
-                    <div className="sm:col-span-4">
+                    <div className="sm:col-span-4 min-w-0">
                       <Select
                         value={item.accountId || undefined}
                         onValueChange={(val) => {
@@ -2448,11 +2645,12 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                         </SelectContent>
                       </Select>
                     </div>
-                    <div className="sm:col-span-2">
+                    <div className="flex items-center gap-2 sm:col-span-3 min-w-0">
                       <Input
                         type="number"
                         min="0"
                         step="0.01"
+                        className="flex-1 min-w-0 tabular-nums"
                         value={item.amount}
                         onChange={(e) =>
                           setInvItems((prev) =>
@@ -2461,13 +2659,11 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                         }
                         required
                       />
-                    </div>
-                    <div className="sm:col-span-1 flex justify-end">
                       <Button
                         type="button"
                         variant="ghost"
                         size="icon"
-                        className="min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px]"
+                        className="min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px] shrink-0"
                         disabled={invItems.length <= 1}
                         aria-label={`Remove line item ${idx + 1}`}
                         onClick={() => setInvItems((prev) => prev.filter((_, i) => i !== idx))}
@@ -2488,6 +2684,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                   type="number"
                   min="0"
                   step="0.01"
+                  className="tabular-nums"
                   value={invDiscount}
                   onChange={(e) => setInvDiscount(e.target.value)}
                 />
@@ -2499,6 +2696,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                   type="number"
                   min="0"
                   step="0.01"
+                  className="tabular-nums"
                   value={invLateFine}
                   onChange={(e) => setInvLateFine(e.target.value)}
                 />
@@ -2514,7 +2712,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
               </div>
             </div>
 
-            <div className="rounded-md bg-muted p-3 text-sm flex flex-wrap items-center justify-between gap-2">
+            <div className="rounded-md bg-muted p-3 text-sm flex flex-wrap items-center justify-between gap-2 tabular-nums">
               <span>Subtotal: {formatCurrency(invoiceTotals.subtotal, activeCurrency)}</span>
               <span>Discount: -{formatCurrency(invoiceTotals.discount, activeCurrency)}</span>
               <span>Fine: +{formatCurrency(invoiceTotals.fine, activeCurrency)}</span>
@@ -2524,10 +2722,10 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
             </div>
 
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setInvoiceModalOpen(false)}>
+              <Button type="button" variant="outline" className="min-h-[44px] md:min-h-[36px]" onClick={() => setInvoiceModalOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={submittingInvoice}>
+              <Button type="submit" className="min-h-[44px] md:min-h-[36px]" disabled={submittingInvoice}>
                 {submittingInvoice ? 'Posting...' : 'Issue Invoice & Post GL'}
               </Button>
             </DialogFooter>
@@ -2541,7 +2739,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
           <DialogHeader>
             <DialogTitle>Collect Payment — {selectedStudent?.name}</DialogTitle>
             <DialogDescription>
-              Apply payment to open invoices. Extra amount saves as advance credit.
+              Allocate across open invoices. Excess saves as advance.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleCollectPaymentSubmit} className="space-y-4">
@@ -2712,7 +2910,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
           <DialogHeader>
             <DialogTitle>Issue Refund — {selectedStudent?.name}</DialogTitle>
             <DialogDescription>
-              Refund advance credit or fee payment via cash or bank.
+              Refund advance credit or a recorded payment.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleIssueRefundSubmit} className="space-y-4">
@@ -2722,6 +2920,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                 <Input
                   id="ref-date"
                   type="date"
+                  className="tabular-nums"
                   value={refDate}
                   onChange={(e) => setRefDate(e.target.value)}
                   required
@@ -2734,6 +2933,7 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                   type="number"
                   min="0.01"
                   step="0.01"
+                  className="tabular-nums"
                   value={refAmount}
                   onChange={(e) => setRefAmount(e.target.value)}
                   required
@@ -2741,7 +2941,11 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="ref-method">Refund Method</Label>
-                <Select value={refMethod} onValueChange={(v) => setRefMethod(v as 'cash' | 'bank')}>
+                <Select
+                  value={refMethod}
+                  onValueChange={(v) => setRefMethod(v as 'cash' | 'bank')}
+                  disabled={Boolean(refPaymentId)}
+                >
                   <SelectTrigger id="ref-method">
                     <SelectValue />
                   </SelectTrigger>
@@ -2750,6 +2954,11 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
                     <SelectItem value="bank">Bank Account</SelectItem>
                   </SelectContent>
                 </Select>
+                {refPaymentId && (
+                  <p className="text-[11px] text-muted-foreground">
+                    Locked to match original payment method.
+                  </p>
+                )}
               </div>
               {refMethod === 'bank' && (
                 <div className="space-y-1.5">
@@ -2812,10 +3021,10 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
             </div>
 
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setRefundModalOpen(false)}>
+              <Button type="button" variant="outline" className="min-h-[44px] md:min-h-[36px]" onClick={() => setRefundModalOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={submittingRefund}>
+              <Button type="submit" className="min-h-[44px] md:min-h-[36px]" disabled={submittingRefund}>
                 {submittingRefund ? 'Posting Refund...' : 'Issue Refund'}
               </Button>
             </DialogFooter>

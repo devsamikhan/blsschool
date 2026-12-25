@@ -101,6 +101,16 @@ async function verifyHs256Jwt(
   const parts = token.split(".");
   if (parts.length !== 3) return null;
   const [headerB64, payloadB64, sigB64] = parts;
+  let header: Record<string, unknown>;
+  try {
+    header = JSON.parse(
+      new TextDecoder().decode(base64UrlDecodeToBytes(headerB64))
+    ) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  if (header.alg !== "HS256") return null;
+
   const key = await crypto.subtle.importKey(
     "raw",
     new TextEncoder().encode(secret),
@@ -120,8 +130,11 @@ async function verifyHs256Jwt(
     const payload = JSON.parse(
       new TextDecoder().decode(base64UrlDecodeToBytes(payloadB64))
     ) as Record<string, unknown>;
+    const nowSec = Math.floor(Date.now() / 1000);
     const exp = Number(payload.exp ?? 0);
-    if (!Number.isFinite(exp) || exp <= Math.floor(Date.now() / 1000)) return null;
+    const iat = Number(payload.iat ?? 0);
+    if (!Number.isFinite(exp) || exp <= nowSec) return null;
+    if (!Number.isFinite(iat) || iat <= 0 || iat > nowSec + 60) return null;
     return payload;
   } catch {
     return null;
@@ -207,15 +220,26 @@ function sanitizeUserPayload(row: Record<string, unknown>): Record<string, unkno
   const data = (row.data && typeof row.data === "object"
     ? { ...(row.data as Record<string, unknown>) }
     : {}) as Record<string, unknown>;
-  const hasPassword = Boolean(data.passwordHash || data.password || row.password);
-  const hasPin = Boolean(data.pinHash || data.pin || row.pin);
-  const hasParentPin = Boolean(data.parentAccessPassword || row.parent_access_password);
+  const hasPassword = Boolean(
+    data.passwordHash || data.password_hash || row.password_hash || data.password || row.password
+  );
+  const hasPin = Boolean(data.pinHash || data.pin_hash || row.pin_hash || data.pin || row.pin);
+  const hasParentPin = Boolean(
+    data.parentAccessPasswordHash ||
+      data.parent_access_password_hash ||
+      data.parentAccessPassword ||
+      row.parent_access_password
+  );
 
   delete data.password;
   delete data.passwordHash;
+  delete data.password_hash;
   delete data.pin;
   delete data.pinHash;
+  delete data.pin_hash;
   delete data.parentAccessPassword;
+  delete data.parentAccessPasswordHash;
+  delete data.parent_access_password_hash;
 
   return {
     ...data,
@@ -280,6 +304,124 @@ Deno.serve(async (req: Request) => {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
+  async function verifySecretAgainstRow(
+    row: Record<string, unknown>,
+    secretInput: string,
+    allowPin: boolean
+  ): Promise<{ matched: boolean; usedPin: boolean; needsUpgrade: boolean; storedHash: string; storedPlain: string }> {
+    const payload = (row.data && typeof row.data === "object"
+      ? (row.data as Record<string, unknown>)
+      : {}) as Record<string, unknown>;
+    const storedHash =
+      typeof payload.passwordHash === "string"
+        ? payload.passwordHash
+        : typeof row.password_hash === "string"
+          ? row.password_hash
+          : "";
+    const storedPlain = String(payload.password || row.password || "");
+
+    let matched = false;
+    let needsUpgrade = false;
+    if (storedHash) {
+      const res = await verifyPbkdf2(secretInput, storedHash);
+      matched = res.matched;
+      needsUpgrade = res.needsRehash;
+    } else if (storedPlain && timingSafeEqualStr(secretInput, storedPlain)) {
+      matched = true;
+      needsUpgrade = true;
+    }
+    if (matched) {
+      return { matched: true, usedPin: false, needsUpgrade, storedHash, storedPlain };
+    }
+
+    if (allowPin) {
+      const storedPinHash =
+        typeof payload.pinHash === "string"
+          ? payload.pinHash
+          : typeof row.pin_hash === "string"
+            ? row.pin_hash
+            : "";
+      const storedPin = String(payload.pin || row.pin || "");
+      if (storedPinHash) {
+        const res = await verifyPbkdf2(secretInput, storedPinHash);
+        if (res.matched) {
+          return { matched: true, usedPin: true, needsUpgrade: res.needsRehash, storedHash: storedPinHash, storedPlain: "" };
+        }
+      } else if (storedPin && timingSafeEqualStr(secretInput, storedPin)) {
+        return { matched: true, usedPin: true, needsUpgrade: true, storedHash: "", storedPlain: storedPin };
+      }
+    }
+
+    return { matched: false, usedPin: false, needsUpgrade: false, storedHash, storedPlain };
+  }
+
+  async function authenticateCaller(): Promise<
+    | { ok: true; claims: Record<string, unknown>; row: Record<string, unknown>; data: Record<string, unknown>; role: string }
+    | { ok: false; response: Response }
+  > {
+    const authHeader = req.headers.get("authorization") || "";
+    const bearer = authHeader.toLowerCase().startsWith("bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const claims = bearer ? await verifyHs256Jwt(bearer, jwtSecret) : null;
+    if (
+      !claims ||
+      typeof claims.sub !== "string" ||
+      !claims.sub.trim() ||
+      typeof claims.tenant_id !== "string" ||
+      !claims.tenant_id.trim()
+    ) {
+      return { ok: false, response: jsonResponse({ error: "Unauthorized" }, 401) };
+    }
+
+    const { data: row, error } = await adminClient
+      .from("users")
+      .select("*")
+      .eq("id", claims.sub)
+      .eq("tenant_id", claims.tenant_id)
+      .maybeSingle();
+
+    if (error || !row) {
+      return { ok: false, response: jsonResponse({ error: "Unauthorized: account not found." }, 401) };
+    }
+
+    const record = row as Record<string, unknown>;
+    const rowData = (record.data && typeof record.data === "object"
+      ? { ...(record.data as Record<string, unknown>) }
+      : {}) as Record<string, unknown>;
+
+    const liveStatus = String(rowData.status ?? record.status ?? "active").trim().toLowerCase();
+    const liveArchived = Boolean(rowData.isArchived ?? record.is_archived ?? false);
+    const liveRole = String(rowData.role ?? record.role ?? "student").trim().toLowerCase();
+    const claimRole = String(claims.bls_role || "").trim().toLowerCase();
+    const revokedBeforeMs = Math.max(
+      Number(record.session_revoked_before || 0),
+      Number(rowData.sessionRevokedBefore || 0)
+    );
+    const tokenIatMs = Number(claims.iat) * 1000;
+
+    if (liveArchived || liveStatus !== "active") {
+      return {
+        ok: false,
+        response: jsonResponse({ error: "Unauthorized: account is inactive or archived." }, 401),
+      };
+    }
+    if (revokedBeforeMs > 0 && tokenIatMs < revokedBeforeMs) {
+      return {
+        ok: false,
+        response: jsonResponse({ error: "Unauthorized: session has been revoked." }, 401),
+      };
+    }
+    if (claimRole && liveRole !== claimRole) {
+      return {
+        ok: false,
+        response: jsonResponse({ error: "Unauthorized: role changed; please sign in again." }, 401),
+      };
+    }
+
+    return { ok: true, claims, row: record, data: rowData, role: liveRole };
+  }
+
   if (action === "login") {
     const identifier = String(body.identifier || "").trim();
     const secret = String(body.password || "");
@@ -324,54 +466,27 @@ Deno.serve(async (req: Request) => {
 
     const role = String(payload.role || matchedRow.role || "student").toLowerCase();
     const status = String(payload.status || matchedRow.status || "active").toLowerCase();
-    if (Boolean(payload.isArchived) || status === "inactive") {
+    const isArchived = Boolean(payload.isArchived ?? matchedRow.is_archived ?? false);
+    if (isArchived || status !== "active") {
       recordFailure(rateKey);
       return jsonResponse({ error: "Invalid credentials." }, 401);
     }
 
-    // Verify passwordHash (or legacy plaintext password, upgrading silently with zero lockout)
-    let matched = false;
-    let needsUpgrade = false;
-    const storedHash = typeof payload.passwordHash === "string" ? payload.passwordHash : "";
-    const storedPlain = String(payload.password || matchedRow.password || "");
-
-    if (storedHash) {
-      const res = await verifyPbkdf2(secret, storedHash);
-      matched = res.matched;
-      needsUpgrade = res.needsRehash;
-    } else if (storedPlain && timingSafeEqualStr(secret, storedPlain)) {
-      matched = true;
-      needsUpgrade = true;
-    }
-
+    // Verify passwordHash (or legacy plaintext password, upgrading silently)
     // Allow 4-digit PIN ONLY for non-privileged roles
-    if (!matched && !PRIVILEGED_ROLES.has(role)) {
-      const storedPinHash = typeof payload.pinHash === "string" ? payload.pinHash : "";
-      const storedPin = String(payload.pin || matchedRow.pin || "");
-      if (storedPinHash) {
-        const res = await verifyPbkdf2(secret, storedPinHash);
-        matched = res.matched;
-        if (res.needsRehash) {
-          payload.pinHash = await hashPbkdf2(secret);
-          payload.pin = "";
-          needsUpgrade = true;
-        }
-      } else if (storedPin && timingSafeEqualStr(secret, storedPin)) {
-        matched = true;
-        payload.pinHash = await hashPbkdf2(secret);
-        payload.pin = "";
-        needsUpgrade = true;
-      }
-    }
+    const check = await verifySecretAgainstRow(matchedRow, secret, !PRIVILEGED_ROLES.has(role));
 
-    if (!matched) {
+    if (!check.matched) {
       recordFailure(rateKey);
       return jsonResponse({ error: "Invalid credentials." }, 401);
     }
 
     const nowIso = new Date().toISOString();
-    if (needsUpgrade) {
-      if (!payload.pinHash || storedHash || storedPlain) {
+    if (check.needsUpgrade) {
+      if (check.usedPin) {
+        payload.pinHash = await hashPbkdf2(secret);
+        payload.pin = "";
+      } else {
         payload.passwordHash = await hashPbkdf2(secret);
         payload.password = "";
       }
@@ -410,15 +525,52 @@ Deno.serve(async (req: Request) => {
     });
   }
 
+  if (action === "verify") {
+    const authRes = await authenticateCaller();
+    if (!authRes.ok) return authRes.response;
+    const expSec = Number(authRes.claims.exp || 0);
+    return jsonResponse({
+      ok: true,
+      expiresAt: expSec * 1000,
+      user: sanitizeUserPayload({ ...authRes.row, data: authRes.data }),
+    });
+  }
+
+  if (action === "refresh") {
+    const authRes = await authenticateCaller();
+    if (!authRes.ok) return authRes.response;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const refreshedToken = await signHs256Jwt(
+      {
+        aud: "authenticated",
+        role: "authenticated",
+        sub: String(authRes.row.id),
+        tenant_id: String(authRes.row.tenant_id || authRes.claims.tenant_id),
+        bls_role: authRes.role,
+        school_id: String(authRes.row.school_id || ""),
+        student_ids: Array.isArray(authRes.data.studentIds || authRes.row.student_ids)
+          ? (authRes.data.studentIds || authRes.row.student_ids)
+          : [],
+        iat: nowSec,
+        exp: nowSec + JWT_TTL_SECONDS,
+      },
+      jwtSecret
+    );
+    return jsonResponse({
+      token: refreshedToken,
+      expiresAt: (nowSec + JWT_TTL_SECONDS) * 1000,
+      user: sanitizeUserPayload({ ...authRes.row, data: authRes.data }),
+    });
+  }
+
   if (action === "change_password") {
-    const authHeader = req.headers.get("authorization") || "";
-    const bearer = authHeader.toLowerCase().startsWith("bearer ")
-      ? authHeader.slice(7).trim()
-      : "";
-    const claims = bearer ? await verifyHs256Jwt(bearer, jwtSecret) : null;
-    if (!claims || typeof claims.sub !== "string" || typeof claims.tenant_id !== "string") {
-      return jsonResponse({ error: "Unauthorized" }, 401);
-    }
+    const authRes = await authenticateCaller();
+    if (!authRes.ok) return authRes.response;
+
+    const callerId = String(authRes.claims.sub);
+    const callerTenant = String(authRes.claims.tenant_id);
+    const requestedTargetId = String(body.targetUserId || callerId).trim() || callerId;
+    const isSelfChange = requestedTargetId === callerId;
 
     const newPassword = String(body.newPassword || "").trim();
     if (newPassword.length < 8 || newPassword.toLowerCase() === "welcome123") {
@@ -428,43 +580,114 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    const { data: row, error } = await adminClient
-      .from("users")
-      .select("*")
-      .eq("id", claims.sub)
-      .eq("tenant_id", claims.tenant_id)
-      .maybeSingle();
+    let targetRow = authRes.row;
+    let targetData = authRes.data;
+    let targetTenant = callerTenant;
 
-    if (error || !row) {
-      return jsonResponse({ error: "Account not found." }, 404);
+    if (isSelfChange) {
+      const currentPassword = String(body.currentPassword || "");
+      if (!currentPassword) {
+        return jsonResponse(
+          { error: "currentPassword is required to change your password." },
+          400
+        );
+      }
+
+      const rateKey = `pwdchg:${callerTenant.toLowerCase()}:${callerId.toLowerCase()}`;
+      if (!checkRateLimit(rateKey)) {
+        return jsonResponse(
+          { error: "Too many failed attempts. Please wait 10 minutes before retrying." },
+          429
+        );
+      }
+
+      const currentCheck = await verifySecretAgainstRow(
+        targetRow,
+        currentPassword,
+        !PRIVILEGED_ROLES.has(authRes.role)
+      );
+      if (!currentCheck.matched) {
+        recordFailure(rateKey);
+        return jsonResponse({ error: "Current password is incorrect." }, 401);
+      }
+      loginAttempts.delete(rateKey);
+    } else {
+      // Exempt explicit verified admin/superadmin resets of ANOTHER user
+      if (!PRIVILEGED_ROLES.has(authRes.role)) {
+        return jsonResponse(
+          { error: "Forbidden: only verified admin or superadmin may reset another user's password." },
+          403
+        );
+      }
+
+      targetTenant =
+        authRes.role === "superadmin" && typeof body.targetTenantId === "string" && body.targetTenantId.trim()
+          ? body.targetTenantId.trim()
+          : callerTenant;
+
+      const { data: fetchedTarget, error: targetErr } = await adminClient
+        .from("users")
+        .select("*")
+        .eq("id", requestedTargetId)
+        .eq("tenant_id", targetTenant)
+        .maybeSingle();
+
+      if (targetErr || !fetchedTarget) {
+        return jsonResponse({ error: "Target account not found." }, 404);
+      }
+
+      targetRow = fetchedTarget as Record<string, unknown>;
+      targetData = (targetRow.data && typeof targetRow.data === "object"
+        ? { ...(targetRow.data as Record<string, unknown>) }
+        : {}) as Record<string, unknown>;
+      const targetRole = String(targetData.role ?? targetRow.role ?? "").trim().toLowerCase();
+
+      if (targetRole === "superadmin" && authRes.role !== "superadmin") {
+        return jsonResponse(
+          { error: "Forbidden: admin cannot reset a superadmin password." },
+          403
+        );
+      }
     }
 
     const nowIso = new Date().toISOString();
     const nowMs = Date.now();
-    const nextData = (row.data && typeof row.data === "object"
-      ? { ...(row.data as Record<string, unknown>) }
-      : {}) as Record<string, unknown>;
-    nextData.passwordHash = await hashPbkdf2(newPassword);
-    nextData.password = "";
-    nextData.hasPassword = true;
-    nextData.mustChangePassword = false;
-    nextData.passwordUpdatedAt = nowIso;
-    nextData.sessionRevokedBefore = nowMs;
+    targetData.passwordHash = await hashPbkdf2(newPassword);
+    targetData.password = "";
+    targetData.hasPassword = true;
+    targetData.mustChangePassword = !isSelfChange;
+    targetData.passwordUpdatedAt = nowIso;
+    targetData.sessionRevokedBefore = nowMs;
 
     const { error: updateError } = await adminClient
       .from("users")
-      .update({ data: nextData, password: "", updated_at: nowIso })
-      .eq("id", claims.sub)
-      .eq("tenant_id", claims.tenant_id);
+      .update({ data: targetData, password: "", updated_at: nowIso })
+      .eq("id", requestedTargetId)
+      .eq("tenant_id", targetTenant);
 
     if (updateError) {
       return jsonResponse({ error: "Failed to update password." }, 500);
     }
 
+    if (!isSelfChange) {
+      return jsonResponse({
+        ok: true,
+        user: sanitizeUserPayload({ ...targetRow, data: targetData }),
+      });
+    }
+
     const nowSec = Math.floor(nowMs / 1000);
     const rotatedToken = await signHs256Jwt(
       {
-        ...claims,
+        aud: "authenticated",
+        role: "authenticated",
+        sub: String(targetRow.id),
+        tenant_id: targetTenant,
+        bls_role: authRes.role,
+        school_id: String(targetRow.school_id || ""),
+        student_ids: Array.isArray(targetData.studentIds || targetRow.student_ids)
+          ? (targetData.studentIds || targetRow.student_ids)
+          : [],
         iat: nowSec,
         exp: nowSec + JWT_TTL_SECONDS,
       },
@@ -474,7 +697,7 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({
       token: rotatedToken,
       expiresAt: (nowSec + JWT_TTL_SECONDS) * 1000,
-      user: sanitizeUserPayload({ ...row, data: nextData }),
+      user: sanitizeUserPayload({ ...targetRow, data: targetData }),
     });
   }
 

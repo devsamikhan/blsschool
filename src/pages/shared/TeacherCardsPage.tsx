@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -605,20 +605,20 @@ export function TeacherCardsPage() {
     >
       {/* Compact Header Strip */}
       <section className="rounded-2xl border border-slate-800/80 dark:border-emerald-900/50 bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950 text-white shadow-md p-4 sm:p-5 space-y-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <h1 className="text-xl sm:text-2xl font-black tracking-tight text-white">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="text-xl sm:text-2xl font-black tracking-tight text-white truncate">
               Teacher ID Cards
             </h1>
-            <span className="inline-flex max-w-full items-center rounded-full bg-white/10 border border-white/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-100 truncate">
+            <p className="text-xs font-medium text-emerald-200/80 truncate mt-0.5">
               {schoolName}
-            </span>
+            </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
             <Link
               to={`/${roleBasePath}/teacher-attendance`}
-              className="inline-flex h-10 sm:h-9 items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 px-3 text-xs font-bold text-white transition-colors whitespace-nowrap"
+              className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 px-3 text-xs font-bold text-white transition-colors whitespace-nowrap"
             >
               <QrCode className="h-3.5 w-3.5 text-emerald-300 shrink-0" />
               <span>Attendance</span>
@@ -629,10 +629,11 @@ export function TeacherCardsPage() {
               size="sm"
               onClick={() => void usersQuery.refetch()}
               disabled={usersQuery.isFetching}
-              className="h-10 sm:h-9 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 px-3 text-xs font-bold text-slate-100 hover:text-white gap-1.5 whitespace-nowrap"
+              aria-label="Refresh"
+              className="min-h-[44px] sm:min-h-[36px] min-w-[44px] sm:min-w-0 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 px-3 text-xs font-bold text-slate-100 hover:text-white gap-1.5 whitespace-nowrap"
             >
               <RefreshCw className={cn('h-3.5 w-3.5', usersQuery.isFetching && 'animate-spin')} />
-              <span>Refresh</span>
+              <span className="hidden sm:inline">Refresh</span>
             </Button>
           </div>
         </div>
@@ -655,8 +656,8 @@ export function TeacherCardsPage() {
           </div>
         </div>
 
-        {/* 4 Compact Clickable Stat Buttons */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        {/* 4 Compact Clickable Filter KPI Buttons */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
           {statusTabs.map((stat) => {
             const Icon = stat.icon;
             const isActive = readinessFilter === stat.id;
@@ -667,7 +668,7 @@ export function TeacherCardsPage() {
                 onClick={() => setReadinessFilter(stat.id)}
                 aria-pressed={isActive}
                 className={cn(
-                  'min-h-[44px] text-left rounded-xl border px-3 py-2 transition-all min-w-0',
+                  'min-h-[44px] text-left rounded-xl border px-3 py-2 transition-all min-w-0 cursor-pointer',
                   isActive
                     ? stat.activeClass
                     : 'bg-white/[0.06] border-white/10 hover:bg-white/10 hover:border-white/20'
@@ -689,7 +690,7 @@ export function TeacherCardsPage() {
       </section>
 
       {/* Clean Toolbar */}
-      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs p-3.5 sm:p-4 space-y-3">
+      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-3.5 sm:p-4 space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
           <div className="min-w-0 sm:col-span-2 lg:col-span-5">
             <SearchBar
@@ -713,7 +714,7 @@ export function TeacherCardsPage() {
                 value={validityLabel}
                 onChange={(e) => handleValidityChange(e.target.value)}
                 placeholder="Valid from 2026 - 2028"
-                className="h-10 pl-9 rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 text-sm font-medium"
+                className="h-11 sm:h-10 pl-9 rounded-xl border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 text-base sm:text-sm font-medium"
               />
             </div>
           </div>
@@ -722,14 +723,14 @@ export function TeacherCardsPage() {
             <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
               Layout
             </span>
-            <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 p-1 border border-slate-200/80 dark:border-slate-700/80 h-10">
+            <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 p-1 border border-slate-200/80 dark:border-slate-700/80 h-11 sm:h-10">
               <button
                 type="button"
                 onClick={() => handleLayoutModeChange('fold_pair')}
                 className={cn(
-                  'rounded-lg px-2 text-xs font-bold whitespace-nowrap transition-all',
+                  'rounded-lg px-2 text-xs font-bold whitespace-nowrap transition-all cursor-pointer',
                   layoutMode === 'fold_pair'
-                    ? 'bg-emerald-600 text-white shadow-xs'
+                    ? 'bg-emerald-600 text-white shadow-sm'
                     : 'text-slate-600 dark:text-slate-300 hover:bg-white/80 dark:hover:bg-slate-700/70'
                 )}
               >
@@ -739,9 +740,9 @@ export function TeacherCardsPage() {
                 type="button"
                 onClick={() => handleLayoutModeChange('duplex_sheet')}
                 className={cn(
-                  'rounded-lg px-2 text-xs font-bold whitespace-nowrap transition-all',
+                  'rounded-lg px-2 text-xs font-bold whitespace-nowrap transition-all cursor-pointer',
                   layoutMode === 'duplex_sheet'
-                    ? 'bg-emerald-600 text-white shadow-xs'
+                    ? 'bg-emerald-600 text-white shadow-sm'
                     : 'text-slate-600 dark:text-slate-300 hover:bg-white/80 dark:hover:bg-slate-700/70'
                 )}
               >
@@ -751,42 +752,30 @@ export function TeacherCardsPage() {
           </div>
         </div>
 
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
-          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-            {statusTabs.map((chip) => (
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+              {filteredTeachers.length} teacher{filteredTeachers.length === 1 ? '' : 's'}
+            </span>
+            {readinessFilter !== 'all' && (
               <button
-                key={chip.id}
                 type="button"
-                onClick={() => setReadinessFilter(chip.id)}
-                className={cn(
-                  'inline-flex h-9 sm:h-8 items-center gap-1.5 rounded-full px-3 text-xs font-bold border transition-colors whitespace-nowrap',
-                  readinessFilter === chip.id
-                    ? 'bg-slate-900 dark:bg-emerald-600 text-white border-slate-900 dark:border-emerald-600 shadow-xs'
-                    : 'bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400 dark:hover:border-emerald-600'
-                )}
+                onClick={() => setReadinessFilter('all')}
+                className="inline-flex min-h-[32px] items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 cursor-pointer whitespace-nowrap"
               >
-                <span>{chip.chipLabel}</span>
-                <span
-                  className={cn(
-                    'rounded-full px-1.5 py-px text-[10px] font-extrabold tabular-nums',
-                    readinessFilter === chip.id
-                      ? 'bg-white/20 text-white'
-                      : 'bg-slate-200/80 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
-                  )}
-                >
-                  {chip.value}
-                </span>
+                <span>{statusTabs.find((s) => s.id === readinessFilter)?.chipLabel}</span>
+                <X className="h-3 w-3" />
               </button>
-            ))}
+            )}
 
-            <div className="hidden md:inline-flex items-center gap-1 ml-1 pl-2 border-l border-slate-200 dark:border-slate-700">
+            <div className="hidden lg:inline-flex items-center gap-1 ml-1 pl-2 border-l border-slate-200 dark:border-slate-700">
               <button
                 type="button"
                 onClick={() => setViewMode('table')}
                 aria-label="Table view"
                 aria-pressed={viewMode === 'table'}
                 className={cn(
-                  'p-1.5 rounded-lg border transition-colors',
+                  'p-1.5 rounded-lg border transition-colors cursor-pointer',
                   viewMode === 'table'
                     ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
                     : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
@@ -800,7 +789,7 @@ export function TeacherCardsPage() {
                 aria-label="Grid view"
                 aria-pressed={viewMode === 'grid'}
                 className={cn(
-                  'p-1.5 rounded-lg border transition-colors',
+                  'p-1.5 rounded-lg border transition-colors cursor-pointer',
                   viewMode === 'grid'
                     ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
                     : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
@@ -818,7 +807,7 @@ export function TeacherCardsPage() {
               size="sm"
               disabled={batchTargets.length === 0}
               onClick={() => openPreviewModal(batchTargets)}
-              className="h-10 sm:h-9 rounded-xl text-xs font-bold gap-1.5 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 px-2.5 sm:px-3"
+              className="min-h-[44px] sm:min-h-[36px] rounded-xl text-xs font-bold gap-1.5 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 px-2.5 sm:px-3"
             >
               <CreditCard className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">Preview</span>
@@ -829,7 +818,7 @@ export function TeacherCardsPage() {
               size="sm"
               disabled={batchTargets.length === 0 || isDownloading}
               onClick={() => void handleDownloadPdf(batchTargets, batchSlug, 'batch')}
-              className="h-10 sm:h-9 rounded-xl text-xs font-bold gap-1.5 px-2.5 sm:px-3"
+              className="min-h-[44px] sm:min-h-[36px] rounded-xl text-xs font-bold gap-1.5 px-2.5 sm:px-3"
             >
               {isDownloading && activeDownloadKey === 'batch' ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
@@ -843,7 +832,7 @@ export function TeacherCardsPage() {
               size="sm"
               disabled={batchTargets.length === 0 || isPrinting}
               onClick={() => void handlePrintCards(batchTargets, batchSlug)}
-              className="h-10 sm:h-9 rounded-xl text-xs font-bold gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs px-2.5 sm:px-3.5"
+              className="min-h-[44px] sm:min-h-[36px] rounded-xl text-xs font-bold gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm px-2.5 sm:px-3.5"
             >
               {isPrinting ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
@@ -860,7 +849,7 @@ export function TeacherCardsPage() {
       {usersQuery.isLoading ? (
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 flex items-center justify-center gap-2.5 text-slate-600 dark:text-slate-400">
           <Loader2 className="h-5 w-5 animate-spin text-emerald-600" />
-          <span className="text-sm font-semibold">Loading teachers...</span>
+          <span className="text-sm font-semibold">Loading...</span>
         </div>
       ) : usersQuery.isError ? (
         <div className="rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 p-6 text-center space-y-3">
@@ -880,7 +869,7 @@ export function TeacherCardsPage() {
             description={
               activeTeachers.length === 0
                 ? 'No active teachers yet.'
-                : 'Try another search or filter.'
+                : 'Clear search or filter.'
             }
           />
         </div>
@@ -888,7 +877,7 @@ export function TeacherCardsPage() {
         <>
           {/* Desktop Table View */}
           {viewMode === 'table' && (
-            <div className="hidden md:block rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs overflow-hidden">
+            <div className="hidden lg:block rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
               <div className="overflow-x-auto overscroll-x-contain">
                 <table className="w-full text-left border-collapse">
                   <thead>
@@ -940,7 +929,7 @@ export function TeacherCardsPage() {
                                 name={teacher.name}
                                 src={teacher.profilePic}
                                 showMissingPhotoBadge
-                                className="h-9 w-9 rounded-xl border-2 text-xs shadow-xs shrink-0"
+                                className="h-9 w-9 rounded-xl border-2 text-xs shadow-sm shrink-0"
                                 style={{ borderColor: teacherTheme.accent }}
                                 fallbackStyle={{
                                   backgroundColor: teacherTheme.soft,
@@ -1038,11 +1027,11 @@ export function TeacherCardsPage() {
             </div>
           )}
 
-          {/* Grid View (Desktop toggle) + Mobile Cards (< md) */}
+          {/* Grid View (Desktop toggle) + Mobile/Tablet Cards (< lg) */}
           <div
             className={cn(
               'grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3',
-              viewMode === 'table' && 'md:hidden'
+              viewMode === 'table' && 'lg:hidden'
             )}
           >
             {filteredTeachers.map((teacher) => {
@@ -1054,7 +1043,7 @@ export function TeacherCardsPage() {
                 <article
                   key={teacher.id}
                   className={cn(
-                    'rounded-2xl border bg-white dark:bg-slate-900 shadow-xs transition-all flex flex-col min-w-0 p-3.5 gap-3',
+                    'rounded-2xl border bg-white dark:bg-slate-900 shadow-sm transition-all flex flex-col min-w-0 p-3.5 gap-3',
                     isSelected
                       ? 'border-emerald-500 ring-2 ring-emerald-500/20'
                       : 'border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700'
@@ -1072,7 +1061,7 @@ export function TeacherCardsPage() {
                       name={teacher.name}
                       src={teacher.profilePic}
                       showMissingPhotoBadge
-                      className="h-11 w-11 rounded-xl border-2 text-xs shadow-xs shrink-0"
+                      className="h-11 w-11 rounded-xl border-2 text-xs shadow-sm shrink-0"
                       style={{ borderColor: teacherTheme.accent }}
                       fallbackStyle={{
                         backgroundColor: teacherTheme.soft,
@@ -1101,7 +1090,7 @@ export function TeacherCardsPage() {
                           void handleCopyEmployeeId(teacher.id, readiness.canonicalRegNo)
                         }
                         aria-label={`Copy ID ${readiness.canonicalRegNo}`}
-                        className="p-1.5 rounded-md text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-colors"
+                        className="h-9 w-9 inline-flex items-center justify-center rounded-md text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-colors"
                       >
                         {isCopied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                       </button>
@@ -1161,7 +1150,7 @@ export function TeacherCardsPage() {
         <div
           role="region"
           aria-label="Selected teachers batch actions"
-          className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-6 left-1/2 -translate-x-1/2 z-40 w-max max-w-[calc(100vw-1rem)] animate-in fade-in slide-in-from-bottom-4 duration-200"
+          className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-6 left-1/2 -translate-x-1/2 z-40 w-[calc(100vw-1rem)] sm:w-max max-w-[calc(100vw-1rem)] animate-in fade-in slide-in-from-bottom-4 duration-200"
         >
           <div className="flex flex-wrap sm:flex-nowrap items-center justify-center gap-1.5 rounded-2xl border border-emerald-500/35 bg-slate-900 dark:bg-slate-950 px-3 py-2 text-white shadow-2xl shadow-slate-950/50">
             <span className="inline-flex items-center gap-1.5 pr-2 sm:border-r sm:border-white/15 text-xs font-bold text-slate-100 whitespace-nowrap tabular-nums">

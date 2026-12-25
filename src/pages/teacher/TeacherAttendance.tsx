@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
-import { Class, User, AttendanceRecord, StudentAttendance, ParentNotification } from '../../types';
+import { Class, User, AttendanceRecord, StudentAttendance } from '../../types';
 import {
   getTeacherClasses,
   getAllClasses,
@@ -9,8 +9,6 @@ import {
   getAttendanceByDate,
   createAttendance,
   updateAttendance,
-  createParentNotification,
-  getAllParentNotifications,
 } from '../../lib/api';
 import {
   resolveTeacherClassesAndActiveStudents,
@@ -53,7 +51,12 @@ import { Skeleton } from '../../components/ui/SkeletonLoader';
 
 const getLocalDateString = () => todayLocalYmd();
 
-type ParentNotificationWithTargetDate = ParentNotification & { targetDate?: string };
+const VALID_ATTENDANCE_STATUSES = new Set<StudentAttendance['status']>([
+  'present',
+  'absent',
+  'late',
+  'leave',
+]);
 
 function stripCheckInMetadata(entry: StudentAttendance): StudentAttendance {
   const { checkInTime: _checkInTime, scanMethod: _scanMethod, ...rest } = entry;
@@ -607,6 +610,14 @@ export function TeacherAttendance() {
     [currentClassStudents]
   );
 
+  const getMissingUnmarkedStudents = useCallback((): User[] => {
+    const activeClassStudents = students.filter((s) => s.classId === selectedClassId);
+    return activeClassStudents.filter((s) => {
+      const entry = attendanceState[s.id];
+      return !entry || !VALID_ATTENDANCE_STATUSES.has(entry.status);
+    });
+  }, [students, selectedClassId, attendanceState]);
+
   const handleOpenConfirmModal = useCallback(() => {
     if (!user || !selectedClassId || !date) return;
 
@@ -617,13 +628,27 @@ export function TeacherAttendance() {
 
     if (!ensureWindowOpen()) return;
 
-    if (currentClassStudents.length === 0) {
+    const activeClassStudents = students.filter((s) => s.classId === selectedClassId);
+    if (activeClassStudents.length === 0) {
       toast.error('No active students in this class to mark.');
       return;
     }
 
+    const missing = getMissingUnmarkedStudents();
+    if (missing.length > 0) {
+      const sampleNames = missing
+        .slice(0, 5)
+        .map((s) => s.name)
+        .join(', ');
+      const suffix = missing.length > 5 ? `, and ${missing.length - 5} more` : '';
+      toast.error(
+        `Cannot submit incomplete register: ${missing.length} student(s) unmarked (${sampleNames}${suffix}).`
+      );
+      return;
+    }
+
     setIsConfirmModalOpen(true);
-  }, [user, selectedClassId, date, isLocked, ensureWindowOpen, currentClassStudents.length]);
+  }, [user, selectedClassId, date, isLocked, ensureWindowOpen, students, getMissingUnmarkedStudents]);
 
   // Keep focusedStudentId valid when filtered list changes
   useEffect(() => {
@@ -774,9 +799,31 @@ export function TeacherAttendance() {
       return;
     }
 
-    const activeClassStudentIdSet = new Set(
-      students.filter((s) => s.classId === selectedClassId).map((s) => s.id)
-    );
+    const activeClassStudents = students.filter((s) => s.classId === selectedClassId);
+    const activeClassStudentIdSet = new Set(activeClassStudents.map((s) => s.id));
+
+    if (activeClassStudents.length === 0) {
+      toast.error('No active students in this class to mark.');
+      setIsConfirmModalOpen(false);
+      return;
+    }
+
+    const missingStudents = activeClassStudents.filter((s) => {
+      const entry = attendanceState[s.id];
+      return !entry || !VALID_ATTENDANCE_STATUSES.has(entry.status);
+    });
+    if (missingStudents.length > 0) {
+      const sampleNames = missingStudents
+        .slice(0, 5)
+        .map((s) => s.name)
+        .join(', ');
+      const suffix = missingStudents.length > 5 ? `, and ${missingStudents.length - 5} more` : '';
+      toast.error(
+        `Cannot lock incomplete register: ${missingStudents.length} active student(s) missing status (${sampleNames}${suffix}).`
+      );
+      setIsConfirmModalOpen(false);
+      return;
+    }
 
     const recordsToSave = Object.values(attendanceState)
       .filter((entry) => activeClassStudentIdSet.has(entry.studentId))
@@ -795,8 +842,10 @@ export function TeacherAttendance() {
         };
       });
 
-    if (recordsToSave.length === 0) {
-      toast.error('No active students in this class to mark.');
+    if (recordsToSave.length !== activeClassStudents.length) {
+      toast.error(
+        `Cannot lock incomplete register: ${recordsToSave.length}/${activeClassStudents.length} active students marked.`
+      );
       setIsConfirmModalOpen(false);
       return;
     }
@@ -837,69 +886,19 @@ export function TeacherAttendance() {
       isDirtyRef.current = false;
       touchedStudentIdsRef.current.clear();
 
-      const absentStudents = recordsToSave.filter((r) => r.status === 'absent');
-      const existingNotifs = (await getAllParentNotifications().catch(() => [])) as ParentNotificationWithTargetDate[];
-      const alreadyNotifiedStudentIds = new Set(
-        existingNotifs
-          .filter((n) => {
-            if (n.classId !== selectedClassId || n.type !== 'absent') return false;
-            const notifDate =
-              n.targetDate ||
-              (n.createdAt && !Number.isNaN(Date.parse(n.createdAt))
-                ? todayLocalYmd(new Date(n.createdAt))
-                : '');
-            return notifDate === date;
-          })
-          .map((n) => n.studentId)
-      );
-
-      const absentStudentsToNotify = absentStudents.filter(
-        (s) => !alreadyNotifiedStudentIds.has(s.studentId)
-      );
-
-      const notifResults = await Promise.allSettled(
-        absentStudentsToNotify.map((s) =>
-          createParentNotification({
-            studentId: s.studentId,
-            studentName: s.studentName,
-            studentRegNo: s.regNo,
-            classId: selectedClassId,
-            className: classLabel,
-            title: 'Absentee Alert',
-            message: `${s.studentName} was marked Absent on ${date}.`,
-            type: 'absent',
-            senderName: user.name,
-            senderRole: 'teacher',
-            channel: 'push',
-            targetDate: date,
-            isRead: false,
-            createdAt: nowIso,
-          } as Omit<ParentNotificationWithTargetDate, 'id'> as Omit<ParentNotification, 'id'>)
-        )
-      );
+      // IMPORTANT: Do NOT dispatch parent absentee notifications here!
+      // Parent alerts are strictly dispatched ONLY after Principal approves the register
+      // via `approveClassAttendanceAndNotifyParents`.
+      const absentCountSaved = recordsToSave.filter((r) => r.status === 'absent').length;
 
       await fetchDateRecords();
       setIsConfirmModalOpen(false);
 
-      const failedAlerts = notifResults.filter((r) => r.status === 'rejected').length;
-      if (absentStudentsToNotify.length > 0 && failedAlerts === 0) {
-        const skippedCount = absentStudents.length - absentStudentsToNotify.length;
-        toast.success(
-          skippedCount > 0
-            ? `Attendance locked & sent to Principal. ${absentStudentsToNotify.length} new absentee alert(s) dispatched (${skippedCount} already notified).`
-            : `Attendance locked & sent to Principal. ${absentStudentsToNotify.length} absentee alert(s) dispatched.`
-        );
-      } else if (failedAlerts > 0) {
-        toast.warning(
-          `Attendance locked & sent to Principal, though ${failedAlerts} absentee alert(s) could not be queued.`
-        );
-      } else if (absentStudents.length > 0) {
-        toast.success(
-          `Attendance locked & sent to Principal (absentee alerts for all ${absentStudents.length} absent student(s) were already sent).`
-        );
-      } else {
-        toast.success('Attendance locked & sent to Principal successfully.');
-      }
+      toast.success(
+        absentCountSaved > 0
+          ? `Attendance locked & sent to Principal for approval. ${absentCountSaved} absent student(s) will be notified to parents after Principal approval.`
+          : 'Attendance locked & sent to Principal for approval.'
+      );
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to submit attendance.';
       toast.error(message);
@@ -1851,7 +1850,7 @@ export function TeacherAttendance() {
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-rose-800 dark:text-rose-300">
                 <span className="inline-flex items-center gap-2">
                   <BellRing className="h-4 w-4 shrink-0" />
-                  Parent Absentee Alerts Will Be Sent To ({absentStudentsList.length}):
+                  Marked Absent ({absentStudentsList.length}) — Alerts send only after Principal approval:
                 </span>
                 <span className="text-[10px] font-semibold text-rose-600 dark:text-rose-400">
                   Tap to quick-fix
@@ -1904,6 +1903,16 @@ export function TeacherAttendance() {
               All {currentClassStudents.length} students are present/late/on leave. No parent absentee alerts will be sent.
             </div>
           )}
+
+          <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/20 px-3.5 py-2.5 flex items-center justify-between text-xs font-semibold text-emerald-800 dark:text-emerald-300">
+            <span className="inline-flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+              Roster completeness verified
+            </span>
+            <span className="font-mono font-bold">
+              {currentClassStudents.length}/{students.filter((s) => s.classId === selectedClassId).length} marked
+            </span>
+          </div>
 
           <div className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 p-3.5 flex items-start gap-2.5 text-xs">
             <Lock className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />

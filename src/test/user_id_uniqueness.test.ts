@@ -64,7 +64,7 @@ describe('User & Account ID Uniqueness Engine', () => {
       { id: 't1', role: 'teacher', schoolId: 'BLS-21-0002', tenantId: DEFAULT_TENANT_ID },
     ];
 
-    expect(generateNextRegNo(existing as User[], 'Class 1', nov2026)).toBe('BLS-21-0003');
+    expect(generateNextRegNo(existing as User[], 'Class 1', nov2026)).toBe('BLS-27-0003');
   });
 
   it('assigns distinct sequential schoolIds to Teacher, Principal, and Accountant and strips stale regNo on non-students', async () => {

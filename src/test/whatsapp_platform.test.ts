@@ -237,8 +237,7 @@ describe('Cross-Platform WhatsApp Architecture (whatsapp.ts)', () => {
       expect(result.method).toBe('window-open');
       expect(windowOpenSpy).toHaveBeenCalledWith(
         'https://web.whatsapp.com/send?phone=923001234567&text=Fallback%20Test',
-        '_blank',
-        'noopener,noreferrer'
+        '_blank'
       );
     });
 
@@ -256,7 +255,7 @@ describe('Cross-Platform WhatsApp Architecture (whatsapp.ts)', () => {
       expect(result.method).toBe('android-intent');
       expect(result.platform).toBe('android-tauri');
       expect(result.url).toBe('https://api.whatsapp.com/send?phone=923217778899&text=Fee%20Reminder');
-      expect(windowOpenSpy).toHaveBeenCalledWith(result.url, '_blank', 'noopener,noreferrer');
+      expect(windowOpenSpy).toHaveBeenCalledWith(result.url, '_blank');
       expect(mocks.shellOpen).not.toHaveBeenCalled();
     });
 

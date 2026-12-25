@@ -1207,7 +1207,7 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
             aria-activedescendant={activeDisplayItem?.optionId}
             enterKeyHint="search"
             data-compact="true"
-            placeholder="Search students, +923..., classes, vouchers, or pages..."
+            placeholder="Search students, phone, classes, vouchers..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             aria-label="Search commands, students, classes, fee vouchers, and pages"
@@ -1300,7 +1300,7 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
                             : 'hover:bg-slate-100/80 dark:hover:bg-slate-800/70'
                         )}
                       >
-                        <div className="flex items-center gap-3 min-w-0">
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
                           <PaletteItemLeading
                             icon={Icon}
                             avatarUrl={item.avatarUrl}
@@ -1341,11 +1341,11 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
                 <Search className="w-5 h-5" aria-hidden="true" />
               </div>
               <div className="space-y-1">
-                <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-                  No matching pages, records, or commands found for "{query}".
+                <p className="text-sm font-semibold text-slate-700 dark:text-slate-200 break-words">
+                  No results for &ldquo;{query}&rdquo;
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Try searching by student name, Reg No, 0300... phone, class, or voucher number.
+                  Try a name, Reg No, phone, class, or voucher.
                 </p>
               </div>
               <button
@@ -1365,7 +1365,7 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
 
         {/* Footer info */}
         <div className="px-4 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/60 flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono shrink-0">
-          <span className="truncate">BLS School Navigation Palette</span>
+          <span className="truncate">Quick Search</span>
           <span className="shrink-0">
             Role:{' '}
             <strong className="text-indigo-600 dark:text-emerald-400">

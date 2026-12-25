@@ -532,11 +532,10 @@ export function UserSecurityRbacModal({
         {activeTab === 'permissions' && (
           <div className="space-y-4">
             {isPrivilegedRoot && (
-              <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 p-3 text-xs text-amber-800 dark:text-amber-300">
+              <div className="flex items-start gap-2.5 rounded-2xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 p-3 text-xs text-amber-800 dark:text-amber-300">
                 <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
                 <span>
-                  Root Admin & SuperAdmin accounts retain all core administrative safeguards so
-                  campus governance cannot be locked out.
+                  Root Admin &amp; SuperAdmin retain core safeguards to prevent lockout.
                 </span>
               </div>
             )}
@@ -545,7 +544,7 @@ export function UserSecurityRbacModal({
               {groupedPermissions.map(({ group, items }) => (
                 <div
                   key={group}
-                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/50 p-3.5"
+                  className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-3.5"
                 >
                   <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2.5">
                     {group}
@@ -592,14 +591,14 @@ export function UserSecurityRbacModal({
         {activeTab === 'credentials' && (
           <form id={credentialsFormId} onSubmit={handleResetCredentials} className="space-y-4">
             {/* Current Credential Status Card */}
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 space-y-2.5">
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-3.5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
                   <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                   <span>Current Credential Status</span>
                 </div>
                 {targetUser.passwordUpdatedAt && (
-                  <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  <span className="text-[11px] font-medium tabular-nums text-slate-600 dark:text-slate-300">
                     Updated: {formatDateTime(targetUser.passwordUpdatedAt)}
                   </span>
                 )}
@@ -660,13 +659,10 @@ export function UserSecurityRbacModal({
               </div>
             </div>
 
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-3.5 text-xs text-slate-600 dark:text-slate-300 flex items-start gap-2.5">
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-3 text-xs text-slate-600 dark:text-slate-300 flex items-start gap-2.5">
               <Lock className="h-4 w-4 text-indigo-500 shrink-0 mt-0.5" />
               <div className="min-w-0 break-words">
-                Credentials are salted and hashed with PBKDF2-SHA256 before saving. Plaintext
-                secrets are never stored in the user directory table and are shown only once below.
-                Leave fields blank if you only want to update one credential — existing credentials
-                remain intact.
+                Salted &amp; hashed with PBKDF2-SHA256. Blank fields keep existing credentials unchanged.
               </div>
             </div>
 
@@ -698,7 +694,7 @@ export function UserSecurityRbacModal({
                     type={showPassword ? 'text' : 'password'}
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="Min 6 chars (not welcome123)"
+                    placeholder="Min 8 characters"
                     className="w-full min-h-[44px] h-11 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 pr-12 text-base sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                   <button
@@ -738,13 +734,13 @@ export function UserSecurityRbacModal({
                   value={newPin}
                   onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ''))}
                   placeholder="e.g. 4829"
-                  className="w-full min-h-[44px] h-11 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-base sm:text-sm font-mono tracking-widest text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full min-h-[44px] h-11 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-base sm:text-sm font-mono tabular-nums tracking-widest text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>
             </div>
 
             {/* First-login policy toggle */}
-            <label className="min-h-[44px] flex items-center gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 cursor-pointer">
+            <label className="min-h-[44px] flex items-center gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-3 cursor-pointer">
               <input
                 type="checkbox"
                 checked={mustChangePassword}
@@ -753,12 +749,10 @@ export function UserSecurityRbacModal({
               />
               <div className="text-xs sm:text-sm min-w-0">
                 <div className="font-semibold text-slate-900 dark:text-slate-100">
-                  Require user to change this password on their next login (recommended only for
-                  temporary reset passwords)
+                  Require user to change this password on their next login
                 </div>
-                <div className="text-xs text-slate-600 dark:text-slate-400">
-                  Leave unchecked for normal admin updates. When checked, the user must set a new
-                  personal password before accessing the dashboard.
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  Recommended only for temporary reset passwords.
                 </div>
               </div>
             </label>
@@ -831,16 +825,16 @@ export function UserSecurityRbacModal({
         {/* TAB 3: DEVICES & FORCE LOGOUT */}
         {activeTab === 'sessions' && (
           <div className="space-y-4">
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="space-y-1 text-xs min-w-0">
                 <div className="font-semibold text-slate-800 dark:text-slate-100 break-words">
                   Last Login:{' '}
-                  <span className="font-normal text-slate-600 dark:text-slate-300">
+                  <span className="font-normal tabular-nums text-slate-600 dark:text-slate-300">
                     {formatDateTime(targetUser.lastLoginAt)}
                     {targetUser.lastLoginDevice ? ` • ${targetUser.lastLoginDevice}` : ''}
                   </span>
                 </div>
-                <div className="text-slate-500 dark:text-slate-400 break-words">
+                <div className="text-slate-500 dark:text-slate-400 tabular-nums break-words">
                   Revocation Cutoff:{' '}
                   {effectiveRevokedBefore > 0
                     ? formatDateTime(effectiveRevokedBefore)
@@ -877,8 +871,8 @@ export function UserSecurityRbacModal({
                         <div className="text-sm font-semibold text-slate-900 dark:text-white break-words">
                           {session.deviceLabel}
                         </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400 break-words">
-                          Signed in: {formatDateTime(session.issuedAt)} • Last seen:{' '}
+                        <div className="text-xs tabular-nums text-slate-500 dark:text-slate-400 break-words">
+                          Signed in: {formatDateTime(session.issuedAt)} &bull; Last seen:{' '}
                           {formatDateTime(session.lastSeenAt)}
                         </div>
                       </div>
@@ -898,12 +892,11 @@ export function UserSecurityRbacModal({
               </div>
             )}
 
-            <div className="rounded-xl border border-rose-200 dark:border-rose-900/70 bg-rose-50/70 dark:bg-rose-950/30 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="rounded-2xl border border-rose-200 dark:border-rose-900/70 bg-rose-50/70 dark:bg-rose-950/30 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-start gap-2.5 text-xs text-rose-800 dark:text-rose-300 min-w-0">
                 <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
                 <span className="min-w-0 break-words">
-                  Revoking all sessions sets a new <code>sessionRevokedBefore</code> epoch so every
-                  other Windows, Android, or Web session is forced to sign out.
+                  Invalidates every other Windows, Android, or Web session immediately.
                 </span>
               </div>
               <Button

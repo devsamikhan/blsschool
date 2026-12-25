@@ -6,7 +6,11 @@ import { getAllClasses, getAllUsers, recordActivityLog } from '@/lib/api';
 import { createUserWithRelations } from '@/lib/DataManager';
 import { cn } from '@/lib/utils';
 import { openWhatsApp } from '@/lib/whatsapp';
-import { validatePasswordStrength } from '@/lib/security/credentialCrypto';
+import {
+  generateSecureTempPassword,
+  MIN_PASSWORD_LENGTH,
+  validatePasswordStrength,
+} from '@/lib/security/credentialCrypto';
 import { getActiveTenantRecord } from '@/lib/saas/tenantManager';
 import { formatRoleLabel } from '@/lib/pdf/pythonPrintClient';
 import { toast } from 'sonner';
@@ -124,7 +128,7 @@ export function QuickAccountGeneratorModal({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
   const [createdUser, setCreatedUser] = useState<User | null>(null);
-  const [createdPassword, setCreatedPassword] = useState<string>('welcome123');
+  const [createdPassword, setCreatedPassword] = useState<string>('');
   const [copied, setCopied] = useState(false);
 
   // Sync / reset state whenever modal opens
@@ -148,7 +152,7 @@ export function QuickAccountGeneratorModal({
       setPin(generatedInitialPin);
       setCustomPassword('');
       setClassId('');
-      setCreatedPassword('welcome123');
+      setCreatedPassword('');
     }
 
     let cancelled = false;
@@ -227,7 +231,9 @@ export function QuickAccountGeneratorModal({
     const cleanPin = pin.trim();
     const enteredCustomPassword = customPassword.trim();
     const usedDefaultPassword = enteredCustomPassword.length === 0;
-    const finalPassword = usedDefaultPassword ? 'welcome123' : enteredCustomPassword;
+    const finalPassword = usedDefaultPassword
+      ? generateSecureTempPassword()
+      : enteredCustomPassword;
 
     if (!cleanName) {
       setFormError('Please enter full name.');
@@ -249,7 +255,9 @@ export function QuickAccountGeneratorModal({
     if (!usedDefaultPassword) {
       const passCheck = validatePasswordStrength(enteredCustomPassword, 'password');
       if (!passCheck.valid) {
-        setFormError(passCheck.reason || 'Password must be at least 6 characters long.');
+        setFormError(
+          passCheck.reason || `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`
+        );
         return;
       }
     }
@@ -327,7 +335,11 @@ export function QuickAccountGeneratorModal({
       `• *School ID:* ${createdUser.schoolId}`,
       `• *Registered Email:* ${createdUser.email || 'N/A'}`,
       `• *4-Digit Secret PIN:* ${displayPin}`,
-      ...(createdPassword ? [`• *Password:* ${createdPassword}`] : []),
+      ...(createdPassword
+        ? [
+            `• *${createdUser.mustChangePassword ? 'Temporary Password' : 'Password'}:* ${createdPassword}`,
+          ]
+        : []),
       ...(assignedClassLabel ? [`• *Assigned Class:* ${assignedClassLabel}`] : []),
       '',
       '*How to Login:*',
@@ -436,8 +448,8 @@ export function QuickAccountGeneratorModal({
       title={createdUser ? 'Send Access Instructions' : 'Quick Account & PIN Generator'}
       subtitle={
         createdUser
-          ? `Share login credentials directly with ${createdUser.name}`
-          : 'Provision staff or member access with Email & 4-Digit Secret PIN'
+          ? `Share login access with ${createdUser.name}.`
+          : 'Create a staff account with Email & 4-digit PIN.'
       }
       maxWidth="lg"
       footer={modalFooter}
@@ -514,7 +526,7 @@ export function QuickAccountGeneratorModal({
                   setEmail(e.target.value);
                   setFormError('');
                 }}
-                placeholder="e.g. usama@blsschool.edu"
+                placeholder="e.g. usama@blsschool.edu.pk"
                 className={cn(
                   'w-full min-h-[44px] h-11 pl-9 pr-3 rounded-xl border bg-white dark:bg-slate-950 text-base sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2',
                   isDuplicateEmail
@@ -530,7 +542,7 @@ export function QuickAccountGeneratorModal({
             <label className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
               System Role
             </label>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2">
               {SYSTEM_ROLES.map((item) => {
                 const selected = role === item.value;
                 return (
@@ -546,8 +558,8 @@ export function QuickAccountGeneratorModal({
                     className={cn(
                       'px-3 py-2 min-h-[44px] rounded-xl border text-left transition-all',
                       selected
-                        ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-500 text-indigo-700 dark:text-indigo-300 shadow-xs'
-                        : 'bg-slate-50/70 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                        ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-500 text-indigo-700 dark:text-indigo-300 shadow-sm'
+                        : 'bg-slate-50/70 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
                     )}
                   >
                     <div className="text-xs font-bold flex items-center justify-between">
@@ -584,7 +596,7 @@ export function QuickAccountGeneratorModal({
                     value={pin}
                     onChange={(e) => handlePinChange(e.target.value)}
                     placeholder="1000–9999"
-                    className="w-full min-h-[44px] h-11 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-sm font-mono font-extrabold tracking-[0.25em] text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
+                    className="w-full min-h-[44px] h-11 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-sm font-mono tabular-nums font-extrabold tracking-[0.25em] text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
                   />
                 </div>
                 <Button
@@ -595,7 +607,7 @@ export function QuickAccountGeneratorModal({
                   title="Regenerate 4-digit PIN"
                 >
                   <RefreshCw className="h-3.5 w-3.5 mr-1.5 shrink-0" />
-                  Regenerate PIN
+                  Regenerate
                 </Button>
               </div>
               {pin.length > 0 && !pinValidation.valid && pinValidation.reason && (
@@ -622,7 +634,7 @@ export function QuickAccountGeneratorModal({
                     setCustomPassword(e.target.value);
                     setFormError('');
                   }}
-                  placeholder="Default: welcome123 (prompts change on login)"
+                  placeholder="Auto-generated if blank"
                   className="w-full min-h-[44px] h-11 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-base sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/40 focus:border-indigo-500"
                 />
               </div>
@@ -677,10 +689,10 @@ export function QuickAccountGeneratorModal({
               </div>
               <div className="min-w-0">
                 <p className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200">
-                  Account Active &amp; Ready to Share
+                  Account Active
                 </p>
                 <p className="text-[11px] text-emerald-700 dark:text-emerald-400 break-words">
-                  {createdUser.name} can sign in immediately using Email or School ID + PIN.
+                  {createdUser.name} can sign in with Email or School ID + PIN.
                 </p>
               </div>
             </div>
@@ -691,23 +703,23 @@ export function QuickAccountGeneratorModal({
 
           {/* Highlighted Credential Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 min-w-0">
+            <div className="p-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
               <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">School ID</span>
-              <span className="text-xs font-mono font-bold text-slate-900 dark:text-white select-all break-all mt-0.5 block">
+              <span className="text-xs font-mono tabular-nums font-bold text-slate-900 dark:text-white select-all break-all mt-0.5 block">
                 {createdUser.schoolId}
               </span>
             </div>
-            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 min-w-0">
+            <div className="p-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
               <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">Registered Email</span>
               <span className="text-xs font-semibold text-slate-900 dark:text-white select-all break-all sm:truncate mt-0.5 block">
                 {createdUser.email || 'N/A'}
               </span>
             </div>
-            <div className="p-2.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 min-w-0">
+            <div className="p-3 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 shadow-sm min-w-0">
               <span className="text-[10px] font-bold uppercase text-indigo-600 dark:text-indigo-400 block">
                 4-Digit Secret PIN
               </span>
-              <span className="text-sm font-mono font-extrabold tracking-[0.2em] text-indigo-700 dark:text-indigo-300 select-all mt-0.5 block">
+              <span className="text-sm font-mono tabular-nums font-extrabold tracking-[0.2em] text-indigo-700 dark:text-indigo-300 select-all mt-0.5 block">
                 {createdUser.pin || (hasConfiguredPin ? '••••' : '----')}
               </span>
             </div>
@@ -716,9 +728,9 @@ export function QuickAccountGeneratorModal({
           {/* Formatted WhatsApp / Email Message Box */}
           <div className="space-y-1.5">
             <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Formatted Access Instructions
+              Access Instructions
             </label>
-            <pre className="w-full p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] leading-relaxed font-mono text-slate-700 dark:text-slate-200 whitespace-pre-wrap break-words [overflow-wrap:anywhere] select-all max-h-56 overflow-y-auto">
+            <pre className="w-full p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[11px] leading-relaxed font-mono text-slate-700 dark:text-slate-200 whitespace-pre-wrap break-words [overflow-wrap:anywhere] select-all max-h-56 overflow-y-auto shadow-sm">
               {shareMessage}
             </pre>
           </div>

@@ -888,21 +888,21 @@ describe('Student ID Card (Real QR) & QR Auto-Attendance System', () => {
     expect(screen.getByText(/Beta Science Academy/)).toBeTruthy();
     expect(screen.queryByText(/Leaked Default School/)).toBeNull();
 
-    // Readiness telemetry: 2 active students (Alumni excluded), 1 of 2 Print-Ready (50%)
+    // Readiness telemetry: 2 active students (Alumni excluded), 1/2 ready (50%)
     expect(screen.getByText('Print Ready')).toBeTruthy();
-    expect(screen.getByText('1 of 2 Print-Ready')).toBeTruthy();
-    expect(screen.getByText('50%')).toBeTruthy();
-    expect(screen.getByText('2 Students')).toBeTruthy();
+    expect(screen.getByText('1/2 ready')).toBeTruthy();
+    expect(screen.getAllByText('50%').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('2').length).toBeGreaterThanOrEqual(1);
 
     // Enter Step 2 and verify Alumni student is excluded while active students & readiness tags render
-    fireEvent.click(screen.getByRole('button', { name: /Student List/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Roster$/i }));
     await waitFor(() => {
       expect(screen.getAllByText('Ayesha Noor').length).toBeGreaterThanOrEqual(1);
     });
     expect(screen.getAllByText('Bilal Tariq').length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText('Former Alumni Student')).toBeNull();
-    expect(screen.getByText(/Print Ready \(1\)/)).toBeTruthy();
-    expect(screen.getByText(/Missing Reg No \(1\)/)).toBeTruthy();
+    expect(screen.getByText(/Ready \(1\)/)).toBeTruthy();
+    expect(screen.getByText(/No Reg No \(1\)/)).toBeTruthy();
 
     // Disabled pro_print module blocks gracefully
     const lockedTenant: SaaSTenant = {
@@ -927,6 +927,6 @@ describe('Student ID Card (Real QR) & QR Auto-Attendance System', () => {
         )
       )
     );
-    expect(screen.getByText('ID Card Studio Locked')).toBeTruthy();
+    expect(screen.getByText('Module Disabled')).toBeTruthy();
   });
 });

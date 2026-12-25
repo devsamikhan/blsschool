@@ -161,7 +161,7 @@ export const SearchBar = React.forwardRef<HTMLInputElement, SearchBarProps>(
               }}
               aria-label="Clear search"
               title="Clear search (Esc)"
-              className="pointer-events-auto h-11 w-11 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 transition-colors"
+              className="pointer-events-auto h-11 w-11 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             >
               <X className="h-4 w-4 shrink-0" />
             </button>

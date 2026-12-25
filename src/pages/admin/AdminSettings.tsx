@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ProfileSettings } from '../shared/ProfileSettings';
+import { FinanceLaunchSettingsCard } from '../../components/admin/FinanceLaunchSettingsCard';
 import { purgeAndBootstrapRootAdminOnly } from '../../lib/dummyDataSeeder';
 import { ALL_SYNCED_RESOURCES, getSupabaseSyncStatus, pushMutationToSupabase } from '../../lib/supabase/supabaseSync';
 import { isSupabaseConfigured } from '../../lib/supabase/client';
@@ -29,14 +30,14 @@ import { CURRENT_APP_VERSION } from '../../lib/updater/updateService';
 import type { SaaSModuleKey, User, UserRole } from '../../types';
 
 const MODULE_LABELS: { key: SaaSModuleKey; label: string }[] = [
-  { key: 'fees', label: 'Fee Ledger & Challans' },
-  { key: 'diaries', label: 'Daily Class Diaries' },
-  { key: 'attendance', label: 'Attendance Register' },
-  { key: 'inventory', label: 'Asset Inventory' },
-  { key: 'p2p_mesh', label: 'LAN P2P Mesh Sync' },
-  { key: 'cloud_sync', label: 'Cloud Postgres Sync' },
-  { key: 'ai_agents', label: 'AI Governance Agents' },
-  { key: 'pro_print', label: '3-Part Pro Printing' },
+  { key: 'fees', label: 'Fees & Challans' },
+  { key: 'diaries', label: 'Class Diaries' },
+  { key: 'attendance', label: 'Attendance' },
+  { key: 'inventory', label: 'Inventory' },
+  { key: 'p2p_mesh', label: 'LAN Sync' },
+  { key: 'cloud_sync', label: 'Cloud Sync' },
+  { key: 'ai_agents', label: 'AI Agents' },
+  { key: 'pro_print', label: 'Pro Printing' },
 ];
 
 interface PendingBackupSummary {
@@ -899,7 +900,7 @@ export function AdminSettings() {
       const compressedDataUrl = await compressSchoolLogoFile(file);
       setLogoUrl(compressedDataUrl);
       setLogoPreviewError(false);
-      toast.success('School logo prepared (128×128). Click "Save School Identity" to apply.');
+      toast.success('Logo ready. Click Save Changes to apply.');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to process selected logo.');
     } finally {
@@ -910,7 +911,7 @@ export function AdminSettings() {
   const handleResetLogo = () => {
     setLogoUrl('');
     setLogoPreviewError(false);
-    toast.info('Default BLS crest selected. Click "Save School Identity" to apply.');
+    toast.info('Default logo selected. Click Save Changes to apply.');
   };
 
   const handleSchoolUpdate = async (e: React.FormEvent) => {
@@ -1148,112 +1149,100 @@ export function AdminSettings() {
   };
 
   return (
-    <div className="space-y-6 animate-in fade-in duration-500 pb-16 max-w-5xl mx-auto">
-      {/* Consistent Header Banner across all 3 tabs */}
-      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 shadow-xs relative overflow-hidden">
-        <div className="relative z-10 space-y-3">
-          <div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-              Settings
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
-              Manage profile, school identity, plan limits, and backups.
-            </p>
-          </div>
+    <div className="space-y-5 animate-in fade-in duration-300 pb-12 max-w-5xl mx-auto min-w-0">
+      {/* Compact Executive Header */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 px-4 py-3.5 sm:px-5 sm:py-4 shadow-sm min-w-0">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 min-w-0">
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight shrink-0">
+            Settings
+          </h1>
 
-          <div className="relative">
-            <div className="flex flex-nowrap overflow-x-auto overscroll-x-contain no-scrollbar gap-2 pt-1 pr-8">
-              <button
-                type="button"
-                className={cn(
-                  'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0',
-                  activeTab === 'profile'
-                    ? 'bg-indigo-600 text-white shadow-sm'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                )}
-                onClick={() => handleTabChange('profile')}
-              >
-                Profile
-              </button>
-              <button
-                type="button"
-                className={cn(
-                  'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0',
-                  activeTab === 'school'
-                    ? 'bg-indigo-600 text-white shadow-sm'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                )}
-                onClick={() => handleTabChange('school')}
-              >
-                School &amp; Plan
-              </button>
-              <button
-                type="button"
-                className={cn(
-                  'px-4 min-h-[44px] py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0',
-                  activeTab === 'backup'
-                    ? 'bg-indigo-600 text-white shadow-sm'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                )}
-                onClick={() => handleTabChange('backup')}
-              >
-                Backups
-              </button>
+          <div className="relative min-w-0">
+            <div
+              role="tablist"
+              aria-label="Settings sections"
+              className="flex flex-nowrap overflow-x-auto overscroll-x-contain no-scrollbar gap-1.5 pr-6 lg:pr-0"
+            >
+              {(
+                [
+                  { id: 'profile', label: 'Profile' },
+                  { id: 'school', label: 'School & Plan' },
+                  { id: 'backup', label: 'Backups' },
+                ] as { id: SettingsTab; label: string }[]
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === tab.id}
+                  className={cn(
+                    'px-4 min-h-[44px] py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 touch-manipulation',
+                    activeTab === tab.id
+                      ? 'bg-indigo-600 text-white shadow-sm'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  )}
+                  onClick={() => handleTabChange(tab.id)}
+                >
+                  {tab.label}
+                </button>
+              ))}
             </div>
-            <div className="pointer-events-none absolute right-0 top-2 bottom-0 w-8 bg-gradient-to-l from-white dark:from-slate-900 to-transparent sm:hidden" />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute right-0 top-0 bottom-0 w-8 bg-gradient-to-l from-white dark:from-slate-900 to-transparent lg:hidden"
+            />
           </div>
         </div>
       </div>
 
-      <div>
+      <div className="min-w-0">
         {activeTab === 'profile' && <ProfileSettings embedded />}
 
         {activeTab === 'school' && (
-          <div className="space-y-6">
-            <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 md:p-8 shadow-sm space-y-6">
-              <div className="flex items-center gap-3 pb-4 border-b border-slate-100 dark:border-slate-800">
-                <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
-                  <Globe className="h-5 w-5" />
+          <div className="space-y-5 min-w-0">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 shadow-sm space-y-5 min-w-0">
+              <div className="flex items-center gap-3 pb-3.5 border-b border-slate-100 dark:border-slate-800">
+                <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                  <Globe className="h-4 w-4" />
                 </div>
-                <div className="min-w-0">
-                  <h2 className="text-base font-bold text-slate-900 dark:text-white">School Profile</h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">Appears on ID cards, reports, and fee vouchers.</p>
-                </div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-white truncate">
+                  School Profile
+                </h2>
               </div>
 
               <form onSubmit={handleSchoolUpdate} className="space-y-4">
-                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="w-16 h-16 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-1.5 flex items-center justify-center shrink-0 overflow-hidden shadow-2xs">
+                <div className="p-3.5 sm:p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 min-w-0">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-14 h-14 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-1 flex items-center justify-center shrink-0 overflow-hidden shadow-sm">
                       {!logoPreviewError ? (
                         <img
                           src={logoUrl || DEFAULT_SCHOOL_LOGO_PATH}
-                          alt="School Crest Preview"
+                          alt="School logo preview"
                           onError={() => setLogoPreviewError(true)}
                           className="w-full h-full object-contain"
                         />
                       ) : (
-                        <ImageIcon className="h-6 w-6 text-slate-400" />
+                        <ImageIcon className="h-5 w-5 text-slate-400" />
                       )}
                     </div>
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wider">
-                          School Crest / Logo
+                        <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          School Logo
                         </span>
                         <span
                           className={cn(
-                            'px-2 py-0.5 rounded-md text-[10px] font-bold uppercase',
+                            'px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase',
                             logoUrl
                               ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-300'
-                              : 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300'
+                              : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300'
                           )}
                         >
-                          {logoUrl ? 'Custom Logo' : 'Default BLS Crest'}
+                          {logoUrl ? 'Custom' : 'Default'}
                         </span>
                       </div>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                        PNG, JPEG, or WebP. Auto-resized to 128×128 (≤ 40 KB) for ID cards, challans, and PDFs.
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        PNG, JPEG, WebP · 128×128 (max 40 KB)
                       </p>
                     </div>
                   </div>
@@ -1261,12 +1250,12 @@ export function AdminSettings() {
                   <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
                     <label
                       className={cn(
-                        'min-h-[44px] h-11 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap',
+                        'min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap focus-within:ring-2 focus-within:ring-indigo-500 focus-within:ring-offset-2 dark:focus-within:ring-offset-slate-900',
                         (isProcessingLogo || isSavingSchool) && 'opacity-60 pointer-events-none'
                       )}
                     >
                       <Upload className="h-4 w-4 shrink-0" />
-                      <span>{isProcessingLogo ? 'Processing...' : 'Upload School Logo'}</span>
+                      <span>{isProcessingLogo ? 'Processing...' : 'Upload Logo'}</span>
                       <input
                         type="file"
                         accept="image/png,image/jpeg,image/webp"
@@ -1281,33 +1270,35 @@ export function AdminSettings() {
                       variant="outline"
                       disabled={!logoUrl || isProcessingLogo || isSavingSchool}
                       onClick={handleResetLogo}
-                      className="min-h-[44px] h-11 px-4 rounded-xl border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                      className="min-h-[44px] px-4 rounded-xl border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
                     >
                       <RotateCcw className="h-3.5 w-3.5 shrink-0" />
-                      <span>Reset to Default Logo</span>
+                      <span>Reset</span>
                     </Button>
                   </div>
                 </div>
 
-                <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
+                <div className="space-y-1.5 min-w-0">
+                  <label htmlFor="school-name-input" className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
                     School Name
                   </label>
                   <input
+                    id="school-name-input"
                     required
                     type="text"
                     value={schoolName}
                     onChange={e => setSchoolName(e.target.value)}
-                    className="w-full h-11 min-h-[44px] bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl px-4 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none"
+                    className="w-full min-h-[44px] bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 text-sm font-medium text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none"
                   />
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                      Official Phone / WhatsApp
+                  <div className="space-y-1.5 min-w-0">
+                    <label htmlFor="school-phone-input" className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                      Phone / WhatsApp
                     </label>
                     <input
+                      id="school-phone-input"
                       required
                       type="tel"
                       inputMode="tel"
@@ -1315,95 +1306,100 @@ export function AdminSettings() {
                       value={schoolPhone}
                       onChange={e => setSchoolPhone(formatPkPhoneInput(e.target.value))}
                       onBlur={() => setSchoolPhone(prev => formatPkPhone(prev))}
-                      className="w-full h-11 min-h-[44px] bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl px-4 text-sm sm:text-xs font-mono font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none"
+                      className="w-full min-h-[44px] bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 text-sm font-mono font-medium text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none"
                     />
                   </div>
 
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                      Active Academic Session
+                  <div className="space-y-1.5 min-w-0">
+                    <label htmlFor="school-year-select" className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                      Academic Year
                     </label>
                     <select
+                      id="school-year-select"
                       value={academicYear}
                       onChange={e => setAcademicYear(e.target.value)}
-                      className="w-full h-11 min-h-[44px] bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl px-4 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none"
+                      className="w-full min-h-[44px] bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 text-sm font-medium text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none"
                     >
-                      <option value="2025-2026">Session 2025 - 2026</option>
-                      <option value="2026-2027">Session 2026 - 2027</option>
-                      <option value="2027-2028">Session 2027 - 2028</option>
+                      <option value="2025-2026">2025-2026</option>
+                      <option value="2026-2027">2026-2027</option>
+                      <option value="2027-2028">2027-2028</option>
                     </select>
                   </div>
                 </div>
 
-                <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                    Campus Address
+                <div className="space-y-1.5 min-w-0">
+                  <label htmlFor="school-address-input" className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+                    Address
                   </label>
                   <textarea
+                    id="school-address-input"
                     required
                     rows={2}
                     value={schoolAddress}
                     onChange={e => setSchoolAddress(e.target.value)}
-                    className="w-full bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl p-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none resize-none"
+                    className="w-full bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl p-3 text-sm font-medium text-slate-900 dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none resize-none"
                   />
                 </div>
 
-                <div className="pt-3 flex justify-end">
-                  <Button type="submit" disabled={isSavingSchool} className="min-h-[44px] h-11 px-6 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-xs flex items-center gap-1.5 w-full sm:w-auto justify-center">
-                    <Save className="h-4 w-4 shrink-0" /> {isSavingSchool ? 'Saving...' : 'Save School Identity'}
+                <div className="pt-2 flex justify-end">
+                  <Button
+                    type="submit"
+                    disabled={isSavingSchool}
+                    className="min-h-[44px] px-6 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm flex items-center gap-1.5 w-full sm:w-auto justify-center"
+                  >
+                    <Save className="h-4 w-4 shrink-0" />
+                    {isSavingSchool ? 'Saving...' : 'Save Changes'}
                   </Button>
                 </div>
               </form>
             </div>
 
-            {/* SaaS Subscription & Module Entitlements (Read-Only) */}
-            <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 md:p-8 shadow-xs space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100 dark:border-slate-800">
+            {/* Subscription & Module Entitlements (Read-Only) */}
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 shadow-sm space-y-5 min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3.5 border-b border-slate-100 dark:border-slate-800">
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-violet-50 dark:bg-violet-950 text-violet-600 dark:text-violet-400 flex items-center justify-center shrink-0">
-                    <Layers className="h-5 w-5" />
+                  <div className="w-9 h-9 rounded-xl bg-violet-50 dark:bg-violet-950/60 text-violet-600 dark:text-violet-400 flex items-center justify-center shrink-0">
+                    <Layers className="h-4 w-4" />
                   </div>
-                  <div className="min-w-0">
-                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                      Subscription &amp; Modules
-                    </h2>
-                  </div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white truncate">
+                    Subscription &amp; Modules
+                  </h2>
                 </div>
                 <span
                   className={cn(
-                    'px-2.5 py-1 rounded-lg text-[10px] font-extrabold uppercase border shrink-0',
+                    'px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase border shrink-0',
                     (activeTenant?.status || usageMetrics.status) === 'active'
                       ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
                       : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
                   )}
                 >
-                  Status: {(activeTenant?.status || usageMetrics.status).replace('_', ' ')}
+                  {(activeTenant?.status || usageMetrics.status).replace('_', ' ')}
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
-                    Subscribed Plan
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
+                <div className="col-span-2 lg:col-span-1 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 min-w-0">
+                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block">
+                    Plan
                   </span>
-                  <span className="text-sm font-extrabold text-slate-900 dark:text-white mt-1 block">
+                  <span className="text-sm font-bold text-slate-900 dark:text-white mt-0.5 block truncate">
                     {usageMetrics.tier.name}
                   </span>
-                  <span className="text-[11px] font-mono text-indigo-600 dark:text-indigo-400 mt-0.5 block">
+                  <span className="text-[11px] font-mono text-indigo-600 dark:text-indigo-400 block truncate">
                     {activeTenant?.planId || usageMetrics.tier.id}
                   </span>
                 </div>
 
-                <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      Student Quota
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-2 min-w-0">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
+                      Students
                     </span>
-                    <span className="font-bold text-slate-900 dark:text-white tabular-nums">
-                      {usageMetrics.activeStudents} / {usageMetrics.tier.maxStudents}
+                    <span className="font-bold text-slate-900 dark:text-white tabular-nums shrink-0">
+                      {usageMetrics.activeStudents}/{usageMetrics.tier.maxStudents}
                     </span>
                   </div>
-                  <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                  <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
                     <div
                       className={cn(
                         'h-full rounded-full transition-all',
@@ -1412,21 +1408,21 @@ export function AdminSettings() {
                       style={{ width: `${usageMetrics.studentUtilizationPct}%` }}
                     />
                   </div>
-                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
-                    {usageMetrics.studentUtilizationPct}% utilized
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums block">
+                    {usageMetrics.studentUtilizationPct}%
                   </span>
                 </div>
 
-                <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                      AI Monthly Quota
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-2 min-w-0">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
+                      AI Quota
                     </span>
-                    <span className="font-bold text-slate-900 dark:text-white tabular-nums">
-                      {usageMetrics.aiCallsUsed} / {usageMetrics.aiMonthlyQuota}
+                    <span className="font-bold text-slate-900 dark:text-white tabular-nums shrink-0">
+                      {usageMetrics.aiCallsUsed}/{usageMetrics.aiMonthlyQuota}
                     </span>
                   </div>
-                  <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                  <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
                     <div
                       className={cn(
                         'h-full rounded-full transition-all',
@@ -1435,15 +1431,15 @@ export function AdminSettings() {
                       style={{ width: `${usageMetrics.aiUtilizationPct}%` }}
                     />
                   </div>
-                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
-                    {usageMetrics.aiUtilizationPct}% used this month
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums block">
+                    {usageMetrics.aiUtilizationPct}%
                   </span>
                 </div>
               </div>
 
               <div className="space-y-2">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Module Entitlements
+                <p className="text-xs font-semibold text-slate-600 dark:text-slate-400">
+                  Modules
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {MODULE_LABELS.map((mod) => {
@@ -1452,14 +1448,21 @@ export function AdminSettings() {
                       <div
                         key={mod.key}
                         className={cn(
-                          'flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-xs',
+                          'flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-xs min-w-0',
                           enabled
                             ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200/80 dark:border-emerald-800/60 text-slate-800 dark:text-slate-200'
-                            : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700 text-slate-400'
+                            : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
                         )}
                       >
-                        <span className="font-semibold flex items-center gap-2 min-w-0">
-                          <ShieldCheck className={cn('h-3.5 w-3.5 shrink-0', enabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400')} />
+                        <span className="font-medium flex items-center gap-2 min-w-0">
+                          <ShieldCheck
+                            className={cn(
+                              'h-3.5 w-3.5 shrink-0',
+                              enabled
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-slate-400 dark:text-slate-500'
+                            )}
+                          />
                           <span className="truncate">{mod.label}</span>
                         </span>
                         <span
@@ -1467,7 +1470,7 @@ export function AdminSettings() {
                             'px-2 py-0.5 rounded text-[10px] font-bold uppercase shrink-0',
                             enabled
                               ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300'
-                              : 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-400'
+                              : 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300'
                           )}
                         >
                           {enabled ? 'Enabled' : 'Locked'}
@@ -1478,34 +1481,38 @@ export function AdminSettings() {
                 </div>
               </div>
             </div>
+
+            <FinanceLaunchSettingsCard />
           </div>
         )}
 
         {activeTab === 'backup' && (
-          <div className="space-y-6">
-            {/* Live Supabase Online Database Card */}
+          <div className="space-y-5 min-w-0">
+            {/* Cloud Sync Card */}
             <div
               className={cn(
-                'bg-white dark:bg-slate-900 rounded-3xl border p-4 sm:p-6 md:p-8 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4',
+                'bg-white dark:bg-slate-900 rounded-2xl border p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0',
                 supabaseReady
                   ? 'border-emerald-200/80 dark:border-emerald-900/60'
                   : 'border-amber-200/80 dark:border-amber-900/60'
               )}
             >
-              <div className="flex items-center gap-3 min-w-0">
+              <div className="flex items-start sm:items-center gap-3 min-w-0">
                 <div
                   className={cn(
-                    'w-10 h-10 rounded-xl flex items-center justify-center shrink-0',
+                    'w-9 h-9 rounded-xl flex items-center justify-center shrink-0',
                     supabaseReady
-                      ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-400'
-                      : 'bg-amber-50 dark:bg-amber-950 text-amber-600 dark:text-amber-400'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
+                      : 'bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400'
                   )}
                 >
-                  {supabaseReady ? <CheckCircle2 className="h-5 w-5" /> : <AlertTriangle className="h-5 w-5" />}
+                  {supabaseReady ? <CheckCircle2 className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4" />}
                 </div>
                 <div className="min-w-0">
-                  <h2 className="text-base font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-2">
-                    Supabase Online Postgres Database
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                      Cloud Sync
+                    </h2>
                     <span
                       className={cn(
                         'px-2 py-0.5 rounded-md text-[10px] font-bold uppercase',
@@ -1514,17 +1521,14 @@ export function AdminSettings() {
                           : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
                       )}
                     >
-                      {supabaseReady ? 'Connected (17 Tables)' : 'Not Configured'}
+                      {supabaseReady ? 'Connected' : 'Offline'}
                     </span>
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 inline-flex flex-wrap items-center gap-1.5 tabular-nums">
+                    <Clock className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                     {supabaseReady
-                      ? 'Real-time cloud persistence across Users, Admissions, Attendance, Class Diaries, Fee Records & Reports.'
-                      : 'Running in offline device-storage mode. Configure Supabase URL and anon key to enable cloud sync.'}
-                  </p>
-                  <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 mt-1.5 inline-flex items-center gap-1.5 tabular-nums">
-                    <Clock className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
-                    <span>Last Cloud Sync: {formatTimestampLabel(lastCloudSyncAt)}</span>
+                      ? `Last sync: ${formatTimestampLabel(lastCloudSyncAt)}`
+                      : 'Supabase not configured · Local mode'}
                   </p>
                 </div>
               </div>
@@ -1532,87 +1536,91 @@ export function AdminSettings() {
                 type="button"
                 disabled={isSyncing || !supabaseReady}
                 onClick={handleSupabaseSync}
-                className="min-h-[44px] h-11 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-1.5 shrink-0 w-full sm:w-auto disabled:opacity-50"
+                className="min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-1.5 shrink-0 w-full sm:w-auto disabled:opacity-50"
               >
                 <RefreshCw className={cn('h-3.5 w-3.5 shrink-0', isSyncing && 'animate-spin')} />
-                {isSyncing ? 'Syncing...' : 'Sync Now with Supabase'}
+                {isSyncing ? 'Syncing...' : 'Sync Now'}
               </Button>
             </div>
 
             {/* Backup & Restore Card */}
-            <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 md:p-8 shadow-xs space-y-5">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 shadow-sm space-y-4 min-w-0">
               <div className="flex items-center gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
-                <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                  <Database className="h-5 w-5" />
+                <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                  <Database className="h-4 w-4" />
                 </div>
-                <div className="min-w-0">
-                  <h2 className="text-base font-bold text-slate-900 dark:text-white">Backup &amp; Restore</h2>
-                </div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-white truncate">
+                  Backup &amp; Restore
+                </h2>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
-                  <div>
-                    <h3 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
-                      Export Full Backup (.json)
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 flex flex-col justify-between gap-3 min-w-0">
+                  <div className="space-y-1">
+                    <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                      Export Backup
                     </h3>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      Saves all students, staff, classes, fee challans, and attendance (v{CURRENT_APP_VERSION}). Passwords, PINs, and hashes are redacted by default for security and preserved on existing accounts during restore.
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      JSON · v{CURRENT_APP_VERSION} · Credentials redacted
                     </p>
-                    <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 mt-1.5 inline-flex items-center gap-1 tabular-nums">
+                    <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1 tabular-nums">
                       <Clock className="h-3 w-3 shrink-0" />
-                      <span>Last Backup Export: {formatTimestampLabel(lastBackupExportAt)}</span>
+                      <span className="truncate">Last: {formatTimestampLabel(lastBackupExportAt)}</span>
                     </p>
                   </div>
                   <Button
                     type="button"
                     onClick={handleExportBackup}
-                    className="w-full min-h-[44px] h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-2"
+                    className="w-full min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-2"
                   >
-                    <Download className="h-4 w-4 shrink-0" /> Download Backup Archive
+                    <Download className="h-4 w-4 shrink-0" />
+                    Export JSON
                   </Button>
                 </div>
 
-                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
-                  <div>
-                    <h3 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
-                      Restore from Backup
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 flex flex-col justify-between gap-3 min-w-0">
+                  <div className="space-y-1">
+                    <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                      Restore Backup
                     </h3>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      Upload a previously exported JSON backup file and review its summary before restoring.
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Preview records before overwriting.
                     </p>
                   </div>
-                  <label className="w-full min-h-[44px] h-11 rounded-xl bg-slate-800 hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-2 cursor-pointer transition-colors">
-                    <Upload className="h-4 w-4 shrink-0" /> Select Backup File
-                    <input type="file" accept=".json" onChange={handleSelectBackupFile} className="hidden" />
-                  </label>
-                  {lastPreRestoreSnapshotAt && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={handleRollbackLastRestore}
-                      className="w-full min-h-[44px] h-11 rounded-xl border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 font-bold text-xs flex items-center justify-center gap-2"
-                    >
-                      <RotateCcw className="h-4 w-4 shrink-0" />
-                      <span>Rollback Restore ({formatTimestampLabel(lastPreRestoreSnapshotAt)})</span>
-                    </Button>
-                  )}
+                  <div className="space-y-2 min-w-0">
+                    <label className="w-full min-h-[44px] rounded-xl bg-slate-800 hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-2 cursor-pointer transition-colors focus-within:ring-2 focus-within:ring-indigo-500">
+                      <Upload className="h-4 w-4 shrink-0" />
+                      <span>Select Backup</span>
+                      <input type="file" accept=".json" onChange={handleSelectBackupFile} className="sr-only" />
+                    </label>
+                    {lastPreRestoreSnapshotAt && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={handleRollbackLastRestore}
+                        className="w-full min-h-[44px] rounded-xl border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 font-semibold text-xs flex items-center justify-center gap-2 min-w-0"
+                      >
+                        <RotateCcw className="h-4 w-4 shrink-0" />
+                        <span className="truncate">Rollback ({formatTimestampLabel(lastPreRestoreSnapshotAt)})</span>
+                      </Button>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
 
-            {/* Red Zone: Factory Reset & Test Data Purge */}
-            <div className="bg-white dark:bg-slate-900 rounded-3xl border border-rose-200 dark:border-rose-900/60 p-4 sm:p-6 md:p-8 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-950 text-rose-600 flex items-center justify-center shrink-0">
-                  <AlertTriangle className="h-5 w-5" />
+            {/* Danger Zone: Factory Reset */}
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-rose-200 dark:border-rose-900/60 p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0">
+              <div className="flex items-start sm:items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="h-4 w-4" />
                 </div>
                 <div className="min-w-0">
                   <h2 className="text-base font-bold text-rose-700 dark:text-rose-400">
                     Factory Reset
                   </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Removes test records while keeping Root Admin (<span className="font-mono font-bold">ADM001</span>).
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Wipes campus data. Keeps <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">ADM001</span>.
                   </p>
                 </div>
               </div>
@@ -1623,49 +1631,48 @@ export function AdminSettings() {
                   setPurgeConfirm('');
                   setIsPurgeModalOpen(true);
                 }}
-                className="min-h-[44px] h-11 px-5 rounded-xl border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-bold text-xs flex items-center justify-center gap-1.5 shrink-0 w-full sm:w-auto"
+                className="min-h-[44px] px-5 rounded-xl border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-semibold text-xs flex items-center justify-center gap-1.5 shrink-0 w-full sm:w-auto"
               >
                 <Trash2 className="h-4 w-4 shrink-0" />
-                <span>Open Factory Reset...</span>
+                <span>Reset Data</span>
               </Button>
             </div>
           </div>
         )}
       </div>
 
-      {/* Restore Backup Summary Confirmation Modal */}
+      {/* Restore Backup Confirmation Modal */}
       <AppModal
         isOpen={!!pendingBackup}
         onClose={() => !isRestoring && setPendingBackup(null)}
-        title="Confirm Database Restore"
-        subtitle="Review backup contents before overwriting current local school data"
+        title="Restore Backup"
         maxWidth="md"
       >
         {pendingBackup && (
           <div className="space-y-4">
-            <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex items-start gap-2.5 text-xs text-amber-800 dark:text-amber-300">
-              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-              <p>
-                Restoring from <span className="font-mono font-bold break-all">{pendingBackup.fileName}</span> will overwrite existing records for all matching collections.
+            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              <p className="min-w-0">
+                Overwrites matching collections from <span className="font-mono font-semibold break-all">{pendingBackup.fileName}</span>.
               </p>
             </div>
 
-            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-4 space-y-2 text-xs">
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3.5 space-y-2 text-xs">
               <div className="flex justify-between gap-2">
                 <span className="text-slate-500 dark:text-slate-400 shrink-0">Institution</span>
-                <span className="font-bold text-slate-900 dark:text-white text-right break-words min-w-0">{pendingBackup.institution}</span>
+                <span className="font-semibold text-slate-900 dark:text-white text-right break-words min-w-0">{pendingBackup.institution}</span>
               </div>
               <div className="flex justify-between gap-2">
-                <span className="text-slate-500 dark:text-slate-400 shrink-0">Exported At</span>
-                <span className="font-mono font-semibold text-slate-800 dark:text-slate-200 text-right break-words min-w-0">
+                <span className="text-slate-500 dark:text-slate-400 shrink-0">Exported</span>
+                <span className="font-mono font-medium text-slate-800 dark:text-slate-200 text-right break-words min-w-0">
                   {pendingBackup.exportedAt && !Number.isNaN(new Date(pendingBackup.exportedAt).getTime())
                     ? new Date(pendingBackup.exportedAt).toLocaleString()
-                    : 'Not specified'}
+                    : 'N/A'}
                 </span>
               </div>
-              <div className="flex justify-between gap-2 pt-1 border-t border-slate-200 dark:border-slate-700">
-                <span className="text-slate-500 dark:text-slate-400 font-semibold">Total Records</span>
-                <span className="font-extrabold text-indigo-600 dark:text-indigo-400">
+              <div className="flex justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-700">
+                <span className="text-slate-500 dark:text-slate-400 font-semibold">Records</span>
+                <span className="font-bold text-indigo-600 dark:text-indigo-400 tabular-nums">
                   {pendingBackup.totalRecords.toLocaleString()}
                 </span>
               </div>
@@ -1673,30 +1680,30 @@ export function AdminSettings() {
 
             {pendingBackup.resourceCounts.length > 0 && (
               <div className="space-y-1.5">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Record Counts by Collection
+                <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  Collections
                 </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto custom-scrollbar pr-1">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto overscroll-contain pr-1">
                   {pendingBackup.resourceCounts.map((item) => (
                     <div
                       key={item.resource}
-                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-xs"
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-xs min-w-0"
                     >
                       <span className="text-slate-600 dark:text-slate-300 capitalize truncate">{item.resource}</span>
-                      <span className="font-mono font-bold text-slate-900 dark:text-white shrink-0">{item.count}</span>
+                      <span className="font-mono font-bold text-slate-900 dark:text-white shrink-0 tabular-nums">{item.count}</span>
                     </div>
                   ))}
                 </div>
               </div>
             )}
 
-            <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+            <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
               <Button
                 type="button"
                 variant="outline"
                 disabled={isRestoring}
                 onClick={() => setPendingBackup(null)}
-                className="min-h-[44px] h-11 px-4 rounded-xl text-xs font-semibold"
+                className="min-h-[44px] px-4 rounded-xl text-xs font-semibold"
               >
                 Cancel
               </Button>
@@ -1704,41 +1711,41 @@ export function AdminSettings() {
                 type="button"
                 disabled={isRestoring}
                 onClick={handleConfirmRestoreBackup}
-                className="min-h-[44px] h-auto py-2.5 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold whitespace-normal text-center leading-tight"
+                className="min-h-[44px] px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold"
               >
-                {isRestoring ? 'Restoring...' : 'Confirm & Restore Database'}
+                {isRestoring ? 'Restoring...' : 'Restore'}
               </Button>
             </div>
           </div>
         )}
       </AppModal>
-      {/* Factory Reset / PURGE Confirmation Modal */}
+
+      {/* Factory Reset Confirmation Modal */}
       <AppModal
         isOpen={isPurgeModalOpen}
         onClose={() => !isPurging && setIsPurgeModalOpen(false)}
-        title="Confirm Factory Reset & Purge"
-        subtitle="Permanent removal of all campus records except Root Admin (ADM001)"
+        title="Factory Reset"
         maxWidth="sm"
       >
         <div className="space-y-4">
-          <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 flex items-start gap-2.5 text-xs text-rose-800 dark:text-rose-300">
-            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-            <p>
-              This permanently wipes all students, teachers, classes, fee vouchers, diaries, and attendance logs across <strong>SQLite + localStorage + Supabase Cloud</strong>. Export a JSON backup first if you may need to recover data.
+          <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 flex items-start gap-2.5 text-xs text-rose-900 dark:text-rose-200">
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+            <p className="min-w-0">
+              Permanently deletes all campus records except <span className="font-mono font-semibold">ADM001</span> across local and cloud storage.
             </p>
           </div>
 
           <div className="space-y-1.5">
             <label htmlFor="purge-confirm-input" className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
-              Type <span className="font-mono font-bold text-rose-600 dark:text-rose-400">{expectedPurgeToken}</span> or <span className="font-mono font-bold text-rose-600 dark:text-rose-400">PURGE</span> to confirm:
+              Type <span className="font-mono font-bold text-rose-600 dark:text-rose-400">{expectedPurgeToken}</span> or <span className="font-mono font-bold text-rose-600 dark:text-rose-400">PURGE</span>
             </label>
             <input
               id="purge-confirm-input"
               type="text"
               value={purgeConfirm}
               onChange={(e) => setPurgeConfirm(e.target.value)}
-              placeholder={`Type ${expectedPurgeToken} or PURGE`}
-              className="w-full min-h-[44px] h-11 rounded-xl bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-800 px-3 text-sm sm:text-xs font-mono font-bold text-rose-900 dark:text-white outline-none focus:ring-2 focus:ring-rose-500"
+              placeholder={`${expectedPurgeToken} or PURGE`}
+              className="w-full min-h-[44px] rounded-xl bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-800 px-3 text-sm font-mono font-semibold text-rose-900 dark:text-white outline-none focus:ring-2 focus:ring-rose-500"
             />
           </div>
 
@@ -1748,7 +1755,7 @@ export function AdminSettings() {
               variant="outline"
               disabled={isPurging}
               onClick={() => setIsPurgeModalOpen(false)}
-              className="min-h-[44px] h-11 px-4 rounded-xl text-xs font-semibold"
+              className="min-h-[44px] px-4 rounded-xl text-xs font-semibold"
             >
               Cancel
             </Button>
@@ -1756,9 +1763,10 @@ export function AdminSettings() {
               type="button"
               onClick={handlePurgeData}
               disabled={isPurging || !isPurgeConfirmed}
-              className="min-h-[44px] h-11 px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-1.5 disabled:opacity-50"
+              className="min-h-[44px] px-5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-1.5 disabled:opacity-50"
             >
-              <Trash2 className="h-4 w-4 shrink-0" /> {isPurging ? 'Purging...' : 'Wipe Test Data & Reset'}
+              <Trash2 className="h-4 w-4 shrink-0" />
+              {isPurging ? 'Purging...' : 'Wipe & Reset'}
             </Button>
           </div>
         </div>

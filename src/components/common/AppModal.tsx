@@ -202,7 +202,7 @@ export function AppModal({
 
         {/* Optional Anchored Modal Footer */}
         {footer && (
-          <div className="shrink-0 border-t border-slate-100 dark:border-slate-800 px-3.5 sm:px-6 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-white dark:bg-slate-900">
+          <div className="shrink-0 min-w-0 border-t border-slate-100 dark:border-slate-800 px-3.5 sm:px-6 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-white dark:bg-slate-900">
             {footer}
           </div>
         )}

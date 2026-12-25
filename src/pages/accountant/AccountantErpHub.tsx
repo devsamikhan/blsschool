@@ -26,9 +26,13 @@ import { formatRs, roundMoney, sanitizeMoney } from '@/lib/financeEngine';
 import type { Expense, FeeRecord } from '@/types';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { useAccountingErp } from '@/components/accounting/useAccountingErp';
+import {
+  getFinanceLaunchConfig,
+  isExpenseOnOrAfterLaunch,
+  isFeeRecordOnOrAfterLaunch,
+} from '@/lib/finance/launchConfig';
 import {
   FinancialStatementsPanel,
   type StatementTab,
@@ -203,6 +207,7 @@ const PERIOD_PRESETS: Array<{ key: PeriodPresetKey; label: string }> = [
 export function AccountantErpHub() {
   const erp = useAccountingErp();
   const { bundle, statements, isLoading, error: erpError, refresh, fromDate, toDate, setDateRange } = erp;
+  const launchConfig = useMemo(() => getFinanceLaunchConfig(erp.activeTenant), [erp.activeTenant]);
   const [searchParams, setSearchParams] = useSearchParams();
   const [isSyncingOps, setIsSyncingOps] = useState(false);
   const [opFees, setOpFees] = useState<FeeRecord[]>([]);
@@ -212,13 +217,13 @@ export function AccountantErpHub() {
   const loadOperationalCounts = useCallback(async () => {
     try {
       const [f, e] = await Promise.all([getAllFeeRecords(), getAllExpenses()]);
-      setOpFees(f);
-      setOpExpenses(e);
+      setOpFees(f.filter((row) => isFeeRecordOnOrAfterLaunch(row, launchConfig)));
+      setOpExpenses(e.filter((row) => isExpenseOnOrAfterLaunch(row, launchConfig)));
       setReconLoadFailed(false);
     } catch {
       setReconLoadFailed(true);
     }
-  }, []);
+  }, [launchConfig]);
 
   useEffect(() => {
     void loadOperationalCounts();
@@ -431,48 +436,25 @@ export function AccountantErpHub() {
   const tabs: Array<{
     key: HubTabKey;
     label: string;
-    subtitle: string;
     icon: React.ComponentType<{ className?: string }>;
     badge?: number;
   }> = [
-    {
-      key: 'overview',
-      label: 'Summary',
-      subtitle: 'Income Statement, Balance Sheet, Trial Balance & Cash Flow',
-      icon: PieChart,
-    },
-    {
-      key: 'student_fees',
-      label: 'Fees',
-      subtitle: 'Student fee profiles, invoices & GL receipts',
-      icon: Users,
-    },
-    {
-      key: 'ledger_coa',
-      label: 'Ledger',
-      subtitle: 'Chart of Accounts, Account Ledger & Manual Journals',
-      icon: BookOpen,
-    },
+    { key: 'overview', label: 'Summary', icon: PieChart },
+    { key: 'student_fees', label: 'Fees', icon: Users },
+    { key: 'ledger_coa', label: 'Ledger', icon: BookOpen },
     {
       key: 'cash_bank_ap',
       label: 'Cash & Bills',
-      subtitle: 'Income, expenses, bank accounts & vendor bills',
       icon: CreditCard,
       badge: tabAttentionCounts.cashAndBills,
     },
     {
       key: 'payroll_assets_periods',
       label: 'Payroll',
-      subtitle: 'Staff payroll, fixed assets, budgets & fiscal periods',
       icon: Building2,
       badge: tabAttentionCounts.payroll,
     },
-    {
-      key: 'inventory',
-      label: 'Inventory',
-      subtitle: 'Books, uniforms, stationery & school equipment',
-      icon: Package,
-    },
+    { key: 'inventory', label: 'Inventory', icon: Package },
   ];
 
   const kpiCards: Array<{
@@ -550,9 +532,9 @@ export function AccountantErpHub() {
 
   return (
     <div className="space-y-4 sm:space-y-5 pb-10 min-w-0">
-      {/* Executive Header */}
-      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/80 p-4 sm:p-5 space-y-3.5 print:hidden">
-        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+      {/* Compact Executive Header */}
+      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/80 p-4 sm:p-5 space-y-3 print:hidden min-w-0">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 min-w-0">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
@@ -561,7 +543,7 @@ export function AccountantErpHub() {
               <Badge
                 variant="outline"
                 className={cn(
-                  'text-[11px] font-medium',
+                  'text-[11px] font-semibold shrink-0',
                   kpis.isBalanced
                     ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                     : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
@@ -581,7 +563,7 @@ export function AccountantErpHub() {
               </Badge>
             </div>
             <p className="text-xs text-muted-foreground mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
-              <span className="capitalize">{bundle?.settings?.accounting_basis || 'accrual'} basis</span>
+              <span className="capitalize">{bundle?.settings?.accounting_basis || 'accrual'}</span>
               <span aria-hidden="true">&middot;</span>
               <span className="inline-flex items-center gap-1 font-mono text-slate-600 dark:text-slate-300">
                 <Calendar className="h-3 w-3 shrink-0" />
@@ -590,14 +572,14 @@ export function AccountantErpHub() {
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             {!isInventoryTab && glReconStats.unpostedTotal === 0 && (
               <Button
                 variant="outline"
                 size="sm"
                 onClick={() => void handleSyncOpsToGl()}
                 disabled={isSyncingOps || isLoading}
-                className="min-h-[40px] sm:min-h-[36px] text-xs"
+                className="min-h-[44px] sm:min-h-[38px] px-3.5 text-xs font-semibold"
               >
                 <ArrowUpDown className={cn('h-3.5 w-3.5 mr-1.5', isSyncingOps && 'animate-pulse')} />
                 {isSyncingOps ? 'Syncing...' : 'Sync GL'}
@@ -608,7 +590,7 @@ export function AccountantErpHub() {
               size="sm"
               onClick={() => void handleFullRefresh()}
               disabled={isLoading}
-              className="min-h-[40px] sm:min-h-[36px] text-xs"
+              className="min-h-[44px] sm:min-h-[38px] px-3.5 text-xs font-semibold"
             >
               <RefreshCw className={cn('h-3.5 w-3.5 mr-1.5', isLoading && 'animate-spin')} />
               Refresh
@@ -618,10 +600,7 @@ export function AccountantErpHub() {
 
         {/* Period Quick Presets (Financial tabs only) */}
         {!isInventoryTab && (
-          <div className="flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-slate-100 dark:border-slate-800/80 overflow-x-auto overscroll-x-contain">
-            <span className="text-[11px] font-medium text-muted-foreground mr-1 shrink-0">
-              Period:
-            </span>
+          <div className="flex flex-nowrap items-center gap-1.5 pt-2.5 border-t border-slate-100 dark:border-slate-800/80 overflow-x-auto overscroll-x-contain no-scrollbar">
             {PERIOD_PRESETS.map((preset) => {
               const isSelected = activePreset === preset.key;
               return (
@@ -633,7 +612,7 @@ export function AccountantErpHub() {
                     setDateRange(next.fromDate, next.toDate);
                   }}
                   className={cn(
-                    'px-2.5 py-1.5 min-h-[34px] sm:min-h-[28px] rounded-lg text-[11px] font-semibold whitespace-nowrap transition-colors shrink-0',
+                    'px-3 min-h-[44px] sm:min-h-[34px] rounded-lg text-xs font-semibold whitespace-nowrap transition-colors shrink-0 touch-manipulation',
                     isSelected
                       ? 'bg-slate-900 text-white dark:bg-emerald-600 dark:text-white'
                       : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
@@ -653,9 +632,9 @@ export function AccountantErpHub() {
           role="alert"
           className="rounded-xl border border-rose-200 dark:border-rose-800/80 bg-rose-50 dark:bg-rose-950/35 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-rose-900 dark:text-rose-200 print:hidden"
         >
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="h-4 w-4 text-rose-600 dark:text-rose-400 shrink-0" />
-            <span className="truncate">{erpError}</span>
+          <div className="flex items-start sm:items-center gap-2 min-w-0">
+            <AlertTriangle className="h-4 w-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5 sm:mt-0" />
+            <span className="break-words min-w-0">{erpError}</span>
           </div>
           <Button
             type="button"
@@ -663,7 +642,7 @@ export function AccountantErpHub() {
             variant="outline"
             onClick={() => void handleFullRefresh()}
             disabled={isLoading}
-            className="min-h-[36px] sm:min-h-[30px] text-xs border-rose-300 dark:border-rose-700 text-rose-800 dark:text-rose-200 hover:bg-rose-100 dark:hover:bg-rose-900/50 shrink-0 w-fit"
+            className="min-h-[44px] sm:min-h-[34px] text-xs font-semibold border-rose-300 dark:border-rose-700 text-rose-800 dark:text-rose-200 hover:bg-rose-100 dark:hover:bg-rose-900/50 shrink-0 w-fit"
           >
             Retry
           </Button>
@@ -674,7 +653,7 @@ export function AccountantErpHub() {
       {!isInventoryTab && (
         <div
           className={cn(
-            'rounded-xl border px-3.5 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs print:hidden',
+            'rounded-xl border px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs print:hidden',
             reconLoadFailed
               ? 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
               : glReconStats.unpostedTotal === 0
@@ -692,7 +671,7 @@ export function AccountantErpHub() {
             )}
             <div className="min-w-0 tabular-nums">
               {reconLoadFailed ? (
-                <span>Unable to verify operational GL reconciliation counts.</span>
+                <span>Unable to check GL sync status.</span>
               ) : glReconStats.unpostedTotal === 0 ? (
                 <span>
                   <span className="font-semibold">GL Reconciled</span>
@@ -703,9 +682,11 @@ export function AccountantErpHub() {
                 </span>
               ) : (
                 <span>
-                  <span className="font-semibold">{glReconStats.unpostedTotal} Unposted:</span>{' '}
-                  {glReconStats.unpostedFees} {glReconStats.unpostedFees === 1 ? 'fee' : 'fees'},{' '}
-                  {glReconStats.unpostedExpenses} {glReconStats.unpostedExpenses === 1 ? 'expense' : 'expenses'} pending GL sync.
+                  <span className="font-semibold">{glReconStats.unpostedTotal} pending GL sync</span>{' '}
+                  <span className="opacity-80">
+                    ({glReconStats.unpostedFees} {glReconStats.unpostedFees === 1 ? 'fee' : 'fees'},{' '}
+                    {glReconStats.unpostedExpenses} {glReconStats.unpostedExpenses === 1 ? 'expense' : 'expenses'})
+                  </span>
                 </span>
               )}
             </div>
@@ -716,9 +697,9 @@ export function AccountantErpHub() {
               size="sm"
               variant="outline"
               onClick={() => void loadOperationalCounts()}
-              className="min-h-[36px] md:min-h-[28px] md:h-7 px-3 rounded-lg text-xs font-semibold shrink-0 w-fit"
+              className="min-h-[44px] sm:min-h-[34px] px-3 rounded-lg text-xs font-semibold shrink-0 w-fit"
             >
-              Retry Check
+              Retry
             </Button>
           ) : glReconStats.unpostedTotal > 0 ? (
             <Button
@@ -727,7 +708,7 @@ export function AccountantErpHub() {
               variant="default"
               onClick={() => void handleSyncOpsToGl()}
               disabled={isSyncingOps || isLoading}
-              className="min-h-[40px] md:min-h-[30px] md:h-7 px-3 rounded-lg text-xs font-semibold shrink-0 bg-amber-600 hover:bg-amber-500 text-white w-fit"
+              className="min-h-[44px] sm:min-h-[34px] px-3 rounded-lg text-xs font-semibold shrink-0 bg-amber-600 hover:bg-amber-500 text-white w-fit"
             >
               <ArrowUpDown className={cn('h-3.5 w-3.5 mr-1.5', isSyncingOps && 'animate-pulse')} />
               {isSyncingOps ? 'Syncing...' : 'Sync GL'}
@@ -736,19 +717,23 @@ export function AccountantErpHub() {
         </div>
       )}
 
-      {/* Interactive Click-Through KPI Bar (Financial tabs only) */}
+      {/* Balanced Responsive KPI Grid (2 cols phone -> 3+2 cols tablet/laptop -> 5 cols desktop) */}
       {!isInventoryTab && (
         isLoading ? (
-          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-2.5 sm:gap-3 print:hidden">
+          <div className="grid grid-cols-2 sm:grid-cols-6 xl:grid-cols-5 gap-2.5 sm:gap-3 print:hidden">
             {[1, 2, 3, 4, 5].map((i) => (
               <Skeleton
                 key={i}
-                className={cn('h-[82px] rounded-xl', i === 5 && 'col-span-2 sm:col-span-1')}
+                className={cn(
+                  'h-[80px] rounded-xl',
+                  i <= 3 ? 'sm:col-span-2 xl:col-span-1' : 'sm:col-span-3 xl:col-span-1',
+                  i === 5 && 'col-span-2 sm:col-span-3 xl:col-span-1'
+                )}
               />
             ))}
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-2.5 sm:gap-3 print:hidden">
+          <div className="grid grid-cols-2 sm:grid-cols-6 xl:grid-cols-5 gap-2.5 sm:gap-3 print:hidden">
             {kpiCards.map((card, idx) => {
               const Icon = card.icon;
               const formatted = formatMoney(card.value, currency);
@@ -758,35 +743,32 @@ export function AccountantErpHub() {
                   type="button"
                   onClick={() => navigateToSection(card.targetTab, card.targetSub)}
                   className={cn(
-                    'group text-left min-w-0 rounded-xl border transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500',
-                    idx === 4 && 'col-span-2 sm:col-span-1',
+                    'group text-left min-w-0 p-3.5 sm:p-4 rounded-xl border transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 overflow-hidden',
+                    idx < 3 ? 'sm:col-span-2 xl:col-span-1' : 'sm:col-span-3 xl:col-span-1',
+                    idx === 4 && 'col-span-2 sm:col-span-3 xl:col-span-1',
                     card.isActive
                       ? 'border-emerald-500/70 bg-emerald-50/40 dark:bg-emerald-950/20 dark:border-emerald-600/70 shadow-sm'
                       : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/70 hover:border-slate-300 dark:hover:border-slate-700 hover:bg-slate-50/60 dark:hover:bg-slate-900'
                   )}
                 >
-                  <Card className="border-0 bg-transparent shadow-none">
-                    <CardContent className="p-3.5 sm:p-4 min-w-0 overflow-hidden">
-                      <div className="flex items-center justify-between gap-2 min-w-0">
-                        <span className="text-xs font-medium text-muted-foreground truncate">
-                          {card.label}
-                        </span>
-                        <span className="inline-flex items-center gap-1 shrink-0">
-                          <Icon className={cn('h-4 w-4', card.iconClass)} />
-                          <ArrowUpRight className="h-3 w-3 text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity hidden sm:block" />
-                        </span>
-                      </div>
-                      <p
-                        title={formatted}
-                        className={cn(
-                          'text-sm sm:text-base xl:text-lg font-bold tracking-tight tabular-nums truncate mt-1.5',
-                          card.valueClass || 'text-slate-900 dark:text-white'
-                        )}
-                      >
-                        {formatted}
-                      </p>
-                    </CardContent>
-                  </Card>
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <span className="text-xs font-medium text-muted-foreground truncate">
+                      {card.label}
+                    </span>
+                    <span className="inline-flex items-center gap-0.5 shrink-0">
+                      <Icon className={cn('h-4 w-4', card.iconClass)} />
+                      <ArrowUpRight className="h-3 w-3 text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity hidden sm:block" />
+                    </span>
+                  </div>
+                  <p
+                    title={formatted}
+                    className={cn(
+                      'text-sm sm:text-base xl:text-lg font-bold tracking-tight tabular-nums truncate mt-1.5',
+                      card.valueClass || 'text-slate-900 dark:text-white'
+                    )}
+                  >
+                    {formatted}
+                  </p>
                 </button>
               );
             })}
@@ -798,7 +780,7 @@ export function AccountantErpHub() {
       <div className="relative print:hidden">
         <nav
           aria-label="Accounting sections"
-          className="flex items-center gap-1.5 overflow-x-auto overscroll-x-contain pb-2 pr-6 border-b border-slate-200 dark:border-slate-800 snap-x"
+          className="flex flex-nowrap items-center gap-1.5 overflow-x-auto overscroll-x-contain no-scrollbar pb-2 pr-6 lg:pr-0 border-b border-slate-200 dark:border-slate-800 snap-x"
         >
           {tabs.map((tab) => {
             const Icon = tab.icon;
@@ -807,11 +789,10 @@ export function AccountantErpHub() {
               <button
                 key={tab.key}
                 type="button"
-                title={tab.subtitle}
                 aria-current={active ? 'page' : undefined}
                 onClick={() => handleTabChange(tab.key)}
                 className={cn(
-                  'snap-start inline-flex items-center gap-2 px-3.5 py-2 min-h-[44px] sm:min-h-[42px] rounded-xl text-xs font-semibold whitespace-nowrap transition-colors touch-manipulation shrink-0',
+                  'snap-start inline-flex items-center gap-2 px-3.5 py-2 min-h-[44px] rounded-xl text-xs font-semibold whitespace-nowrap transition-colors touch-manipulation shrink-0',
                   active
                     ? 'bg-emerald-600 text-white shadow-sm'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/70'
@@ -837,7 +818,7 @@ export function AccountantErpHub() {
         </nav>
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute right-0 top-0 bottom-2 w-8 bg-gradient-to-l from-slate-50/95 dark:from-slate-950/95 to-transparent xl:hidden"
+          className="pointer-events-none absolute right-0 top-0 bottom-2 w-8 bg-gradient-to-l from-slate-50/95 dark:from-slate-950/95 to-transparent lg:hidden"
         />
       </div>
 

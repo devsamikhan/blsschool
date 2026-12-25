@@ -12,6 +12,7 @@ import { Cookies } from '../lib/CookieManager';
 import { queryClient } from '../lib/queryClient';
 import { setSupabaseAccessToken } from '../lib/supabase/client';
 import {
+  getInMemoryServerJwt,
   isServerAuthEnabled,
   loginWithServerAuth,
   setInMemoryServerJwt,
@@ -39,6 +40,7 @@ import {
 
 function isStudentActiveForParent(stu: User | undefined): boolean {
   if (!stu) return false;
+  if ((stu as User & { deletedAt?: string | null }).deletedAt) return false;
   if (stu.isArchived || stu.status !== 'active') return false;
   if (stu.studentLifecycleStatus && stu.studentLifecycleStatus !== 'Active') return false;
   return true;
@@ -82,6 +84,7 @@ function resolveMergedSessionUser(
       : undefined;
 
   if (
+    Boolean((fresh as User & { deletedAt?: string | null }).deletedAt) ||
     fresh.isArchived ||
     fresh.status !== 'active' ||
     fresh.role !== currentSessionUser.role
@@ -491,6 +494,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
           const sessionCheck = verifyAndUpgradeSessionToken(storedSession, parsed);
           if (!sessionCheck.valid) {
+            console.error('[Auth] Rejected unsealed, forged, or expired local session token.');
+            toast.error('Your session token is invalid or expired. Please sign in again.');
             logout();
             setIsLoading(false);
             return;
@@ -503,20 +508,92 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             setIsLoading(false);
             return;
           }
+
+          // When server auth is enabled, NEVER trust localStorage roles without verifying the server JWT.
+          let serverVerifiedUser: User | null = null;
+          if (isServerAuthEnabled()) {
+            const serverJwt = getInMemoryServerJwt();
+            if (!serverJwt) {
+              console.error(
+                '[Auth] VITE_ENABLE_SERVER_AUTH is enabled, but no verified server JWT is present in memory.'
+              );
+              toast.error('Server session expired. Please sign in again.');
+              logout();
+              setIsLoading(false);
+              return;
+            }
+            const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
+            const supabaseKey =
+              import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+              import.meta.env.VITE_SUPABASE_ANON_KEY ||
+              '';
+            try {
+              const verifyResp = await fetch(`${supabaseUrl}/functions/v1/bls-auth`, {
+                method: 'POST',
+                headers: {
+                  apikey: supabaseKey,
+                  Authorization: `Bearer ${serverJwt}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ action: 'verify' }),
+              });
+              if (verifyResp.status === 401 || verifyResp.status === 403) {
+                console.error('[Auth] Server rejected session JWT during boot verification.');
+                toast.error('Your server session is invalid or revoked. Please sign in again.');
+                logout();
+                setIsLoading(false);
+                return;
+              }
+              if (verifyResp.ok) {
+                const verifyJson = (await verifyResp.json().catch(() => null)) as {
+                  user?: User;
+                } | null;
+                if (verifyJson?.user && verifyJson.user.id === parsed.id) {
+                  serverVerifiedUser = verifyJson.user;
+                  setSupabaseAccessToken(serverJwt);
+                }
+              }
+            } catch {
+              // Network offline while holding an active unexpired in-memory JWT:
+              // keep session only with matching role/tenant claims verified locally above.
+            }
+          }
+
+          const effectiveParsed: User = serverVerifiedUser
+            ? {
+                ...parsed,
+                role: serverVerifiedUser.role,
+                tenantId: serverVerifiedUser.tenantId,
+                permissions: serverVerifiedUser.permissions,
+                status: serverVerifiedUser.status,
+                isArchived: serverVerifiedUser.isArchived,
+              }
+            : parsed;
+
+          if (
+            effectiveParsed.role === 'student' ||
+            effectiveParsed.status === 'inactive' ||
+            effectiveParsed.isArchived
+          ) {
+            logout();
+            setIsLoading(false);
+            return;
+          }
+
           const activeSessionToken = sessionCheck.token;
           const activeSessionIat = sessionCheck.iat;
 
           // Resolve active tenant before starting Supabase Realtime sync
           let resolvedSessionTenantId = SUPERADMIN_TENANT_ID;
           let isImpersonatingOnBoot = false;
-          if (parsed.role === 'superadmin') {
+          if (effectiveParsed.role === 'superadmin') {
             const imp = getImpersonatedTenantId();
             isImpersonatingOnBoot = Boolean(imp);
             resolvedSessionTenantId = imp || SUPERADMIN_TENANT_ID;
             setImpersonatedTenantIdState(imp);
             setActiveTenantIdState(resolvedSessionTenantId);
           } else {
-            const userTenantId = normalizeTenantId(parsed.tenantId);
+            const userTenantId = normalizeTenantId(effectiveParsed.tenantId);
             resolvedSessionTenantId = userTenantId;
             persistImpersonatedTenantId(null);
             persistActiveTenantId(userTenantId);
@@ -525,15 +602,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           }
 
           // Restore user immediately
-          setUser(parsed);
+          setUser(effectiveParsed);
           setIsResumedSession(true);
 
-          // Sync both layers if one was missing or upgraded
-          if (localStorage.getItem('bls_user') !== storedUser) {
-            localStorage.setItem('bls_user', storedUser);
+          // Sync both layers if one was missing or updated from server verification
+          const effectiveUserStr = JSON.stringify(effectiveParsed);
+          if (localStorage.getItem('bls_user') !== effectiveUserStr) {
+            localStorage.setItem('bls_user', effectiveUserStr);
           }
-          if (Cookies.get('bls_user') !== storedUser) {
-            Cookies.set('bls_user', storedUser, 7);
+          if (Cookies.get('bls_user') !== effectiveUserStr) {
+            Cookies.set('bls_user', effectiveUserStr, 7);
           }
           if (localStorage.getItem('bls_session') !== activeSessionToken) {
             localStorage.setItem('bls_session', activeSessionToken);
@@ -665,6 +743,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const storedTok = localStorage.getItem('bls_session') || Cookies.get('bls_session') || '';
         const tokInfo = storedTok ? verifyAndUpgradeSessionToken(storedTok, parsed) : null;
         if (!tokInfo || !tokInfo.valid) {
+          console.error('[Auth] Rejected invalid or unsealed session token on USER_CHANGE.');
+          logout();
+          return;
+        }
+        if (isServerAuthEnabled() && !getInMemoryServerJwt()) {
+          console.error('[Auth] Missing verified server JWT on USER_CHANGE while server auth is enabled.');
           logout();
           return;
         }
@@ -680,6 +764,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const fresh = tenantUsers.find((u) => u.id === parsed.id);
 
         if (fresh) {
+          if ((fresh as User & { deletedAt?: string | null }).deletedAt) {
+            toast.error('Your account has been removed by Administrator.');
+            logout();
+            return;
+          }
           const resolved = resolveMergedSessionUser(fresh, parsed, tenantUsers, tokInfo.iat);
           if (!resolved.ok) {
             if (resolved.reason === 'revoked') {
@@ -715,6 +804,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             logout();
             return;
           }
+        } else if (tenantUsers.length > 0) {
+          toast.error('Your account is no longer active in this campus. You have been signed out.');
+          logout();
+          return;
         }
       } catch {
         // Ignore sync parse errors
@@ -726,15 +819,52 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = async (schoolId: string, password: string, tenantCode?: string) => {
     const previousTenantId = getActiveTenantId();
-    const loggedInUser = await apiLoginUser(schoolId, password, tenantCode);
+    const localLoggedInUser = await apiLoginUser(schoolId, password, tenantCode);
 
-    let nextTenantId = previousTenantId;
+    let nextTenantId =
+      localLoggedInUser.role === 'superadmin'
+        ? SUPERADMIN_TENANT_ID
+        : normalizeTenantId(localLoggedInUser.tenantId);
+    let loggedInUser: User = localLoggedInUser;
+
+    // When server auth is enabled, verify credentials against bls-auth BEFORE trusting any role.
+    if (isServerAuthEnabled()) {
+      const srv = await loginWithServerAuth(schoolId, password, nextTenantId);
+      if (srv.ok && srv.token) {
+        setSupabaseAccessToken(srv.token);
+        if (srv.user) {
+          loggedInUser = {
+            ...localLoggedInUser,
+            role: srv.user.role,
+            tenantId: srv.user.tenantId || localLoggedInUser.tenantId,
+            permissions: srv.user.permissions ?? localLoggedInUser.permissions,
+            status: srv.user.status || localLoggedInUser.status,
+            isArchived: srv.user.isArchived ?? localLoggedInUser.isArchived,
+          };
+          nextTenantId =
+            loggedInUser.role === 'superadmin'
+              ? SUPERADMIN_TENANT_ID
+              : normalizeTenantId(loggedInUser.tenantId);
+        }
+      } else if (!srv.unavailable) {
+        setInMemoryServerJwt(null);
+        setSupabaseAccessToken(null);
+        throw new Error(srv.error || 'Server authentication rejected credentials.');
+      } else if (typeof navigator !== 'undefined' && navigator.onLine !== false) {
+        console.warn(
+          '[Auth] Server auth endpoint unavailable while online; refusing silent unverified role escalation.'
+        );
+        throw new Error(
+          srv.error || 'Authentication server is unavailable. Please retry when connected.'
+        );
+      }
+    }
+
     if (loggedInUser.role === 'superadmin') {
       persistImpersonatedTenantId(null);
       setImpersonatedTenantIdState(null);
       nextTenantId = SUPERADMIN_TENANT_ID;
     } else {
-      nextTenantId = normalizeTenantId(loggedInUser.tenantId);
       persistImpersonatedTenantId(null);
       persistActiveTenantId(nextTenantId);
       setImpersonatedTenantIdState(null);
@@ -758,18 +888,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       reactiveStore.resetTenantRuntime(nextTenantId);
     }
     if (loggedInUser.role !== 'superadmin') {
-      if (isServerAuthEnabled()) {
-        // Non-blocking Phase D server JWT acquisition — keeps offline local-first login working.
-        void loginWithServerAuth(schoolId, password, nextTenantId)
-          .then((srv) => {
-            if (srv.ok && srv.token) {
-              setSupabaseAccessToken(srv.token);
-            }
-          })
-          .catch(() => {
-            /* graceful offline fallback */
-          });
-      }
       await reactiveStore.initSupabaseCloudSync(true).catch(() => {});
       syncEngine.start(loggedInUser.id, nextTenantId);
       tauriP2PEngine.init(

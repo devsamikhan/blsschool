@@ -36,10 +36,75 @@ export function stripUnsafePrintCloseScripts(html: string): string {
   return html.replace(/\bwindow\.close\s*\(\s*\)\s*;?/gi, '');
 }
 
+function decodeHtmlEntitiesMinimal(input: string): string {
+  return input
+    .replace(/&#x([0-9a-fA-F]+);?/g, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : '';
+    })
+    .replace(/&#([0-9]+);?/g, (_, dec) => {
+      const code = parseInt(dec, 10);
+      return Number.isFinite(code) && code >= 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : '';
+    })
+    .replace(/&colon;/gi, ':')
+    .replace(/&tab;/gi, '\t')
+    .replace(/&newline;/gi, '\n')
+    .replace(/&amp;/gi, '&');
+}
+
+function normalizeUrlForSchemeCheck(rawUrl: string): string {
+  return decodeHtmlEntitiesMinimal(rawUrl)
+    // Remove ASCII control characters and whitespace used in scheme obfuscation
+    .replace(/[\u0000-\u0020\u007f]+/g, '')
+    .trim();
+}
+
+/**
+ * Validates URLs allowed inside printable HTML documents.
+ * Strictly permits:
+ *   - `http:` and `https:` URLs
+ *   - `data:image/png|jpeg|webp;base64,...` image URIs (rejects SVG / HTML data URIs)
+ *   - Single-slash relative paths starting with `/` (rejects protocol-relative `//` or `/\`)
+ */
+export function isSafePrintUrl(rawUrl: string | null | undefined): boolean {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = decodeHtmlEntitiesMinimal(rawUrl).trim();
+  if (!trimmed) return false;
+
+  const compact = normalizeUrlForSchemeCheck(rawUrl);
+  if (!compact) return false;
+
+  // Allow strictly single-leading-slash relative paths (never protocol-relative `//` or `/\`)
+  if (compact.startsWith('/') && !compact.startsWith('//') && !compact.startsWith('/\\')) {
+    return true;
+  }
+
+  // Strictly allow raster PNG/JPEG/WEBP base64 data URIs only
+  if (/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(compact)) {
+    return true;
+  }
+
+  // Allow strictly http: and https: absolute URLs
+  if (/^https?:\/\//i.test(compact)) {
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
+}
+
 /**
  * Removes scripts, unsafe embedded elements, inline event handlers, and
- * `javascript:`/`vbscript:` URLs strictly inside HTML markup while preserving
- * CSS rules, layout, images, data URIs, and plain text.
+ * unsafe/obfuscated URLs strictly inside HTML markup while preserving
+ * CSS rules, layout, safe raster data URIs, and plain text.
  */
 export function sanitizePrintHtml(html: string): string {
   let cleaned = html
@@ -51,29 +116,101 @@ export function sanitizePrintHtml(html: string): string {
     .replace(/<object\b[^>]*\/?>/gi, '')
     .replace(/<embed\b[^>]*\/?>/gi, '')
     .replace(/<applet\b[^>]*>[\s\S]*?<\/applet>/gi, '')
+    .replace(/<foreignobject\b[^>]*>[\s\S]*?<\/foreignobject>/gi, '')
     .replace(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi, '')
     .replace(/\bwindow\.close\s*\(\s*\)\s*;?/gi, '');
+
+  // Neutralize dangerous CSS expressions / javascript: / vbscript: inside <style> blocks
+  cleaned = cleaned.replace(/<style\b([^>]*)>([\s\S]*?)<\/style>/gi, (_m, attrs, css) => {
+    const decodedCheck = decodeHtmlEntitiesMinimal(String(css));
+    const safeCss = decodedCheck
+      .replace(/expression\s*\(/gi, 'invalid-expr(')
+      .replace(/url\s*\(\s*["']?\s*(?:javascript|vbscript|data\s*:\s*text\/html|data\s*:\s*image\/svg)[^)]*\)/gi, 'none');
+    return `<style${attrs}>${safeCss}</style>`;
+  });
 
   // Strip invalid opaque <base href="null/..."> or non-http(s) base tags that break assets
   cleaned = cleaned.replace(/<base\b[^>]*href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>/gi, (match, q1, q2, q3) => {
     const href = String(q1 ?? q2 ?? q3 ?? '').trim();
-    if (/^https?:\/\//i.test(href)) {
+    if (/^https?:\/\//i.test(normalizeUrlForSchemeCheck(href)) && isSafePrintUrl(href)) {
       return match;
     }
     return '';
   });
 
-  // Strip inline event handlers and javascript:/vbscript: URLs strictly inside opening HTML tags
-  cleaned = cleaned.replace(/<([a-zA-Z][a-zA-Z0-9:-]*)(\s[^<>]*?)?(\s*\/?)>/g, (full, tag, attrs, close) => {
-    if (!attrs) return full;
-    let safeAttrs = String(attrs)
-      .replace(/\s+on[a-z]+\s*=\s*"[^"]*"/gi, '')
-      .replace(/\s+on[a-z]+\s*=\s*'[^']*'/gi, '')
-      .replace(/\s+on[a-z]+\s*=\s*[^\s"'=<>`]+/gi, '')
-      .replace(/\s+(href|src|action|formaction)\s*=\s*"\s*(?:javascript|vbscript):[^"]*"/gi, '')
-      .replace(/\s+(href|src|action|formaction)\s*=\s*'\s*(?:javascript|vbscript):[^']*'/gi, '')
-      .replace(/\s+(href|src|action|formaction)\s*=\s*(?:javascript|vbscript):[^\s>]+/gi, '');
-    return `<${tag}${safeAttrs}${close || ''}>`;
+  // Strip inline event handlers (including slash-delimited `<img/onerror=...>`)
+  // and validate URL-bearing attributes strictly using a single-pass attribute tokenizer
+  // so values inside quoted attributes (e.g. URLs containing `/on...=`) are never corrupted.
+  const ATTR_RE =
+    /([\s/]+)([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`|([^\s"'=<>`]+)))?/g;
+
+  cleaned = cleaned.replace(/<([a-zA-Z][a-zA-Z0-9:-]*)((?:[\s/][^<>]*?)?)(\s*\/?)>/g, (full, tag, attrs, close) => {
+    if (!attrs || /^[\s/]+$/.test(attrs)) return full;
+    const rebuilt: string[] = [];
+    let match: RegExpExecArray | null;
+    ATTR_RE.lastIndex = 0;
+    while ((match = ATTR_RE.exec(String(attrs))) !== null) {
+      const [rawMatch, sep, attrNameRaw, dq, sq, bt, bare] = match;
+      const attrName = attrNameRaw.toLowerCase();
+      const rawVal = dq ?? sq ?? bt ?? bare ?? '';
+      const hasValue = dq !== undefined || sq !== undefined || bt !== undefined || bare !== undefined;
+      const outSep = sep.includes('/') ? ' ' : sep;
+
+      // Drop all event handler attributes (`on*`) and `srcdoc`
+      if (/^on[a-z0-9_-]*$/.test(attrName) || attrName === 'srcdoc') {
+        continue;
+      }
+
+      // Sanitize inline `style` attributes
+      if (attrName === 'style' && hasValue) {
+        const quote = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
+        const neutralized = decodeHtmlEntitiesMinimal(rawVal)
+          .replace(/expression\s*\(/gi, 'invalid-expr(')
+          .replace(
+            /url\s*\(\s*["']?\s*(?:javascript|vbscript|data\s*:\s*text\/html|data\s*:\s*image\/svg)[^)]*\)/gi,
+            'none'
+          );
+        rebuilt.push(`${outSep}${attrNameRaw}=${quote}${neutralized}${quote}`);
+        continue;
+      }
+
+      // Strictly validate URL-bearing attributes (handles entity & control-char obfuscation)
+      if (
+        hasValue &&
+        (attrName === 'href' ||
+          attrName === 'xlink:href' ||
+          attrName === 'src' ||
+          attrName === 'action' ||
+          attrName === 'formaction' ||
+          attrName === 'poster' ||
+          attrName === 'data' ||
+          attrName === 'background')
+      ) {
+        if (
+          isSafePrintUrl(rawVal) ||
+          (attrName === 'href' && /^#[A-Za-z0-9_.:-]*$/.test(rawVal.trim()))
+        ) {
+          rebuilt.push(rawMatch.replace(/^[\s/]+/, outSep));
+        }
+        continue;
+      }
+
+      // Strip `srcset` completely if any candidate URL fails validation
+      if (attrName === 'srcset' && hasValue) {
+        const candidates = rawVal
+          .split(',')
+          .map((part) => part.trim().split(/\s+/)[0])
+          .filter(Boolean);
+        if (candidates.length > 0 && candidates.every((u) => isSafePrintUrl(u))) {
+          rebuilt.push(rawMatch.replace(/^[\s/]+/, outSep));
+        }
+        continue;
+      }
+
+      rebuilt.push(rawMatch.replace(/^[\s/]+/, outSep));
+    }
+
+    return `<${tag}${rebuilt.join('')}${close || ''}>`;
   });
 
   return cleaned;

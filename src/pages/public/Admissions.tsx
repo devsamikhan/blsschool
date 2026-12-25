@@ -11,9 +11,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useState } from "react";
 import { toast } from "sonner";
 import { PublicLayout } from '../../components/layout/PublicLayout';
-import { createAdmission } from '../../lib/api';
+import { createAdmission, getAllAdmissions } from '../../lib/api';
 import { EVENTS } from '../../lib/events';
 import { formatPkPhone, formatPkPhoneInput } from '@/lib/phoneUtils';
+import { todayLocalYmd } from '@/lib/financeEngine';
 
 const steps = [
   { icon: UserPlus, title: "Inquiry Submission", desc: "Submit your basic details through our digital helpdesk to start the journey." },
@@ -44,29 +45,86 @@ export function Admissions() {
   const [fatherName, setFatherName] = useState("");
   const [parentPhone, setParentPhone] = useState("");
   const [parentEmail, setParentEmail] = useState("");
+  const [dateOfBirth, setDateOfBirth] = useState("");
   const [remarks, setRemarks] = useState("");
   const [submittedId, setSubmittedId] = useState<string | null>(null);
 
+  const todayYmd = todayLocalYmd();
+  const PK_MOBILE_REGEX = /^(\+923|923|03)\d{9}$/;
+  const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!studentName || !gradeAppliedFor || !fatherName || !parentPhone) {
-      toast.error('Please fill all required fields');
+    const cleanStudentName = studentName.trim().replace(/\s+/g, ' ');
+    const cleanFatherName = fatherName.trim().replace(/\s+/g, ' ');
+    const cleanGrade = gradeAppliedFor.trim();
+    const rawPhoneDigits = parentPhone.replace(/[\s-]/g, '');
+    const cleanEmail = parentEmail.trim();
+    const cleanDob = dateOfBirth.trim();
+
+    if (cleanStudentName.length < 2) {
+      toast.error('Please enter the student full name (at least 2 characters).');
       return;
+    }
+    if (!cleanGrade) {
+      toast.error('Please select the class you are applying for.');
+      return;
+    }
+    if (cleanFatherName.length < 2) {
+      toast.error('Please enter the father / guardian name (at least 2 characters).');
+      return;
+    }
+    if (!PK_MOBILE_REGEX.test(rawPhoneDigits)) {
+      toast.error('Please enter a valid Pakistani mobile number (e.g. 03001234567 or +923001234567).');
+      return;
+    }
+    if (cleanEmail && !EMAIL_REGEX.test(cleanEmail)) {
+      toast.error('Please enter a valid email address or leave it blank.');
+      return;
+    }
+    if (cleanDob) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDob) || cleanDob > todayYmd) {
+        toast.error('Date of Birth cannot be in the future.');
+        return;
+      }
     }
 
     setLoading(true);
     try {
       const normalizedParentPhone = formatPkPhone(parentPhone);
+
+      // Deduplicate against existing pending applications for the same student + father phone
+      try {
+        const existingApps = await getAllAdmissions();
+        const normNameKey = cleanStudentName.toLowerCase();
+        const normPhoneKey = normalizedParentPhone.replace(/[\s-]/g, '');
+        const duplicatePending = existingApps.find((app) => {
+          if (app.status !== 'pending') return false;
+          const appName = String(app.studentName || '').trim().replace(/\s+/g, ' ').toLowerCase();
+          const appPhone = formatPkPhone(app.parentPhone || '').replace(/[\s-]/g, '');
+          return appName === normNameKey && appPhone === normPhoneKey;
+        });
+        if (duplicatePending) {
+          toast.error(
+            `A pending application already exists for ${cleanStudentName} with phone ${normalizedParentPhone} (Tracking ID: ${duplicatePending.id}).`
+          );
+          setLoading(false);
+          return;
+        }
+      } catch {
+        // Non-fatal if public unauthenticated read is restricted
+      }
+
       const response = await createAdmission({
-        studentName,
-        gradeAppliedFor,
-        fatherName,
+        studentName: cleanStudentName,
+        gradeAppliedFor: cleanGrade,
+        fatherName: cleanFatherName,
         parentPhone: normalizedParentPhone,
-        dateOfBirth: 'Not Provided',
+        dateOfBirth: cleanDob || 'Not Provided',
         gender: 'other',
         previousSchool: 'Not Provided',
-        address: remarks || 'Not Provided', // mapping strategic context to address
-        parentEmail,
+        address: remarks.trim() || 'Not Provided', // mapping strategic context to address
+        parentEmail: cleanEmail,
         status: 'pending',
         submittedAt: new Date().toISOString()
       });
@@ -78,6 +136,7 @@ export function Admissions() {
       setFatherName("");
       setParentPhone("");
       setParentEmail("");
+      setDateOfBirth("");
       setRemarks("");
     } catch {
       toast.error("Submission failed. Please try again.");
@@ -296,9 +355,15 @@ export function Admissions() {
                       </div>
                     </div>
 
-                    <div className="space-y-3">
-                      <Label className="text-xs font-bold uppercase tracking-widest text-slate-500 ml-2">Email Address</Label>
-                      <Input type="email" required value={parentEmail} onChange={e => setParentEmail(e.target.value)} placeholder="parent@example.com" className="h-14 rounded-2xl bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800 px-6 focus:ring-2 focus:ring-emerald-500" />
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6 md:gap-8">
+                      <div className="space-y-3">
+                        <Label className="text-xs font-bold uppercase tracking-widest text-slate-500 ml-2">Email Address (Optional)</Label>
+                        <Input type="email" value={parentEmail} onChange={e => setParentEmail(e.target.value)} placeholder="parent@example.com" className="h-14 rounded-2xl bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800 px-6 focus:ring-2 focus:ring-emerald-500" />
+                      </div>
+                      <div className="space-y-3">
+                        <Label className="text-xs font-bold uppercase tracking-widest text-slate-500 ml-2">Date of Birth (Optional)</Label>
+                        <Input type="date" max={todayYmd} value={dateOfBirth} onChange={e => setDateOfBirth(e.target.value)} className="h-14 rounded-2xl bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800 px-6 focus:ring-2 focus:ring-emerald-500" />
+                      </div>
                     </div>
 
                     <div className="space-y-3">

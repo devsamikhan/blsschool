@@ -13,11 +13,20 @@ function clampPercentage(pct: number): number {
   return Math.min(100, pct);
 }
 
+/**
+ * Single rounding step used across grades, GPA, standing, display, and class ranking
+ * so boundary scores (e.g., 89.95% -> 90.0%) never contradict their assigned grade or rank.
+ */
+export function roundPercentage(pct: number): number {
+  const clamped = clampPercentage(sanitizeFiniteNonNegative(pct));
+  return Math.round(clamped * 10) / 10;
+}
+
 export function autoGrade(obtained: number, total: number): string {
   if (!Number.isFinite(obtained) || !Number.isFinite(total) || total <= 0 || obtained < 0) {
     return 'N/A';
   }
-  const pct = clampPercentage((obtained / total) * 100);
+  const pct = roundPercentage((obtained / total) * 100);
   if (!Number.isFinite(pct)) return 'N/A';
   if (pct >= 90) return 'A+';
   if (pct >= 80) return 'A';
@@ -29,14 +38,14 @@ export function autoGrade(obtained: number, total: number): string {
 }
 
 export function autoStanding(percentage: number): 'PROMOTED' | 'HELD' | 'PROBATION' {
-  const pct = clampPercentage(sanitizeFiniteNonNegative(percentage));
+  const pct = roundPercentage(percentage);
   if (pct >= 50) return 'PROMOTED';
   if (pct >= 33) return 'PROBATION';
   return 'HELD';
 }
 
 export function calculateGPA(percentage: number): number {
-  const pct = clampPercentage(sanitizeFiniteNonNegative(percentage));
+  const pct = roundPercentage(percentage);
   if (pct >= 90) return 4.0;
   if (pct >= 80) return 3.7;
   if (pct >= 70) return 3.3;
@@ -67,8 +76,7 @@ export function calculateExamSummary(exams: { totalMarks: number; obtainedMarks:
     total += safeTotal;
     obtained += safeObtained;
   }
-  const rawPct = total > 0 ? clampPercentage((obtained / total) * 100) : 0;
-  const percentage = Number.isFinite(rawPct) ? parseFloat(rawPct.toFixed(1)) : 0;
+  const percentage = total > 0 ? roundPercentage((obtained / total) * 100) : 0;
   const gpa = calculateGPA(percentage);
   return { total, obtained, percentage, gpa };
 }
@@ -76,7 +84,7 @@ export function calculateExamSummary(exams: { totalMarks: number; obtainedMarks:
 export function calculateClassRanks(results: Array<{ id: string; percentage: number }>): Map<string, number> {
   const normalized = results.map((item) => ({
     id: item.id,
-    percentage: sanitizeFiniteNonNegative(item.percentage),
+    percentage: roundPercentage(item.percentage),
   }));
   const sorted = [...normalized].sort((a, b) => b.percentage - a.percentage);
   const rankMap = new Map<string, number>();

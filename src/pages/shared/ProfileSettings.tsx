@@ -28,7 +28,11 @@ import { toast } from 'sonner';
 import { useTheme } from 'next-themes';
 import { cn } from '../../lib/utils';
 import { formatPkPhone, formatPkPhoneInput } from '@/lib/phoneUtils';
-import { verifyCredentialSecret } from '@/lib/security/credentialCrypto';
+import {
+  MIN_PASSWORD_LENGTH,
+  validatePasswordStrength,
+  verifyCredentialSecret,
+} from '@/lib/security/credentialCrypto';
 import {
   CURRENT_APP_VERSION,
   CURRENT_BUILD_NUMBER,
@@ -176,6 +180,23 @@ export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {})
 
   const passwordsMismatch = Boolean(confirmPassword && newPassword !== confirmPassword);
 
+  const getStrongPasswordError = (pwd: string, currentPwd?: string): string | null => {
+    const trimmed = pwd.trim();
+    if (!trimmed) return null;
+    const strength = validatePasswordStrength(trimmed, 'password');
+    if (!strength.valid) {
+      return strength.reason || `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`;
+    }
+    if (currentPwd && trimmed === currentPwd.trim()) {
+      return 'New password must be different from your current password.';
+    }
+    return null;
+  };
+
+  const newPasswordPolicyError = newPassword
+    ? getStrongPasswordError(newPassword, currentPassword)
+    : null;
+
   const handleProfileUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
@@ -305,8 +326,9 @@ export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {})
       toast.error('Passwords do not match. Please verify your new password.');
       return;
     }
-    if (trimmedNew.length < 6) {
-      toast.error('Password must be at least 6 characters long.');
+    const policyErr = getStrongPasswordError(trimmedNew, trimmedCurrent);
+    if (policyErr) {
+      toast.error(policyErr);
       return;
     }
 
@@ -632,7 +654,7 @@ export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {})
                   <div>
                     <h4 className="text-xs font-bold text-slate-900 dark:text-white">Password Security</h4>
                     <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-                      Choose a secure password of at least 6 characters to protect your account.
+                      Choose a strong password of at least {MIN_PASSWORD_LENGTH} characters. 4-digit PINs and common sequences are not allowed.
                     </p>
                   </div>
                 </div>
@@ -685,13 +707,16 @@ export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {})
                         required
                         type={showNewPassword ? 'text' : 'password'}
                         autoComplete="new-password"
-                        minLength={6}
-                        placeholder="Enter new password (min. 6 chars)"
+                        minLength={MIN_PASSWORD_LENGTH}
+                        placeholder={`Enter new password (min. ${MIN_PASSWORD_LENGTH} chars)`}
                         value={newPassword}
                         onChange={(e) => setNewPassword(e.target.value)}
                         readOnly={isVirtualParentSession}
                         className={cn(
-                          'w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 ps-3 pe-12 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500',
+                          'w-full h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border ps-3 pe-12 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2',
+                          newPasswordPolicyError
+                            ? 'border-rose-400 dark:border-rose-700 focus:ring-rose-500'
+                            : 'border-slate-200 dark:border-slate-700 focus:ring-indigo-500',
                           isVirtualParentSession && 'opacity-70 cursor-not-allowed'
                         )}
                       />
@@ -705,6 +730,12 @@ export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {})
                         {showNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                       </button>
                     </div>
+                    {newPasswordPolicyError && (
+                      <p className="mt-1.5 text-xs font-medium text-rose-600 dark:text-rose-400 flex items-center gap-1">
+                        <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                        {newPasswordPolicyError}
+                      </p>
+                    )}
                   </div>
 
                   <div>
@@ -720,7 +751,7 @@ export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {})
                         required
                         type={showConfirmPassword ? 'text' : 'password'}
                         autoComplete="new-password"
-                        minLength={6}
+                        minLength={MIN_PASSWORD_LENGTH}
                         placeholder="Re-enter new password"
                         value={confirmPassword}
                         onChange={(e) => setConfirmPassword(e.target.value)}
@@ -755,7 +786,12 @@ export function ProfileSettings({ embedded = false }: ProfileSettingsProps = {})
                 <div className="pt-4 flex justify-end border-t border-slate-100 dark:border-slate-800">
                   <Button
                     type="submit"
-                    disabled={isUpdatingPassword || isVirtualParentSession || passwordsMismatch}
+                    disabled={
+                      isUpdatingPassword ||
+                      isVirtualParentSession ||
+                      passwordsMismatch ||
+                      Boolean(newPasswordPolicyError)
+                    }
                     className="w-full sm:w-auto min-h-[44px] h-11 px-5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-2 disabled:opacity-60"
                   >
                     <Lock className="h-4 w-4" />

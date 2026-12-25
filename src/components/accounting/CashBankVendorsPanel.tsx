@@ -169,7 +169,14 @@ function approvalBadge(status: ApprovalStatus): React.ReactNode {
     case 'approved':
       return <Badge className="bg-emerald-600 text-white hover:bg-emerald-600">Approved</Badge>;
     case 'pending':
-      return <Badge className="bg-amber-500 text-white hover:bg-amber-500">Pending Approval</Badge>;
+      return (
+        <Badge
+          variant="outline"
+          className="bg-amber-100 text-amber-900 border-amber-200 dark:bg-amber-500/20 dark:text-amber-300 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-500/20"
+        >
+          Pending Approval
+        </Badge>
+      );
     case 'rejected':
       return <Badge variant="destructive">Rejected</Badge>;
   }
@@ -180,7 +187,14 @@ function billStatusBadge(status: VendorBillStatus): React.ReactNode {
     case 'paid':
       return <Badge className="bg-emerald-600 text-white hover:bg-emerald-600">Paid</Badge>;
     case 'partial':
-      return <Badge className="bg-amber-500 text-white hover:bg-amber-500">Partial</Badge>;
+      return (
+        <Badge
+          variant="outline"
+          className="bg-amber-100 text-amber-900 border-amber-200 dark:bg-amber-500/20 dark:text-amber-300 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-500/20"
+        >
+          Partial
+        </Badge>
+      );
     case 'unpaid':
       return <Badge variant="secondary">Unpaid</Badge>;
     case 'cancelled':
@@ -1197,7 +1211,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-lg font-semibold">Income &amp; Expenses</h3>
-              <p className="text-xs text-muted-foreground">Track non-fee income, campus expenses, and approval queue</p>
+              <p className="text-xs text-muted-foreground">Non-fee income, campus expenses &amp; approvals</p>
             </div>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={openIncomeModal}>
@@ -1213,7 +1227,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
 
           {/* Executive Summary Strip — Income & Expenses */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <Card className="p-3.5 sm:p-4">
+            <Card className="p-3.5 sm:p-4 min-w-0 overflow-hidden">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span>Other Income</span>
                 <TrendingUp className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -1223,7 +1237,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
               </p>
               <p className="text-[11px] text-muted-foreground">{safeIncomeEntries.length} entries</p>
             </Card>
-            <Card className="p-3.5 sm:p-4">
+            <Card className="p-3.5 sm:p-4 min-w-0 overflow-hidden">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span>Expenses</span>
                 <TrendingDown className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" />
@@ -1233,7 +1247,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
               </p>
               <p className="text-[11px] text-muted-foreground">Excl. rejected vouchers</p>
             </Card>
-            <Card className="p-3.5 sm:p-4">
+            <Card className="p-3.5 sm:p-4 min-w-0 overflow-hidden">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span>Net Flow</span>
                 <Scale className="h-3.5 w-3.5 text-muted-foreground" />
@@ -1251,7 +1265,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                 {netIncomeExpenseFlow >= 0 ? 'Net surplus' : 'Net outflow'}
               </p>
             </Card>
-            <Card className="p-3.5 sm:p-4">
+            <Card className="p-3.5 sm:p-4 min-w-0 overflow-hidden">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span>Pending Approvals</span>
                 <Clock className="h-3.5 w-3.5 text-amber-500" />
@@ -1593,7 +1607,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-lg font-semibold">Cash &amp; Banks</h3>
-              <p className="text-xs text-muted-foreground">Monitor cash box, bank balances, contra transfers, and statement reconciliation</p>
+              <p className="text-xs text-muted-foreground">Cash box, bank balances, transfers &amp; reconciliation</p>
             </div>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={openAddBankModal}>
@@ -1613,7 +1627,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
 
           {/* Executive Summary Strip — Cash & Banks */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <Card className="p-3.5 sm:p-4">
+            <Card className="p-3.5 sm:p-4 min-w-0 overflow-hidden">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span>Cash in Hand</span>
                 <Wallet className="h-3.5 w-3.5 text-muted-foreground" />
@@ -1627,7 +1641,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
               </p>
               <p className="text-[11px] text-muted-foreground">GL 1110 balance</p>
             </Card>
-            <Card className="p-3.5 sm:p-4">
+            <Card className="p-3.5 sm:p-4 min-w-0 overflow-hidden">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span>Total Bank Balance</span>
                 <Landmark className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -1643,7 +1657,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                 {activeBankAccounts.length} active {activeBankAccounts.length === 1 ? 'bank' : 'banks'}
               </p>
             </Card>
-            <Card className="p-3.5 sm:p-4">
+            <Card className="p-3.5 sm:p-4 min-w-0 overflow-hidden">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span>Combined Liquidity</span>
                 <DollarSign className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -1661,7 +1675,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                 {totalLiquidity < 0 ? 'Overdraft alert' : 'Cash + Bank book'}
               </p>
             </Card>
-            <Card className="p-3.5 sm:p-4">
+            <Card className="p-3.5 sm:p-4 min-w-0 overflow-hidden">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span>Unreconciled</span>
                 <Scale className="h-3.5 w-3.5 text-amber-500" />
@@ -2058,7 +2072,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-lg font-semibold">Vendors &amp; Bills</h3>
-              <p className="text-xs text-muted-foreground">Manage supplier accounts, unpaid bills, due dates, and payments</p>
+              <p className="text-xs text-muted-foreground">Supplier accounts, unpaid bills &amp; payments</p>
             </div>
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" size="sm" className="min-h-[44px] md:min-h-[32px]" onClick={openVendorModal}>
@@ -2074,7 +2088,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
 
           {/* Executive Summary Strip — Vendors & Payables */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <Card className="p-3.5 sm:p-4">
+            <Card className="p-3.5 sm:p-4 min-w-0 overflow-hidden">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span>Total Payables</span>
                 <Receipt className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" />
@@ -2092,7 +2106,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                 {totalVendorPayables > 0 ? 'Unpaid bill balances' : 'No dues pending'}
               </p>
             </Card>
-            <Card className="p-3.5 sm:p-4">
+            <Card className="p-3.5 sm:p-4 min-w-0 overflow-hidden">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span>Open Bills</span>
                 <Clock className="h-3.5 w-3.5 text-amber-500" />
@@ -2108,7 +2122,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                 {overdueBillCount > 0 ? `${overdueBillCount} overdue` : 'None overdue'}
               </p>
             </Card>
-            <Card className="p-3.5 sm:p-4">
+            <Card className="p-3.5 sm:p-4 min-w-0 overflow-hidden">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span>Paid to Vendors</span>
                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -2118,7 +2132,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
               </p>
               <p className="text-[11px] text-muted-foreground">{safeVendorPayments.length} payments</p>
             </Card>
-            <Card className="p-3.5 sm:p-4">
+            <Card className="p-3.5 sm:p-4 min-w-0 overflow-hidden">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span>Vendors</span>
                 <Building2 className="h-3.5 w-3.5 text-muted-foreground" />
@@ -2163,7 +2177,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
                             <span className="font-mono font-semibold block">{bill.bill_no}</span>
-                            <p className="font-medium">{vendorMap.get(bill.vendor_id) || bill.vendor_id}</p>
+                            <p className="font-medium break-words">{vendorMap.get(bill.vendor_id) || bill.vendor_id}</p>
                             <p className="text-[11px] text-muted-foreground">
                               {bill.bill_date} &rarr; {bill.due_date}
                               {isOverdue && (
@@ -2947,7 +2961,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                   className={
                     reconDiff === 0
                       ? 'bg-emerald-600 text-white hover:bg-emerald-600 text-[10px]'
-                      : 'bg-amber-500 text-white hover:bg-amber-500 text-[10px]'
+                      : 'bg-amber-100 text-amber-900 border-amber-200 dark:bg-amber-500/20 dark:text-amber-300 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-500/20 text-[10px]'
                   }
                 >
                   {reconDiff === 0 ? 'Balanced' : 'Variance'}
@@ -2966,7 +2980,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                     type="button"
                     variant="ghost"
                     size="sm"
-                    className="h-7 px-2 text-xs"
+                    className="min-h-[44px] md:min-h-[28px] px-2.5 text-xs"
                     onClick={() => setRcSelectedTxIds(unreconciledForReconBank.map((t) => t.id))}
                   >
                     Select All
@@ -2975,7 +2989,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                     type="button"
                     variant="ghost"
                     size="sm"
-                    className="h-7 px-2 text-xs"
+                    className="min-h-[44px] md:min-h-[28px] px-2.5 text-xs"
                     onClick={() => setRcSelectedTxIds([])}
                   >
                     Clear All

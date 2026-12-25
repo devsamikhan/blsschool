@@ -1045,12 +1045,14 @@ export function PrincipalExamResults() {
       targetResults.forEach((res) => {
         const tot = (res.exams || []).reduce((s, ex) => s + (Number(ex.totalMarks) || 0), 0);
         const obt = (res.exams || []).reduce((s, ex) => s + (Number(ex.obtainedMarks) || 0), 0);
-        const pct = tot > 0 ? capPercentage((obt / tot) * 100) : 0;
+        const pct = tot > 0 ? Math.round(capPercentage((obt / tot) * 100) * 10) / 10 : 0;
         const arr = byClass.get(res.classId) || [];
         arr.push({ res, pct });
         byClass.set(res.classId, arr);
       });
 
+      const publishedAt = new Date().toISOString();
+      const publishedByName = user?.name || actorLabel;
       const updates: Promise<unknown>[] = [];
       byClass.forEach((list) => {
         list.sort((a, b) => b.pct - a.pct);
@@ -1061,7 +1063,15 @@ export function PrincipalExamResults() {
           }
           const rank = `#${currentRank}`;
           const standing: ExamResult['standing'] = res.standing || (pct >= 40 ? 'PROMOTED' : 'HELD');
-          updates.push(updateExamResult(res.id, { rank, standing }));
+          updates.push(
+            updateExamResult(res.id, {
+              rank,
+              standing,
+              isPublished: true,
+              publishedAt,
+              publishedBy: publishedByName,
+            })
+          );
           const stu = students.find((s) => s.id === res.studentId);
           if (stu) {
             const notifId = `notif-result-${activeTenantId}-${stu.id}-${sessionSlug}`;

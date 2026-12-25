@@ -309,31 +309,31 @@ export function UserBulkToolbar({
   const searchColClass =
     hideRoleFilter && hideClassFilter
       ? hasExport
-        ? 'sm:col-span-2 lg:col-span-7 xl:col-span-8'
+        ? 'sm:col-span-2 lg:col-span-8'
         : 'sm:col-span-2 lg:col-span-10'
       : hideRoleFilter || hideClassFilter
         ? hasExport
-          ? 'sm:col-span-2 lg:col-span-4 xl:col-span-5'
+          ? 'sm:col-span-2 lg:col-span-5'
           : 'sm:col-span-2 lg:col-span-7'
         : hasExport
-          ? 'sm:col-span-2 lg:col-span-12 xl:col-span-4'
+          ? 'sm:col-span-2 lg:col-span-4'
           : 'sm:col-span-2 lg:col-span-4';
 
   const dropdownColClass = hasExport
-    ? 'sm:col-span-1 lg:col-span-3 xl:col-span-2'
+    ? 'sm:col-span-1 lg:col-span-2'
     : 'sm:col-span-1 lg:col-span-3';
 
   const controlsColClass =
     !hideRoleFilter && !hideClassFilter
       ? hasExport
-        ? 'sm:col-span-2 lg:col-span-6 xl:col-span-4'
+        ? 'sm:col-span-2 lg:col-span-4'
         : 'sm:col-span-2 lg:col-span-2'
       : !hideRoleFilter || !hideClassFilter
         ? hasExport
-          ? 'sm:col-span-1 lg:col-span-5 xl:col-span-4'
+          ? 'sm:col-span-1 lg:col-span-5'
           : 'sm:col-span-1 lg:col-span-2'
         : hasExport
-          ? 'sm:col-span-2 lg:col-span-5 xl:col-span-4'
+          ? 'sm:col-span-2 lg:col-span-4'
           : 'sm:col-span-2 lg:col-span-2';
 
   return (
@@ -346,7 +346,7 @@ export function UserBulkToolbar({
             <SearchBar
               value={filters.searchQuery}
               onChange={(val) => updateFilter('searchQuery', val)}
-              placeholder="Search name, Reg No, School ID, +923..., CNIC..."
+              placeholder="Search name, ID, phone, CNIC..."
               ariaLabel="Search directory users"
               enableShortcut
               clearOnEscape
@@ -405,7 +405,7 @@ export function UserBulkToolbar({
                 className="flex-1 sm:flex-initial min-h-[44px] px-3 rounded-xl text-xs font-semibold gap-1.5 whitespace-nowrap"
               >
                 <Download className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
-                <span>Export Filtered CSV</span>
+                <span>Export CSV</span>
               </Button>
             )}
             <Button
@@ -476,25 +476,25 @@ export function UserBulkToolbar({
             [
               {
                 key: 'missing_docs',
-                label: 'Missing Docs',
+                label: 'No Docs',
                 count: counts.missing_docs,
                 icon: FileWarning,
               },
               {
                 key: 'missing_photo',
-                label: 'Missing Photo',
+                label: 'No Photo',
                 count: counts.missing_photo,
                 icon: CameraOff,
               },
               {
                 key: 'unlinked_parent',
-                label: 'Unlinked Parent',
+                label: 'Unlinked',
                 count: counts.unlinked_parent,
                 icon: Link2Off,
               },
               {
                 key: 'missing_whatsapp',
-                label: 'Missing WhatsApp',
+                label: 'No WhatsApp',
                 count: counts.missing_whatsapp,
                 icon: MessageSquareOff,
               },
@@ -556,7 +556,7 @@ export function UserBulkToolbar({
               onClick={() => onPrintIdCards?.(selectedUserIds)}
             >
               <IdCard className="h-4 w-4" />
-              Print ID Cards ({selectedUserIds.length})
+              ID Cards ({selectedUserIds.length})
             </Button>
 
             <DropdownMenu>

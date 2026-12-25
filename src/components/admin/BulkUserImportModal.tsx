@@ -206,11 +206,11 @@ export function BulkUserImportModal({
 
   const modalFooter = (
     <div className="flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2.5">
-      <div className="text-xs text-slate-500 dark:text-slate-400 min-w-0 break-words">
+      <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums min-w-0 break-words">
         {importProgress ||
           (validated.summary.total > 0
-            ? `${validated.summary.importable} of ${validated.summary.total} row(s) ready to import (error rows are skipped).`
-            : 'Upload a CSV/TSV file or paste Excel data to preview rows.')}
+            ? `${validated.summary.importable} of ${validated.summary.total} ready (errors skipped).`
+            : 'Upload CSV/TSV or paste rows to preview.')}
       </div>
 
       <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 w-full sm:w-auto shrink-0">
@@ -252,41 +252,41 @@ export function BulkUserImportModal({
         if (!isImporting) onClose();
       }}
       title="Bulk User Import (CSV / Excel)"
-      subtitle="Upload a CSV/TSV file or paste directly from Excel. Pakistani phones auto-normalize to +923..."
+      subtitle="Upload CSV/TSV or paste Excel rows. PK phones auto-format to +923."
       maxWidth="5xl"
       footer={modalFooter}
     >
       <div className="space-y-4">
         {/* Template Mode Switcher & Template Download */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/40 p-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/40 p-3 shadow-sm">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               aria-pressed={templateMode === 'student'}
               onClick={() => setTemplateMode('student')}
               className={cn(
-                'min-h-[44px] px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors',
+                'min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-colors',
                 templateMode === 'student'
                   ? 'bg-indigo-600 text-white shadow-sm'
                   : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
               )}
             >
               <GraduationCap className="h-4 w-4 shrink-0" />
-              Student Roster Import
+              Student Roster
             </button>
             <button
               type="button"
               aria-pressed={templateMode === 'staff'}
               onClick={() => setTemplateMode('staff')}
               className={cn(
-                'min-h-[44px] px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors',
+                'min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-colors',
                 templateMode === 'staff'
                   ? 'bg-emerald-600 text-white shadow-sm'
                   : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
               )}
             >
               <Users className="h-4 w-4 shrink-0" />
-              Staff / Teacher Import
+              Staff / Teacher
             </button>
           </div>
 
@@ -319,7 +319,7 @@ export function BulkUserImportModal({
           <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
             <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 inline-flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
               <ClipboardPaste className="h-4 w-4 text-indigo-500 shrink-0" />
-              <span>Upload CSV/TSV File or Paste Excel Rows</span>
+              <span>CSV / TSV File or Paste Rows</span>
               {selectedFileName && (
                 <span className="inline-block max-w-full truncate px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[11px] font-medium">
                   {selectedFileName}
@@ -386,20 +386,20 @@ export function BulkUserImportModal({
                 aria-pressed={statusFilter === 'all'}
                 onClick={() => setStatusFilter('all')}
                 className={cn(
-                  'min-h-[44px] px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors',
+                  'min-h-[40px] px-3 py-1.5 rounded-full text-xs font-semibold tabular-nums border transition-colors',
                   statusFilter === 'all'
                     ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
                 )}
               >
-                Total Rows: {validated.summary.total}
+                Total: {validated.summary.total}
               </button>
               <button
                 type="button"
                 aria-pressed={statusFilter === 'valid'}
                 onClick={() => setStatusFilter('valid')}
                 className={cn(
-                  'min-h-[44px] px-3 py-1.5 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors',
+                  'min-h-[40px] px-3 py-1.5 rounded-full text-xs font-semibold tabular-nums border inline-flex items-center gap-1.5 transition-colors',
                   statusFilter === 'valid'
                     ? 'bg-emerald-600 text-white border-emerald-600'
                     : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
@@ -413,7 +413,7 @@ export function BulkUserImportModal({
                 aria-pressed={statusFilter === 'warning'}
                 onClick={() => setStatusFilter('warning')}
                 className={cn(
-                  'min-h-[44px] px-3 py-1.5 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors',
+                  'min-h-[40px] px-3 py-1.5 rounded-full text-xs font-semibold tabular-nums border inline-flex items-center gap-1.5 transition-colors',
                   statusFilter === 'warning'
                     ? 'bg-amber-600 text-white border-amber-600'
                     : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
@@ -427,7 +427,7 @@ export function BulkUserImportModal({
                 aria-pressed={statusFilter === 'error'}
                 onClick={() => setStatusFilter('error')}
                 className={cn(
-                  'min-h-[44px] px-3 py-1.5 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors',
+                  'min-h-[40px] px-3 py-1.5 rounded-full text-xs font-semibold tabular-nums border inline-flex items-center gap-1.5 transition-colors',
                   statusFilter === 'error'
                     ? 'bg-rose-600 text-white border-rose-600'
                     : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
@@ -446,7 +446,7 @@ export function BulkUserImportModal({
 
         {/* Interactive Preview Cards (Mobile < md) & Table (Desktop md+) */}
         {validated.summary.total > 0 && (
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
             {/* Mobile Stacked Preview Cards */}
             <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
               {visibleRows.map((row) => (
@@ -461,7 +461,7 @@ export function BulkUserImportModal({
                   <div className="flex items-start justify-between gap-2 min-w-0">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="font-mono text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                        <span className="font-mono tabular-nums text-[10px] font-bold text-slate-500 dark:text-slate-400">
                           #{row.rowNumber}
                         </span>
                         <span className="font-bold text-slate-900 dark:text-slate-100 break-words">
@@ -502,12 +502,12 @@ export function BulkUserImportModal({
                     </div>
                     <div className="min-w-0 text-right">
                       <span className="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 block">Phone / WA</span>
-                      <span className="font-mono text-slate-700 dark:text-slate-300 break-all block">
+                      <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300 break-all block">
                         {row.normalized.phone || '—'}
                       </span>
                       {row.normalized.whatsappPhone &&
                         row.normalized.whatsappPhone !== row.normalized.phone && (
-                          <span className="font-mono text-emerald-600 dark:text-emerald-400 break-all block">
+                          <span className="font-mono tabular-nums text-emerald-600 dark:text-emerald-400 break-all block">
                             WA: {row.normalized.whatsappPhone}
                           </span>
                         )}
@@ -548,7 +548,7 @@ export function BulkUserImportModal({
                         row.status === 'warning' && 'bg-amber-50/30 dark:bg-amber-950/10'
                       )}
                     >
-                      <td className="py-2 px-3 font-mono text-slate-500">{row.rowNumber}</td>
+                      <td className="py-2 px-3 font-mono tabular-nums text-slate-500">{row.rowNumber}</td>
                       <td className="py-2 px-3">
                         <div className="font-semibold text-slate-900 dark:text-slate-100">
                           {row.normalized.name || <span className="text-rose-500 italic">Missing</span>}
@@ -571,7 +571,7 @@ export function BulkUserImportModal({
                           <span className="text-slate-400">{row.normalized.classLabel || '—'}</span>
                         )}
                       </td>
-                      <td className="py-2 px-3 font-mono text-[11px] text-slate-700 dark:text-slate-300">
+                      <td className="py-2 px-3 font-mono tabular-nums text-[11px] text-slate-700 dark:text-slate-300">
                         <div>{row.normalized.phone || '—'}</div>
                         {row.normalized.whatsappPhone &&
                           row.normalized.whatsappPhone !== row.normalized.phone && (
@@ -617,9 +617,9 @@ export function BulkUserImportModal({
 
         {/* Import Result Banner */}
         {importResult && (
-          <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-3.5 space-y-2.5">
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-3.5 space-y-2.5 shadow-sm">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="flex flex-wrap items-center gap-3 text-xs font-semibold">
+              <div className="flex flex-wrap items-center gap-3 text-xs font-semibold tabular-nums">
                 <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
                   <CheckCircle2 className="h-4 w-4" />
                   Created: {importResult.created.length}
@@ -648,7 +648,7 @@ export function BulkUserImportModal({
 
             {(importResult.issuedCredentials?.length ?? 0) > 0 && (
               <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                Save or print the auto-generated 4-digit PINs and passwords now — plaintext credentials are only available in this session before closing.
+                Save auto-generated PINs and passwords now — shown only in this session.
               </p>
             )}
 

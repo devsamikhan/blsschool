@@ -261,27 +261,23 @@ export function ReportTemplate({
 
       <div className="report-root-container app-report-container printable-zone">
         {/* Floating Print Toolbar */}
-        <div className="print:hidden w-full max-w-[210mm] grid grid-cols-1 min-[380px]:grid-cols-2 sm:flex sm:flex-wrap sm:justify-center gap-2.5 sm:gap-3 mb-4 sm:mb-10 sticky top-0 py-2.5 sm:py-4 z-20 backdrop-blur-sm bg-slate-50/10 rounded-b-3xl">
+        <div className="print:hidden w-full max-w-[210mm] min-w-0 grid grid-cols-1 min-[360px]:grid-cols-2 sm:flex sm:flex-wrap sm:justify-center gap-2 sm:gap-2.5 mb-4 sm:mb-8 sticky top-2 p-2 z-20 rounded-2xl bg-white/85 dark:bg-slate-900/85 border border-slate-200/80 dark:border-slate-700/80 shadow-sm backdrop-blur-md">
           <Button
             type="button"
             variant="outline"
             disabled={isGeneratingPdf}
             onClick={() => void handleDownloadPythonA4Pdf()}
-            size="lg"
-            className="w-full sm:w-auto rounded-xl bg-white dark:bg-slate-900 border-2 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white shadow-md px-4 sm:px-7 min-h-[44px] h-12 sm:h-14 max-w-full whitespace-normal text-center leading-tight hover:scale-[1.02] transition-transform"
+            className="w-full sm:w-auto min-w-0 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white px-4 min-h-[44px] h-11 text-xs font-semibold gap-2 whitespace-normal text-center leading-tight"
           >
             <FileDown className="h-4 w-4 shrink-0" />
-            <span className="font-bold uppercase tracking-wider sm:tracking-widest text-[11px] sm:text-xs">
-              {isGeneratingPdf ? 'Generating PDF...' : 'Download A4 PDF'}
-            </span>
+            <span>{isGeneratingPdf ? 'Generating...' : 'Download PDF'}</span>
           </Button>
           <Button
             onClick={handlePrint}
-            size="lg"
-            className="w-full sm:w-auto rounded-xl bg-slate-900 hover:bg-slate-800 text-white border-2 border-slate-800 shadow-xl px-4 sm:px-10 min-h-[44px] h-12 sm:h-14 max-w-full whitespace-normal text-center leading-tight hover:scale-[1.02] transition-transform"
+            className="w-full sm:w-auto min-w-0 rounded-xl bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:text-slate-950 dark:hover:bg-slate-200 px-5 min-h-[44px] h-11 text-xs font-semibold gap-2 whitespace-normal text-center leading-tight"
           >
             <Printer className="h-4 w-4 shrink-0" />
-            <span className="font-bold uppercase tracking-wider sm:tracking-widest text-[11px] sm:text-xs">Print Official Report</span>
+            <span>Print Report</span>
           </Button>
         </div>
 

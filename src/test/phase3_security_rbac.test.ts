@@ -434,6 +434,7 @@ describe('Phase 3: Security & RBAC UI Components', () => {
     const noteInput = screen.getByLabelText('Review note for Former Clerk');
     fireEvent.change(noteInput, { target: { value: 'Clearance verified' } });
     fireEvent.click(screen.getByRole('button', { name: /approve/i }));
+    fireEvent.click(screen.getByRole('button', { name: /confirm approval/i }));
 
     await waitFor(() => {
       expect(screen.getByText('No pending approval requests')).toBeInTheDocument();
