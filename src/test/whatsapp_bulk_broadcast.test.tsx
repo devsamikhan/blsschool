@@ -225,4 +225,54 @@ describe('WhatsAppBulkBroadcast', () => {
     expect(screen.getByPlaceholderText(/Search parent, child, phone/i).className).toContain('min-h-[44px]');
     expect(screen.getByRole('button', { name: /^Send$/i }).className).toContain('min-h-[44px]');
   });
+
+  it('rebuilds recipients strictly from latest phone fields and never retains stale valid numbers (WA-04)', () => {
+    const initialStudent = makeUser({
+      id: 's-scholar',
+      name: 'Scholar Child',
+      fatherName: 'Scholar Father',
+      phone: '+923009998888',
+      whatsappPhone: '+923009998888',
+    });
+    const initialParent = makeUser({
+      id: 'p-scholar',
+      name: 'Scholar Father',
+      role: 'parent',
+      schoolId: 'PAR-SCHOLAR',
+      studentIds: ['s-scholar'],
+      phone: '+923009998888',
+      whatsappPhone: '+923009998888',
+    });
+
+    const { rerender } = render(
+      <WhatsAppBulkBroadcast
+        students={[initialStudent]}
+        allUsers={[initialStudent, initialParent]}
+        classes={classes}
+      />
+    );
+
+    expect(screen.getByText(/1 Ready/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/\+923009998888/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole('button', { name: /^Send$/i })).not.toBeDisabled();
+
+    // Update both student & linked parent phone fields to junk (even if `students` prop is stale or duplicate ID exists in `allUsers`)
+    const junkStudent = { ...initialStudent, phone: '123', whatsappPhone: '99' };
+    const junkParent = { ...initialParent, phone: '88', whatsappPhone: '77' };
+
+    rerender(
+      <WhatsAppBulkBroadcast
+        students={[initialStudent]}
+        allUsers={[initialStudent, initialParent, junkStudent, junkParent]}
+        classes={classes}
+      />
+    );
+
+    expect(screen.getByText(/0 Ready/i)).toBeInTheDocument();
+    expect(screen.queryByText(/\+923009998888/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Send$/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/skipped because no valid 10–15 digit/i).textContent).toMatch(
+      /^1\s+unique family\/record skipped/i
+    );
+  });
 });

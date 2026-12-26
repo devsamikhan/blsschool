@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import type { FeeRecord, User } from '@/types';
 import {
   cleanFatherName,
@@ -8,7 +8,11 @@ import {
   resolveStudentFatherName,
   resolveStudentRegNo,
 } from '@/lib/studentIdentity';
-import { buildBulk3PartChallanHtml } from '@/lib/pdf/bulkChallanPrinter';
+import {
+  buildBulk3PartChallanHtml,
+  buildOfficialFeeMessage,
+  formatPdfShareFeedback,
+} from '@/lib/pdf/bulkChallanPrinter';
 import { generateClientA4ChallanPdfBytes } from '@/lib/pdf/clientA4PdfEngine';
 import { reactiveStore } from '@/lib/reactiveStore';
 import { FeeVoucherModal } from '@/components/FeeVoucherModal';
@@ -193,5 +197,114 @@ describe('studentIdentity & FeeVoucherModal father name resolution', () => {
     });
     const pdfText = new TextDecoder('latin1').decode(bytes);
     expect(pdfText).not.toContain('(Guardian) Tj');
+  });
+
+  it('shows +CREDIT Rs 500 on overpaid vouchers and Rs 1,800 After Due on partial vouchers (FIN-07)', () => {
+    const ali = makeUser({ id: 'ali-1', name: 'Ali', fatherName: 'Raza' });
+    const bilal = makeUser({ id: 'bilal-1', name: 'Bilal', fatherName: 'Kamran' });
+    reactiveStore.setCollection('users', [ali, bilal]);
+
+    const overpaidFee = makeFee({
+      id: 'fee-ali-overpaid',
+      studentId: 'ali-1',
+      studentName: 'Ali',
+      feeType: 'monthly',
+      totalFee: 2500,
+      paid: 3000,
+      balance: 0,
+      status: 'paid',
+    });
+    reactiveStore.setCollection('feeRecords', [overpaidFee]);
+
+    const { unmount } = render(
+      <FeeVoucherModal isOpen={true} onClose={() => {}} fee={overpaidFee} student={ali} />
+    );
+    expect(screen.getAllByText('+CREDIT').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('+ Rs 500').length).toBeGreaterThan(0);
+    unmount();
+
+    const partialFee = makeFee({
+      id: 'fee-bilal-partial',
+      studentId: 'bilal-1',
+      studentName: 'Bilal',
+      feeType: 'monthly',
+      baseFee: 2500,
+      totalFee: 2500,
+      paid: 1000,
+      balance: 1500,
+      lateFine: 0,
+      status: 'partial',
+    });
+    reactiveStore.setCollection('feeRecords', [partialFee]);
+
+    render(<FeeVoucherModal isOpen={true} onClose={() => {}} fee={partialFee} student={bilal} />);
+    expect(screen.getAllByText('Rs 1,800').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Rs 2,800')).toBeNull();
+
+    const partialHtml = buildBulk3PartChallanHtml(
+      [{ student: bilal, studentFees: [partialFee], singleFee: partialFee }],
+      { monthYear: 'December 2026', lateFine: 300 }
+    );
+    expect(partialHtml).toContain('Rs 1,800');
+    expect(partialHtml).not.toContain('Rs 2,800');
+
+    const msgCredit = buildOfficialFeeMessage({
+      kind: 'receipt',
+      schoolName: 'BLS',
+      studentName: 'Ali',
+      periodLabel: 'December 2026',
+      referenceNo: 'CH-1',
+      status: 'paid',
+      totalFee: 2500,
+      paidAmount: 3000,
+    });
+    expect(msgCredit).toContain('+CREDIT Rs 500');
+
+    const msgPartial = buildOfficialFeeMessage({
+      kind: 'challan',
+      schoolName: 'BLS',
+      studentName: 'Bilal',
+      periodLabel: 'December 2026',
+      referenceNo: 'CH-2',
+      status: 'partial',
+      totalFee: 2500,
+      paidAmount: 1000,
+      dueDate: '08 Dec 2026',
+      lateFine: 300,
+    });
+    expect(msgPartial).toContain('Rs 1,800');
+    expect(msgPartial).not.toContain('Rs 2,800');
+  });
+
+  it('shows message preview before sharing and reports honest popup-blocked WhatsApp feedback (FIN-08)', () => {
+    const blockedFeedback = formatPdfShareFeedback('download_wa_blocked', 'voucher.pdf', true, {
+      whatsAppOpened: false,
+      whatsAppReason: 'popup_blocked',
+    });
+    expect(blockedFeedback.tone).toBe('warning');
+    expect(blockedFeedback.message).not.toMatch(/WhatsApp opened/i);
+    expect(blockedFeedback.message).toMatch(/pop-up blocked/i);
+
+    const stu = makeUser({ id: 'stu-wa', name: 'Zainab', phone: '03001234567' });
+    reactiveStore.setCollection('users', [stu]);
+    const fee = makeFee({
+      id: 'fee-wa',
+      studentId: 'stu-wa',
+      studentName: 'Zainab',
+      totalFee: 2500,
+      paid: 0,
+      balance: 2500,
+      status: 'pending',
+    });
+    render(<FeeVoucherModal isOpen={true} onClose={() => {}} fee={fee} student={stu} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /WhatsApp PDF/i }));
+    expect(screen.getByText(/WhatsApp PDF Message Preview/i)).toBeTruthy();
+    expect(screen.getByText(/\+923001234567/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Confirm & Open WhatsApp/i })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /^SMS$/i }));
+    expect(screen.getByText(/SMS Message Preview/i)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Confirm & Send SMS/i })).toBeTruthy();
   });
 });

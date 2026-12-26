@@ -57,7 +57,7 @@ function parseCheckInMinutes(timeStr?: string): number {
 }
 
 export function AdminQrAttendance() {
-  const { user } = useAuth();
+  const { user, activeTenant } = useAuth();
   const [today, setToday] = useState<string>(() => todayLocalYmd());
 
   const [classes, setClasses] = useState<Class[]>([]);
@@ -837,6 +837,8 @@ export function AdminQrAttendance() {
         onViewReport={() => {
           setIsClosedDialogOpen(false);
           const res = printWholeSchoolDailyAttendanceReport({
+            schoolName: activeTenant?.schoolName?.trim() || 'BLS School',
+            schoolLogoUrl: activeTenant?.logoUrl?.trim() || undefined,
             date: today,
             classes,
             students: users,
@@ -851,6 +853,10 @@ export function AdminQrAttendance() {
           } else if (res.ok) {
             toast.success(
               'Opened Daily A4 Attendance Report. For absent parent WhatsApp/SMS actions, open Principal or Vice Principal Attendance.'
+            );
+          } else {
+            toast.error(
+              'Unable to open or download Daily A4 Attendance Report on this device.'
             );
           }
         }}

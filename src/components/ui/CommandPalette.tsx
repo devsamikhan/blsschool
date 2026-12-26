@@ -45,6 +45,11 @@ import {
   SUPERADMIN_TENANT_ID,
 } from '@/lib/saas/tenantManager';
 import { hasUserPermission } from '@/lib/security/rbacEngine';
+import {
+  filterFeeRecordsByLaunch,
+  getFinanceLaunchConfig,
+  isFeeRecordOnOrAfterLaunch,
+} from '@/lib/finance/launchConfig';
 import { resolveTeacherClassesAndStudents } from '@/lib/teacher/teacherScope';
 import {
   buildUserSearchFields,
@@ -297,6 +302,16 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
     [activeTenant?.id, user?.tenantId]
   );
 
+  const financeLaunchKey = JSON.stringify(
+    (activeTenant?.metadata as Record<string, unknown> | undefined)?.financeLaunch ?? null
+  );
+  const launchConfig = useMemo(
+    () => getFinanceLaunchConfig(activeTenant),
+    // Depend on serialized value so fresh tenant object refs cannot trigger render/reload loops
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [financeLaunchKey]
+  );
+
   const recentStorageKey = useMemo(() => {
     if (isSessionBlocked || !user?.id) return null;
     return `${RECENT_KEY_PREFIX}${targetTenantId}_${user.id}`;
@@ -462,6 +477,15 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
           if (!feesEnabled || !['admin', 'principal', 'vice_principal', 'accountant'].includes(effectiveRole)) {
             continue;
           }
+          if (entry.id.startsWith('entity-fee-')) {
+            const cachedFeeId = entry.id.slice('entity-fee-'.length);
+            const feeRow = reactiveStore
+              .getCollection<FeeRecord>('feeRecords', targetTenantId)
+              .find((f) => f.id === cachedFeeId);
+            if (feeRow && (feeRow.isDeleted || !isFeeRecordOnOrAfterLaunch(feeRow, launchConfig))) {
+              continue;
+            }
+          }
         }
         if (entry.kind === 'user') {
           if ((effectiveRole === 'admin' || effectiveRole === 'principal') && !canViewUsers) {
@@ -534,6 +558,7 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
     isOpen,
     isSessionBlocked,
     itemById,
+    launchConfig,
     recentStorageKey,
     recentVersion,
     targetTenantId,
@@ -684,9 +709,12 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
 
     const searchFeesList = (buildHref: (fee: FeeRecord) => string) => {
       if (!feesEnabled) return [];
-      const tenantFees = reactiveStore
-        .getCollection<FeeRecord>('feeRecords', targetTenantId)
-        .filter((f) => !f.isDeleted && assertTenantIsolation(f.tenantId, targetTenantId));
+      const tenantFees = filterFeeRecordsByLaunch(
+        reactiveStore
+          .getCollection<FeeRecord>('feeRecords', targetTenantId)
+          .filter((f) => !f.isDeleted && assertTenantIsolation(f.tenantId, targetTenantId)),
+        launchConfig
+      );
       return smartSearchFilter(tenantFees, trimmed, (fee) => [
         { value: fee.voucherNo, weight: 1.5, isId: true },
         ...(Array.isArray(fee.payments)
@@ -965,7 +993,7 @@ export const CommandPalette: React.FC<{ isOpen: boolean; onClose: () => void }> 
       classes: matchedClasses,
       fees: matchedFees,
     };
-  }, [activeTenant, effectiveRole, isOpen, isSessionBlocked, liveTenants, query, targetTenantId, user]);
+  }, [activeTenant, effectiveRole, isOpen, isSessionBlocked, launchConfig, liveTenants, query, targetTenantId, user]);
 
   const groupedSections = useMemo(() => {
     if (isSessionBlocked) return [];

@@ -193,14 +193,41 @@ const sampleFee: FeeRecord = {
   totalFee: 5000,
   paid: 2000,
   balance: 3000,
-  dueDate: '2026-05-10',
+  dueDate: '2027-01-10',
   status: 'partial',
-  month: 'May',
-  year: '2026',
+  month: 'January',
+  year: '2027',
+  voucherNo: 'BLS-2027-0001',
   payments: [],
-  createdAt: '2026-05-01T00:00:00.000Z',
+  createdAt: '2027-01-01T00:00:00.000Z',
   tenantId: 'tenant_alpha',
 };
+
+const preLaunchDec2026Fee: FeeRecord = {
+  id: 'fee-dec-2026',
+  studentId: 'stu-ayesha',
+  studentName: 'Ayesha Siddiqui',
+  classId: 'cls-5a',
+  className: '5th (A)',
+  feeType: 'monthly',
+  totalFee: 6000,
+  paid: 500,
+  balance: 5500,
+  dueDate: '2026-12-08',
+  status: 'pending',
+  month: 'December',
+  year: '2026',
+  voucherNo: 'BLS-2026-DEC99',
+  payments: [],
+  createdAt: '2026-12-01T00:00:00.000Z',
+  tenantId: 'tenant_alpha',
+};
+
+const vicePrincipalUser = makeUser({
+  id: 'vp-1',
+  name: 'Campus VP',
+  role: 'vice_principal',
+});
 
 const allAlphaUsers = [
   adminUser,
@@ -332,6 +359,7 @@ describe('<CommandPalette /> direct profile navigation & photo thumbnails', () =
     reactiveStore.setCollection('classes', [class5A, class6B], 'tenant_alpha');
     reactiveStore.setCollection('users', allAlphaUsers, 'tenant_alpha');
     reactiveStore.setCollection('teacherClasses', [teacherClass5A], 'tenant_alpha');
+    reactiveStore.setCollection('feeRecords', [preLaunchDec2026Fee, sampleFee], 'tenant_alpha');
   });
 
   afterEach(() => {
@@ -432,6 +460,32 @@ describe('<CommandPalette /> direct profile navigation & photo thumbnails', () =
     );
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    { role: 'admin', actor: adminUser },
+    { role: 'accountant', actor: accountantUser },
+    { role: 'vice_principal', actor: vicePrincipalUser },
+  ])(
+    'excludes pre-launch December 2026 vouchers from Fee Vouchers search results for $role',
+    ({ actor }) => {
+      mockAuthState = { user: actor, activeTenant: alphaTenant, impersonatedTenantId: null };
+      render(
+        <MemoryRouter>
+          <CommandPalette isOpen={true} onClose={vi.fn()} />
+        </MemoryRouter>
+      );
+
+      const input = screen.getByRole('combobox');
+      fireEvent.change(input, { target: { value: 'BLS-' } });
+
+      const feeGroup = screen.getByRole('group', { name: 'Fee Vouchers' });
+      const groupText = feeGroup.textContent || '';
+      expect(groupText).toContain('BLS-2027-0001');
+      expect(groupText).toContain('January 2027');
+      expect(groupText).not.toContain('BLS-2026-DEC99');
+      expect(groupText).not.toContain('December 2026');
+    }
+  );
 });
 
 describe('<GlobalUserProfileHost /> deep-link & RBAC enforcement', () => {
@@ -446,14 +500,15 @@ describe('<GlobalUserProfileHost /> deep-link & RBAC enforcement', () => {
     mockGetAllUsers.mockResolvedValue(allAlphaUsers);
     mockGetAllClasses.mockResolvedValue([class5A, class6B]);
     mockGetAllTeacherClasses.mockResolvedValue([teacherClass5A]);
-    mockGetFeeRecordsByStudent.mockResolvedValue([sampleFee]);
-    mockGetAllFeeRecords.mockResolvedValue([sampleFee]);
+    mockGetFeeRecordsByStudent.mockResolvedValue([preLaunchDec2026Fee, sampleFee]);
+    mockGetAllFeeRecords.mockResolvedValue([preLaunchDec2026Fee, sampleFee]);
     mockGetAllAttendance.mockResolvedValue([]);
     mockGetAllActivityLogs.mockResolvedValue([]);
 
     reactiveStore.setCollection('classes', [class5A, class6B], 'tenant_alpha');
     reactiveStore.setCollection('users', allAlphaUsers, 'tenant_alpha');
     reactiveStore.setCollection('teacherClasses', [teacherClass5A], 'tenant_alpha');
+    reactiveStore.setCollection('feeRecords', [preLaunchDec2026Fee, sampleFee], 'tenant_alpha');
   });
 
   afterEach(() => {
@@ -509,8 +564,12 @@ describe('<GlobalUserProfileHost /> deep-link & RBAC enforcement', () => {
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText(/Fee & Financial Summary/i)).toBeInTheDocument();
     await waitFor(() => {
+      expect(within(dialog).getByText(/Rs\. 5,000/)).toBeInTheDocument();
       expect(within(dialog).getByText(/Rs\. 3,000/)).toBeInTheDocument();
+      expect(within(dialog).getByText(/1 vouchers/)).toBeInTheDocument();
     });
+    expect(within(dialog).queryByText(/Rs\. 11,000/)).toBeNull();
+    expect(within(dialog).queryByText(/Rs\. 8,500/)).toBeNull();
     expect(within(dialog).queryByText(/Password: Configured/i)).toBeNull();
     expect(within(dialog).queryByText(/Activity & Audit Trail/i)).toBeNull();
     expect(within(dialog).queryByRole('button', { name: /Soft Archive/i })).toBeNull();

@@ -59,10 +59,15 @@ export function AdminBulkOps() {
   const { user, activeTenant } = useAuth();
   const [activeTab, setActiveTab] = useState<'challans' | 'whatsapp'>('challans');
   const [classes, setClasses] = useState<Class[]>([]);
-  const [students, setStudents] = useState<User[]>([]);
   const [allUsers, setAllUsers] = useState<User[]>([]);
   const [fees, setFees] = useState<FeeRecord[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const loadSeqRef = useRef(0);
+
+  const students = useMemo(
+    () => allUsers.filter((u) => u.role === 'student' && u.status === 'active' && !u.isArchived),
+    [allUsers]
+  );
 
   const launchConfig = useMemo(
     () => getFinanceLaunchConfig(activeTenant),
@@ -98,29 +103,38 @@ export function AdminBulkOps() {
   }, [lateFineInput]);
 
   const loadData = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     try {
-      const [allClasses, allUsers, allFees] = await Promise.all([
+      const [allClasses, fetchedUsers, allFees] = await Promise.all([
         getAllClasses(),
         getAllUsers(),
         getAllFeeRecords(),
       ]);
+      if (seq !== loadSeqRef.current) return;
       setClasses(allClasses);
-      const activeUsers = allUsers.filter((u) => !u.isArchived);
+      const activeUsers = fetchedUsers.filter((u) => !u.isArchived);
       setAllUsers(activeUsers);
-      setStudents(
-        activeUsers.filter((u) => u.role === 'student' && u.status === 'active')
-      );
       setFees(allFees);
     } catch {
-      toast.error('Failed to load classes and student fee data.');
+      if (seq === loadSeqRef.current) {
+        toast.error('Failed to load classes and student fee data.');
+      }
     } finally {
-      setIsLoading(false);
+      if (seq === loadSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (activeTab === 'whatsapp') {
+      void loadData();
+    }
+  }, [activeTab, loadData]);
 
   useEventListener(EVENTS.CLASS_CHANGE, loadData);
   useEventListener(EVENTS.USER_CHANGE, loadData);

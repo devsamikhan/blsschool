@@ -74,8 +74,10 @@ import {
   History,
 } from 'lucide-react';
 
-const DEFAULT_ABSENTEE_TEMPLATE =
-  'Assalam-o-Alaikum, [Student Name] (Reg: [RegNo], Class: [ClassName]) is absent today ([Date]). Please inform the school office of the reason. — Principal, Brainiacs Learning School';
+function buildDefaultAbsenteeTemplate(schoolName: string): string {
+  const cleanName = (schoolName || '').trim() || 'BLS School';
+  return `Assalam-o-Alaikum, [Student Name] (Reg: [RegNo], Class: [ClassName]) is absent today ([Date]). Please inform the school office of the reason. — Principal, ${cleanName}`;
+}
 
 function formatWhatsAppDigits(raw?: string): string {
   return normalizeWaDigits(raw);
@@ -176,7 +178,21 @@ export function PrincipalAttendance() {
   const [classSearch, setClassSearch] = useState('');
   const [rosterSearch, setRosterSearch] = useState('');
   const [absentSearch, setAbsentSearch] = useState('');
-  const [messageTemplate, setMessageTemplate] = useState(DEFAULT_ABSENTEE_TEMPLATE);
+  const activeSchoolName = activeTenant?.schoolName?.trim() || 'BLS School';
+  const defaultAbsenteeTemplate = useMemo(
+    () => buildDefaultAbsenteeTemplate(activeSchoolName),
+    [activeSchoolName]
+  );
+  const templateTouchedRef = useRef(false);
+  const [messageTemplate, setMessageTemplate] = useState(() =>
+    buildDefaultAbsenteeTemplate(activeTenant?.schoolName?.trim() || 'BLS School')
+  );
+
+  useEffect(() => {
+    if (!templateTouchedRef.current) {
+      setMessageTemplate(defaultAbsenteeTemplate);
+    }
+  }, [defaultAbsenteeTemplate]);
   const [sendingKey, setSendingKey] = useState<string | null>(null);
   const [isBulkSending, setIsBulkSending] = useState(false);
   const [isAllAbsentBulkSending, setIsAllAbsentBulkSending] = useState(false);
@@ -590,20 +606,22 @@ export function PrincipalAttendance() {
     [resolveClassTeachersInfo]
   );
 
-  const handleNudgeTeacherWhatsApp = (cls: Class, teacherInfo: { names: string; primaryName: string; waDigits: string }) => {
+  const handleNudgeTeacherWhatsApp = async (cls: Class, teacherInfo: { names: string; primaryName: string; waDigits: string }) => {
     if (!teacherInfo.waDigits) {
       toast.error(`No valid phone/WhatsApp number found for ${teacherInfo.names}.`);
       return;
     }
     const classLabel = `Grade ${cls.name}${cls.section ? ` (${cls.section})` : ''}`;
     const reminderText = `Assalam-o-Alaikum ${teacherInfo.primaryName}, reminder from Principal Office: please submit the attendance register for ${classLabel} (${selectedDate}) at your earliest.`;
-    void openWhatsApp({
+    const waRes = await openWhatsApp({
       phone: teacherInfo.waDigits,
       message: reminderText,
       recipientName: teacherInfo.primaryName,
       requirePhone: true,
     });
-    toast.success(`WhatsApp reminder opened for ${teacherInfo.primaryName}.`);
+    if (waRes.opened) {
+      toast.success(`WhatsApp reminder opened for ${teacherInfo.primaryName}.`);
+    }
   };
 
   // School-wide totals for selectedDate (distinguishes Locked/Submitted vs In Progress/Unlocked vs Pending)
@@ -935,7 +953,7 @@ export function PrincipalAttendance() {
     }
 
     const msg = buildStudentNoticeText(student);
-    void openWhatsApp({
+    const waRes = await openWhatsApp({
       phone: digits,
       message: msg,
       recipientName: student.studentName,
@@ -960,9 +978,17 @@ export function PrincipalAttendance() {
         isRead: false,
         createdAt: new Date().toISOString(),
       } as Omit<ParentNotificationWithTargetDate, 'id'> as Omit<ParentNotification, 'id'>);
-      toast.success(`WhatsApp notice opened & logged for ${student.studentName}.`);
+      if (waRes.opened) {
+        toast.success(`WhatsApp notice opened & logged for ${student.studentName}.`);
+      } else {
+        toast.info(`Notice logged for ${student.studentName}. WhatsApp could not open automatically — message copied if available.`);
+      }
     } catch {
-      toast.error('WhatsApp opened, but failed to log notice history.');
+      toast.error(
+        waRes.opened
+          ? 'WhatsApp opened, but failed to log notice history.'
+          : 'WhatsApp could not open and failed to log notice history.'
+      );
     } finally {
       setSendingKey(null);
     }
@@ -2128,7 +2154,10 @@ export function PrincipalAttendance() {
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() => setMessageTemplate(DEFAULT_ABSENTEE_TEMPLATE)}
+                  onClick={() => {
+                    templateTouchedRef.current = false;
+                    setMessageTemplate(defaultAbsenteeTemplate);
+                  }}
                   className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold w-full sm:w-auto justify-center shrink-0"
                 >
                   <RotateCcw className="h-3.5 w-3.5 mr-1.5 shrink-0" /> Reset Default
@@ -2138,7 +2167,10 @@ export function PrincipalAttendance() {
                 rows={2}
                 aria-label="Absentee message template"
                 value={messageTemplate}
-                onChange={(e) => setMessageTemplate(e.target.value)}
+                onChange={(e) => {
+                  templateTouchedRef.current = true;
+                  setMessageTemplate(e.target.value);
+                }}
                 className="w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
               />
               <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300 space-y-1">
@@ -2717,7 +2749,10 @@ export function PrincipalAttendance() {
                     <Button
                       type="button"
                       variant="outline"
-                      onClick={() => setMessageTemplate(DEFAULT_ABSENTEE_TEMPLATE)}
+                      onClick={() => {
+                        templateTouchedRef.current = false;
+                        setMessageTemplate(defaultAbsenteeTemplate);
+                      }}
                       className="min-h-[44px] h-auto py-2 px-3.5 rounded-xl text-xs font-semibold w-full sm:w-auto justify-center"
                     >
                       <RotateCcw className="h-3.5 w-3.5 mr-1.5 shrink-0" /> Reset Default
@@ -2743,7 +2778,10 @@ export function PrincipalAttendance() {
                 <textarea
                   rows={2}
                   value={messageTemplate}
-                  onChange={(e) => setMessageTemplate(e.target.value)}
+                  onChange={(e) => {
+                    templateTouchedRef.current = true;
+                    setMessageTemplate(e.target.value);
+                  }}
                   className="w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-3 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                 />
 

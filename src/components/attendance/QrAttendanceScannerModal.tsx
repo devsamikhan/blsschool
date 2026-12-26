@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import jsQR from 'jsqr';
+import { AuthContext } from '@/contexts/AuthContext/AuthContext';
 import { AttendanceRecord, Class, StudentAttendance, User } from '@/types';
 import { AppModal } from '@/components/common/AppModal';
 import { SearchBar } from '@/components/common/SearchBar';
@@ -175,6 +176,8 @@ export function QrAttendanceScannerModal({
   subtitle = 'Scan student ID via camera or USB scanner',
 }: QrAttendanceScannerModalProps) {
   const navigate = useNavigate();
+  const authCtx = useContext(AuthContext);
+  const activeTenant = authCtx?.activeTenant || null;
   const effectiveDate = date || todayLocalYmd();
   const isActivePanel = isOpen;
 
@@ -200,6 +203,8 @@ export function QrAttendanceScannerModal({
       // Admin has no /admin/attendance route in src/App.tsx (and /principal/attendance
       // redirects admin to /admin/dashboard), so open the real A4 Daily Attendance Report directly.
       const res = printWholeSchoolDailyAttendanceReport({
+        schoolName: activeTenant?.schoolName?.trim() || 'BLS School',
+        schoolLogoUrl: activeTenant?.logoUrl?.trim() || undefined,
         date: effectiveDate,
         classes,
         students,
@@ -216,7 +221,7 @@ export function QrAttendanceScannerModal({
           'Opened Daily A4 Attendance Report. For absent parent WhatsApp/SMS actions, open Principal or Vice Principal Attendance.'
         );
       } else {
-        toast.error('Unable to open Daily A4 Attendance Report on this device.');
+        toast.error('Unable to open or download Daily A4 Attendance Report on this device.');
       }
     }
   }, [
@@ -224,6 +229,8 @@ export function QrAttendanceScannerModal({
     normalizedActorRole,
     onClose,
     navigate,
+    activeTenant?.schoolName,
+    activeTenant?.logoUrl,
     effectiveDate,
     classes,
     students,

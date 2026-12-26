@@ -1,8 +1,14 @@
-import { useState, useMemo, useContext } from 'react';
+import { useState, useMemo, useContext, useEffect } from 'react';
 import { FeeRecord, User } from '@/types';
 import { Button } from './ui/button';
-import { AlertTriangle, FileDown, FileText, MessageCircle, MessageSquareText, Printer, Receipt, Share2 } from 'lucide-react';
-import { convertNumberToWords, isFeeOverdue } from '@/lib/financeEngine';
+import { AlertTriangle, FileDown, FileText, MessageCircle, MessageSquareText, Printer, Receipt, Share2, X } from 'lucide-react';
+import {
+  calculateStudentAdvanceWallet,
+  convertNumberToWords,
+  isAdvanceFeeRecord,
+  isFeeOverdue,
+  resolveReceivedAmount,
+} from '@/lib/financeEngine';
 import { reactiveStore } from '@/lib/reactiveStore';
 import { cn } from '@/lib/utils';
 import { AppModal } from './common/AppModal';
@@ -67,6 +73,11 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
   const [printMode, setPrintMode] = useState<'challan3' | 'a4receipt' | 'thermal'>('challan3');
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [logoLoadFailed, setLogoLoadFailed] = useState(false);
+  const [pendingShareChannel, setPendingShareChannel] = useState<'whatsapp' | 'sms' | null>(null);
+
+  useEffect(() => {
+    setPendingShareChannel(null);
+  }, [isOpen, fee?.id, printMode]);
 
   const tenantId = activeTenant?.id || undefined;
   const schoolDisplayName = useMemo(
@@ -252,7 +263,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
       tuitionFee = netBase;
     }
 
-    const receivedAmount = Math.max(0, Number(fee.paid) || 0);
+    const receivedAmount = resolveReceivedAmount(fee);
     const totalPayable =
       rawTotal > 0 ? rawTotal : tuitionFee + annualCharges + otherCharges + appliedLateFine;
     return { tuitionFee, annualCharges, otherCharges, totalPayable, receivedAmount };
@@ -261,16 +272,31 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
   const standardLateFine = appliedLateFine > 0 ? appliedLateFine : 300;
   const challanStatusLower = (fee?.status || '').toLowerCase();
   const isChallanStatusPaid = challanStatusLower === 'paid';
-  const signedBalanceInfo = useMemo(
-    () =>
-      isChallanStatusPaid
-        ? formatSignedChallanBalance(
-            feeBreakdown.totalPayable,
-            Math.max(feeBreakdown.totalPayable, feeBreakdown.receivedAmount)
-          )
-        : formatSignedChallanBalance(feeBreakdown.totalPayable, feeBreakdown.receivedAmount),
-    [isChallanStatusPaid, feeBreakdown.totalPayable, feeBreakdown.receivedAmount]
-  );
+  const { signedBalanceInfo, advanceWalletCredit } = useMemo(() => {
+    const baseSigned = isChallanStatusPaid
+      ? formatSignedChallanBalance(
+          feeBreakdown.totalPayable,
+          Math.max(feeBreakdown.totalPayable, feeBreakdown.receivedAmount)
+        )
+      : formatSignedChallanBalance(feeBreakdown.totalPayable, feeBreakdown.receivedAmount);
+    if (
+      baseSigned.signedBalance === 0 &&
+      fee &&
+      (isChallanStatusPaid || isAdvanceFeeRecord(fee))
+    ) {
+      const feePool = studentFeeRecords.some((f) => f.id === fee.id)
+        ? studentFeeRecords
+        : [...studentFeeRecords, fee];
+      const { advanceBalance } = calculateStudentAdvanceWallet(feePool);
+      if (advanceBalance > 0) {
+        return {
+          signedBalanceInfo: formatSignedChallanBalance(0, advanceBalance),
+          advanceWalletCredit: advanceBalance,
+        };
+      }
+    }
+    return { signedBalanceInfo: baseSigned, advanceWalletCredit: 0 };
+  }, [isChallanStatusPaid, feeBreakdown.totalPayable, feeBreakdown.receivedAmount, fee, studentFeeRecords]);
   const rawComputedBalance = fee
     ? fee.balance ?? Math.max(0, (fee.totalFee || 0) - (fee.paid || 0))
     : 0;
@@ -722,7 +748,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
       payableAfterDueDate:
         printMode === 'challan3'
           ? !isChallanStatusPaid && computedBalance > 0 && appliedLateFine === 0
-            ? feeBreakdown.totalPayable + standardLateFine
+            ? computedBalance + standardLateFine
             : feeBreakdown.totalPayable
           : payableAfterDueDate,
       amountInWords: printMode === 'challan3' ? challanAmountInWords : amountInWords,
@@ -841,13 +867,20 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
         const feedback = formatPdfShareFeedback(
           res.nativeResult?.method,
           res.filename,
-          Boolean(targetPhone)
+          Boolean(targetPhone),
+          {
+            whatsAppOpened: res.nativeResult?.whatsAppOpened,
+            whatsAppReason: res.nativeResult?.whatsAppReason,
+          }
         );
-        if (feedback.tone === 'info') {
+        if (feedback.tone === 'warning') {
+          toast.warning(feedback.message, { duration: 7000 });
+        } else if (feedback.tone === 'info') {
           toast.info(feedback.message, { duration: 7000 });
         } else {
           toast.success(feedback.message);
         }
+        setPendingShareChannel(null);
       } else {
         toast.error('Unable to generate PDF for sharing.');
       }
@@ -866,6 +899,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
       message,
       recipientName: fee.studentName,
     });
+    setPendingShareChannel(null);
   };
 
   if (!fee) {
@@ -1125,8 +1159,13 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
                     <div className="flex justify-between items-baseline gap-2 text-[8px] font-bold text-rose-700 leading-tight">
                       <span>After Due (+Rs {standardLateFine.toLocaleString()} Fine):</span>
                       <span className="font-mono font-black tabular-nums whitespace-nowrap">
-                        Rs {(feeBreakdown.totalPayable + standardLateFine).toLocaleString()}
+                        Rs {(computedBalance + standardLateFine).toLocaleString()}
                       </span>
+                    </div>
+                  )}
+                  {advanceWalletCredit > 0 && (
+                    <div className="text-[7.5px] font-bold leading-snug text-emerald-700">
+                      Includes Rs {advanceWalletCredit.toLocaleString()} Advance Credit on account.
                     </div>
                   )}
                   <div
@@ -1260,21 +1299,30 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
             ) : null}
             <div className="flex justify-between items-baseline gap-2 text-xs font-bold text-emerald-700 uppercase">
               <span className="min-w-0 break-words">Paid Till Date</span>
-              <span className="shrink-0 whitespace-nowrap tabular-nums">Rs {(fee.paid || 0).toLocaleString()}</span>
+              <span className="shrink-0 whitespace-nowrap tabular-nums">Rs {feeBreakdown.receivedAmount.toLocaleString()}</span>
             </div>
             <div className="h-px bg-slate-200 mt-2" />
             <div className="flex justify-between items-baseline gap-2 text-base sm:text-lg font-black text-slate-950 pt-1 uppercase">
               <span className="min-w-0 break-words">
-                {isChallanStatusPaid
-                  ? 'Balance Payable (PAID)'
-                  : computedBalance > 0
-                    ? isAlreadyOverdue
-                      ? 'Payable Now (Overdue)'
-                      : 'Payable By Due Date'
-                    : 'Total Settled'}
+                {signedBalanceInfo.direction === 'credit'
+                  ? 'Advance Credit (+CREDIT)'
+                  : isChallanStatusPaid
+                    ? 'Balance Payable (PAID)'
+                    : computedBalance > 0
+                      ? isAlreadyOverdue
+                        ? 'Payable Now (Overdue)'
+                        : 'Payable By Due Date'
+                      : 'Total Settled'}
               </span>
-              <span className="shrink-0 whitespace-nowrap tabular-nums">
-                Rs {(isChallanStatusPaid ? 0 : primaryPayableAmount).toLocaleString()}
+              <span
+                className={cn(
+                  'shrink-0 whitespace-nowrap tabular-nums',
+                  signedBalanceInfo.direction === 'credit' && 'text-emerald-700'
+                )}
+              >
+                {signedBalanceInfo.direction === 'credit'
+                  ? signedBalanceInfo.formatted
+                  : `Rs ${(isChallanStatusPaid ? 0 : primaryPayableAmount).toLocaleString()}`}
               </span>
             </div>
             {!isChallanStatusPaid && computedBalance > 0 && appliedLateFine === 0 && (
@@ -1397,12 +1445,18 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
         </div>
         <div className="flex justify-between items-baseline gap-2 font-bold">
           <span className="min-w-0 break-words">Paid Till Date:</span>
-          <span className="shrink-0 whitespace-nowrap tabular-nums">Rs {(fee.paid || 0).toLocaleString()}</span>
+          <span className="shrink-0 whitespace-nowrap tabular-nums">Rs {feeBreakdown.receivedAmount.toLocaleString()}</span>
         </div>
         <div className="flex justify-between items-baseline gap-2 font-bold">
-          <span className="min-w-0 break-words">Balance Due:</span>
+          <span className="min-w-0 break-words">
+            {signedBalanceInfo.direction === 'credit' ? 'Advance Credit:' : 'Balance Due:'}
+          </span>
           <span className="shrink-0 whitespace-nowrap tabular-nums">
-            {isChallanStatusPaid ? 'Rs 0 (PAID)' : `Rs ${computedBalance.toLocaleString()}`}
+            {signedBalanceInfo.direction === 'credit'
+              ? `+CREDIT ${signedBalanceInfo.formatted.replace(/^\+\s*/, '')}`
+              : isChallanStatusPaid
+                ? 'Rs 0 (PAID)'
+                : `Rs ${computedBalance.toLocaleString()}`}
           </span>
         </div>
       </div>
@@ -1560,12 +1614,92 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
             })()}
           </div>
 
+          {pendingShareChannel && (() => {
+            const kind = printMode === 'challan3' ? 'challan' : 'receipt';
+            const isWa = pendingShareChannel === 'whatsapp';
+            const previewRecipientPhone = isWa
+              ? resolveShareTargetPhone()
+              : resolveShareTargetPhone() || contactLabel;
+            const previewMessage = buildShareMessage(kind, challanRef, !isWa);
+            return (
+              <div
+                className={cn(
+                  'rounded-xl border p-3 space-y-2',
+                  isWa
+                    ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30'
+                    : 'border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/30'
+                )}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p
+                      className={cn(
+                        'text-[11px] font-bold uppercase tracking-wider',
+                        isWa ? 'text-emerald-800 dark:text-emerald-300' : 'text-sky-800 dark:text-sky-300'
+                      )}
+                    >
+                      {isWa ? 'WhatsApp PDF Message Preview' : 'SMS Message Preview'}
+                    </p>
+                    <p className="text-xs text-slate-700 dark:text-slate-200 mt-0.5 break-words">
+                      <strong>Recipient:</strong> {fee.studentName} &middot;{' '}
+                      <span className="font-mono">
+                        {previewRecipientPhone || 'No valid phone saved (message will be copied / picker opened)'}
+                      </span>
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Close message preview"
+                    onClick={() => setPendingShareChannel(null)}
+                    className="h-8 w-8 rounded-lg flex items-center justify-center text-slate-500 hover:bg-white/70 dark:hover:bg-slate-800 shrink-0"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="max-h-32 overflow-y-auto rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-2.5 text-[11px] leading-relaxed text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words font-sans">
+                  {previewMessage}
+                </div>
+                <div className="flex flex-col sm:flex-row justify-end gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setPendingShareChannel(null)}
+                    className="min-h-[44px] sm:min-h-[38px] px-3.5 rounded-lg text-xs font-semibold"
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={isDownloadingPdf}
+                    onClick={() =>
+                      isWa ? void handleSharePdfWhatsApp() : void handleSendSms()
+                    }
+                    className={cn(
+                      'min-h-[44px] sm:min-h-[38px] px-4 rounded-lg text-xs font-bold text-white',
+                      isWa
+                        ? 'bg-emerald-600 hover:bg-emerald-500'
+                        : 'bg-sky-600 hover:bg-sky-500'
+                    )}
+                  >
+                    {isWa
+                      ? isDownloadingPdf
+                        ? 'Preparing PDF...'
+                        : 'Confirm & Open WhatsApp'
+                      : 'Confirm & Send SMS'}
+                  </Button>
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2 sm:gap-2.5">
             <Button
               type="button"
               variant="outline"
               disabled={isDownloadingPdf}
-              onClick={() => void handleSharePdfWhatsApp()}
+              onClick={() =>
+                setPendingShareChannel((prev) => (prev === 'whatsapp' ? null : 'whatsapp'))
+              }
               className="w-full sm:w-auto min-h-[44px] h-auto py-2 px-3.5 rounded-xl font-bold text-xs uppercase tracking-wider border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100 dark:hover:bg-emerald-900/40"
             >
               <Share2 className="h-4 w-4 shrink-0" />
@@ -1574,7 +1708,9 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
             <Button
               type="button"
               variant="outline"
-              onClick={() => void handleSendSms()}
+              onClick={() =>
+                setPendingShareChannel((prev) => (prev === 'sms' ? null : 'sms'))
+              }
               className="w-full sm:w-auto min-h-[44px] h-auto py-2 px-3.5 rounded-xl font-bold text-xs uppercase tracking-wider border-sky-300 dark:border-sky-700 text-sky-700 dark:text-sky-300 bg-sky-50/70 dark:bg-sky-950/30 hover:bg-sky-100 dark:hover:bg-sky-900/40"
             >
               <MessageSquareText className="h-4 w-4 shrink-0" />

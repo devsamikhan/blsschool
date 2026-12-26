@@ -63,6 +63,8 @@ export interface NativePdfSaveShareResult {
   filePath?: string;
   filename?: string;
   displayPath?: string;
+  whatsAppOpened?: boolean;
+  whatsAppReason?: string;
 }
 
 export function detectNativePdfPlatform(): NativePdfPlatform {
@@ -264,21 +266,27 @@ export async function saveOrSharePdfNative(
         openFolder: options.openFolder ?? isShare,
       });
 
+      let whatsAppOpened: boolean | undefined;
+      let whatsAppReason: string | undefined;
       if (options.shareToWhatsApp) {
         if (waDigits) {
-          await openWhatsApp({
+          const waRes = await openWhatsApp({
             phone: waDigits,
             message: caption,
             platformOverride: 'desktop-tauri',
             silent: true,
           });
+          whatsAppOpened = waRes.opened;
+          whatsAppReason = waRes.reason;
         } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
           await navigator.clipboard.writeText(caption).catch(() => {});
         }
       }
 
       const method = isShare
-        ? 'tauri_saved_folder_and_wa'
+        ? waDigits && whatsAppOpened === false
+          ? 'tauri_saved_folder_wa_failed'
+          : 'tauri_saved_folder_and_wa'
         : shouldOpenInBrowser
           ? saved.opened_in_browser === false
             ? 'tauri_saved_and_opened'
@@ -293,6 +301,8 @@ export async function saveOrSharePdfNative(
         method,
         filePath: saved.file_path,
         filename: saved.filename || safeName,
+        ...(whatsAppOpened !== undefined ? { whatsAppOpened } : {}),
+        ...(whatsAppReason ? { whatsAppReason } : {}),
       };
     } catch (err) {
       console.warn('[NativePdfShare] Tauri save_and_open_pdf fallback:', err);
@@ -387,20 +397,30 @@ export async function saveOrSharePdfNative(
     }
 
     const downloaded = triggerWebBlobDownload(blobOrBytes, safeName);
+    let whatsAppOpened: boolean | undefined;
+    let whatsAppReason: string | undefined;
     if (waDigits) {
-      await openWhatsApp({
+      const waRes = await openWhatsApp({
         phone: waDigits,
         message: caption,
         silent: true,
       });
+      whatsAppOpened = waRes.opened;
+      whatsAppReason = waRes.reason;
     } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(caption).catch(() => {});
     }
     return {
       handled: downloaded,
       platform: 'web',
-      method: waDigits ? 'download_and_wa_link' : 'download',
+      method: waDigits
+        ? whatsAppOpened
+          ? 'download_and_wa_link'
+          : 'download_wa_blocked'
+        : 'download',
       filename: safeName,
+      ...(whatsAppOpened !== undefined ? { whatsAppOpened } : {}),
+      ...(whatsAppReason ? { whatsAppReason } : {}),
     };
   }
 

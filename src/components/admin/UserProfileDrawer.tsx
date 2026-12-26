@@ -49,6 +49,10 @@ import {
   sanitizeUrl,
 } from '@/lib/api';
 import { formatPkPhone } from '@/lib/phoneUtils';
+import {
+  filterFeeRecordsByLaunch,
+  getFinanceLaunchConfig,
+} from '@/lib/finance/launchConfig';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import {
   archiveUserRecord,
@@ -129,7 +133,16 @@ export function UserProfileDrawer({
   const titleId = useId();
   const archiveReasonId = useId();
   const archiveLifecycleId = useId();
-  const { user: authUser } = useAuth();
+  const { user: authUser, activeTenant } = useAuth();
+  const financeLaunchKey = JSON.stringify(
+    (activeTenant?.metadata as Record<string, unknown> | undefined)?.financeLaunch ?? null
+  );
+  const launchConfig = useMemo(
+    () => getFinanceLaunchConfig(activeTenant),
+    // Depend on serialized value so fresh tenant object refs cannot trigger render/reload loops
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [financeLaunchKey]
+  );
 
   const drawerRef = useRef<HTMLElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -362,10 +375,15 @@ export function UserProfileDrawer({
     return Array.from(merged.values());
   }, [activeUser, allUsers, familyMatches.siblings]);
 
+  const launchScopedFees = useMemo(
+    () => filterFeeRecordsByLaunch(fees, launchConfig),
+    [fees, launchConfig]
+  );
+
   const financialAndAttendance = useMemo(() => {
     if (!activeUser) return null;
-    return buildUserFinancialAndAttendanceSummary(activeUser, fees, attendance);
-  }, [activeUser, fees, attendance]);
+    return buildUserFinancialAndAttendanceSummary(activeUser, launchScopedFees, attendance);
+  }, [activeUser, launchScopedFees, attendance]);
 
   const userAuditEntries = useMemo(() => {
     if (!activeUser) return [];

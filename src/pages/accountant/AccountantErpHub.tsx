@@ -22,7 +22,7 @@ import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { getAllExpenses, getAllFeeRecords, syncOperationsToErpGl } from '@/lib/api';
 import { EVENTS, useEventListener } from '@/lib/events';
-import { formatRs, roundMoney, sanitizeMoney } from '@/lib/financeEngine';
+import { formatRs, reconcileFeeTotals, roundMoney, sanitizeMoney } from '@/lib/financeEngine';
 import type { Expense, FeeRecord } from '@/types';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -126,14 +126,27 @@ function toLocalYmd(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
-function getPresetRange(preset: PeriodPresetKey): { fromDate: string; toDate: string } {
+function getPresetRange(
+  preset: PeriodPresetKey,
+  launchStartDate?: string
+): { fromDate: string; toDate: string } {
   const now = new Date();
+  const todayYmd = toLocalYmd(now);
   const year = now.getFullYear();
   const month = now.getMonth();
   if (preset === 'this_month') {
+    if (launchStartDate && todayYmd < launchStartDate) {
+      const [yStr, mStr] = launchStartDate.split('-');
+      const ly = Number(yStr) || 2027;
+      const lm = Number(mStr) || 1;
+      return {
+        fromDate: launchStartDate,
+        toDate: toLocalYmd(new Date(ly, lm, 0)),
+      };
+    }
     return {
       fromDate: toLocalYmd(new Date(year, month, 1)),
-      toDate: toLocalYmd(now),
+      toDate: todayYmd,
     };
   }
   if (preset === 'last_month') {
@@ -146,12 +159,12 @@ function getPresetRange(preset: PeriodPresetKey): { fromDate: string; toDate: st
     const qStart = Math.floor(month / 3) * 3;
     return {
       fromDate: toLocalYmd(new Date(year, qStart, 1)),
-      toDate: toLocalYmd(now),
+      toDate: todayYmd,
     };
   }
   return {
     fromDate: toLocalYmd(new Date(year, 0, 1)),
-    toDate: toLocalYmd(now),
+    toDate: todayYmd,
   };
 }
 
@@ -189,12 +202,16 @@ function isLegacyFeePostedToGl(
     `op-fee-${primaryRef}-${fee.id}`,
     `op-fam-${primaryRef}-${fee.id}`,
     `op-fam-adv-${primaryRef}-${fee.id}`,
+    `op-fee-${fee.id}-${fee.id}`,
   ];
   if (candidates.some((key) => postedKeys.has(key))) {
     return true;
   }
-  const restorePrefix = `op-fee-restore-${primaryRef}-${fee.id}-`;
-  return restoreKeys.some((key) => key.startsWith(restorePrefix));
+  const restorePrefixes = [
+    `op-fee-restore-${primaryRef}-${fee.id}-`,
+    `op-fee-restore-${fee.id}-`,
+  ];
+  return restoreKeys.some((key) => restorePrefixes.some((p) => key.startsWith(p)));
 }
 
 const PERIOD_PRESETS: Array<{ key: PeriodPresetKey; label: string }> = [
@@ -207,7 +224,12 @@ const PERIOD_PRESETS: Array<{ key: PeriodPresetKey; label: string }> = [
 export function AccountantErpHub() {
   const erp = useAccountingErp();
   const { bundle, statements, isLoading, error: erpError, refresh, fromDate, toDate, setDateRange } = erp;
-  const launchConfig = useMemo(() => getFinanceLaunchConfig(erp.activeTenant), [erp.activeTenant]);
+  const financeLaunchKey = JSON.stringify(erp.activeTenant?.metadata?.financeLaunch ?? null);
+  const launchConfig = useMemo(
+    () => getFinanceLaunchConfig(erp.activeTenant),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [financeLaunchKey]
+  );
   const [searchParams, setSearchParams] = useSearchParams();
   const [isSyncingOps, setIsSyncingOps] = useState(false);
   const [opFees, setOpFees] = useState<FeeRecord[]>([]);
@@ -295,11 +317,11 @@ export function AccountantErpHub() {
 
   const activePreset = useMemo<PeriodPresetKey | null>(() => {
     for (const preset of PERIOD_PRESETS) {
-      const r = getPresetRange(preset.key);
+      const r = getPresetRange(preset.key, launchConfig.launchStartDate);
       if (r.fromDate === fromDate && r.toDate === toDate) return preset.key;
     }
     return null;
-  }, [fromDate, toDate]);
+  }, [fromDate, toDate, launchConfig.launchStartDate]);
 
   const currency = bundle?.settings?.base_currency || 'PKR';
   const currentUserId = erp.user?.schoolId || erp.user?.id || 'ADM001';
@@ -378,12 +400,19 @@ export function AccountantErpHub() {
   }, [bundle?.expenseEntries, bundle?.vendorBills, bundle?.payrollRuns]);
 
   const handleSyncOpsToGl = async () => {
+    const pendingBefore = glReconStats.unpostedTotal;
     setIsSyncingOps(true);
     try {
       const res = await syncOperationsToErpGl(erp.tenantId, erp.user?.name || 'Accountant');
       await Promise.all([refresh(), loadOperationalCounts()]);
       if (res.syncedFees + res.syncedExpenses === 0) {
-        toast.info('Operational fees & expenses are already in sync with the General Ledger.');
+        if (pendingBefore > 0) {
+          toast.warning(
+            'No pending entries could be posted. Verify accounting periods are open and check console logs.'
+          );
+        } else {
+          toast.info('Operational fees & expenses are already in sync with the General Ledger.');
+        }
       } else {
         toast.success(
           `Synced ${res.syncedFees} fee receipt(s) and ${res.syncedExpenses} expense(s) to General Ledger.`
@@ -396,7 +425,10 @@ export function AccountantErpHub() {
     }
   };
 
-  // Derive all KPI metrics strictly from `statements`, preserving negative signs (deficits/overdrafts)
+  const operationalFeeSummary = useMemo(() => reconcileFeeTotals(opFees), [opFees]);
+
+  // Derive all KPI metrics from `statements`, preserving negative signs (deficits/overdrafts).
+  // When operational challans exist without accrual 1130 invoices, surface reconciled pending dues.
   const kpis = useMemo(() => {
     const totalIncome = parseSignedMoney(statements.income_statement.total_income);
     const totalExpenses = parseSignedMoney(statements.income_statement.total_expense);
@@ -413,11 +445,16 @@ export function AccountantErpHub() {
         .reduce((sum, acc) => sum + parseSignedMoney(acc.net_balance), 0)
     );
 
-    const studentReceivables = roundMoney(
+    const glReceivables = roundMoney(
       statements.accounts
         .filter((acc) => acc.code === '1130')
         .reduce((sum, acc) => sum + parseSignedMoney(acc.net_balance), 0)
     );
+
+    const studentReceivables =
+      Math.abs(glReceivables) > 0.005
+        ? glReceivables
+        : operationalFeeSummary.totalPending;
 
     return {
       totalIncome,
@@ -429,7 +466,7 @@ export function AccountantErpHub() {
       tbDebit: parseSignedMoney(statements.trial_balance.total_debit),
       tbCredit: parseSignedMoney(statements.trial_balance.total_credit),
     };
-  }, [statements]);
+  }, [statements, operationalFeeSummary.totalPending]);
 
   const isInventoryTab = activeTab === 'inventory';
 
@@ -540,27 +577,39 @@ export function AccountantErpHub() {
               <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
                 Accounting &amp; Inventory
               </h1>
-              <Badge
-                variant="outline"
-                className={cn(
-                  'text-[11px] font-semibold shrink-0',
-                  kpis.isBalanced
-                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                    : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
-                )}
-              >
-                {kpis.isBalanced ? (
-                  <>
-                    <CheckCircle2 className="h-3 w-3 mr-1" />
-                    Balanced
-                  </>
-                ) : (
-                  <>
-                    <AlertTriangle className="h-3 w-3 mr-1" />
-                    Out of Balance
-                  </>
-                )}
-              </Badge>
+              {!kpis.isBalanced ? (
+                <Badge
+                  variant="outline"
+                  className="text-[11px] font-semibold shrink-0 border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                >
+                  <AlertTriangle className="h-3 w-3 mr-1" />
+                  Out of Balance
+                </Badge>
+              ) : glReconStats.unpostedTotal > 0 ? (
+                <Badge
+                  variant="outline"
+                  className="text-[11px] font-semibold shrink-0 border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                >
+                  <AlertTriangle className="h-3 w-3 mr-1" />
+                  Sync Pending ({glReconStats.unpostedTotal})
+                </Badge>
+              ) : reconLoadFailed ? (
+                <Badge
+                  variant="outline"
+                  className="text-[11px] font-semibold shrink-0 border-slate-400/40 bg-slate-500/10 text-slate-700 dark:text-slate-300"
+                >
+                  <AlertTriangle className="h-3 w-3 mr-1" />
+                  Sync Unverified
+                </Badge>
+              ) : (
+                <Badge
+                  variant="outline"
+                  className="text-[11px] font-semibold shrink-0 border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                >
+                  <CheckCircle2 className="h-3 w-3 mr-1" />
+                  Balanced
+                </Badge>
+              )}
             </div>
             <p className="text-xs text-muted-foreground mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
               <span className="capitalize">{bundle?.settings?.accounting_basis || 'accrual'}</span>
@@ -608,7 +657,7 @@ export function AccountantErpHub() {
                   key={preset.key}
                   type="button"
                   onClick={() => {
-                    const next = getPresetRange(preset.key);
+                    const next = getPresetRange(preset.key, launchConfig.launchStartDate);
                     setDateRange(next.fromDate, next.toDate);
                   }}
                   className={cn(
@@ -679,6 +728,16 @@ export function AccountantErpHub() {
                   {glReconStats.totalOpsCount} {glReconStats.totalOpsCount === 1 ? 'item' : 'items'}
                   <span className="mx-1.5 opacity-60">&middot;</span>
                   {glReconStats.journalCount} {glReconStats.journalCount === 1 ? 'journal' : 'journals'}
+                  {operationalFeeSummary.totalInvoiced > 0 && (
+                    <>
+                      <span className="mx-1.5 opacity-60">&middot;</span>
+                      <span>
+                        Invoiced {formatMoney(operationalFeeSummary.totalInvoiced, currency)} = Collected{' '}
+                        {formatMoney(operationalFeeSummary.totalCollected, currency)} + Pending{' '}
+                        {formatMoney(operationalFeeSummary.totalPending, currency)}
+                      </span>
+                    </>
+                  )}
                 </span>
               ) : (
                 <span>

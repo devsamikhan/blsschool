@@ -2,7 +2,6 @@ import type { RealtimeChannel } from '@supabase/supabase-js';
 import { roundMoney, sanitizeMoney, todayLocalYmd } from '@/lib/financeEngine';
 import {
   getFinanceLaunchConfig,
-  isAdvanceRecordLike,
   isDateOnOrAfterLaunch,
   isFeeRecordOnOrAfterLaunch,
   resolveMonthNumber,
@@ -400,17 +399,33 @@ export function filterBundleByLaunch(
 ): ErpAccountingBundle {
   const launchConfig = getFinanceLaunchConfig(getTenantRecordById(tenantId));
 
-  // Index operational advance records whose target billing cycle is on or after launch
+  // Index ALL operational fee records (monthly, annual, admission, other, AND advance)
+  // whose billing or target cycle is on or after the official launch cycle, so payments
+  // collected before launchStartDate (e.g. Dec 2026 for Jan 2027) remain visible in GL.
   const operationalFees = reactiveStore.getCollection<FeeRecord>('feeRecords', tenantId);
-  const keptOpAdvanceFeeIds = new Set<string>();
-  const keptOpAdvanceVouchers = new Set<string>();
+  const keptOpFeeIds = new Set<string>();
+  const keptOpFeeVouchers = new Set<string>();
+  const keptOpFeePaymentKeys = new Set<string>();
   for (const f of operationalFees) {
     if (!f || f.isDeleted) continue;
-    const isAdv = isAdvanceRecordLike(f) || Boolean(f.targetMonth && f.targetYear);
-    if (!isAdv) continue;
-    if (isFeeRecordOnOrAfterLaunch(f, launchConfig)) {
-      if (f.id) keptOpAdvanceFeeIds.add(f.id);
-      if (f.voucherNo) keptOpAdvanceVouchers.add(String(f.voucherNo).trim().toUpperCase());
+    if (!isFeeRecordOnOrAfterLaunch(f, launchConfig)) continue;
+    if (f.id) keptOpFeeIds.add(f.id);
+    if (f.voucherNo) keptOpFeeVouchers.add(String(f.voucherNo).trim().toUpperCase());
+    for (const p of f.payments ?? []) {
+      if (p.receiptNo) keptOpFeeVouchers.add(String(p.receiptNo).trim().toUpperCase());
+      if (f.id) {
+        if (p.id) {
+          keptOpFeePaymentKeys.add(`op-fee-${p.id}-${f.id}`);
+          keptOpFeePaymentKeys.add(`op-fee-apply-adv-${p.id}-${f.id}`);
+        }
+        if (p.receiptNo) {
+          keptOpFeePaymentKeys.add(`op-fee-${p.receiptNo}-${f.id}`);
+          keptOpFeePaymentKeys.add(`op-fam-${p.receiptNo}-${f.id}`);
+          keptOpFeePaymentKeys.add(`op-fam-adv-${p.receiptNo}-${f.id}`);
+          keptOpFeePaymentKeys.add(`op-fee-adv-${p.receiptNo}-${f.id}`);
+          keptOpFeePaymentKeys.add(`op-fee-apply-adv-${p.receiptNo}-${f.id}`);
+        }
+      }
     }
   }
 
@@ -434,20 +449,22 @@ export function filterBundleByLaunch(
       .map((a) => a.payment_id)
   );
 
-  const isKeptAdvanceJournalEntry = (je: JournalEntry): boolean => {
-    if (je.source_id && keptOpAdvanceFeeIds.has(je.source_id)) return true;
+  const isKeptLaunchFeeJournalEntry = (je: JournalEntry): boolean => {
+    if (je.source_id && keptOpFeeIds.has(je.source_id)) return true;
+    if (je.idempotency_key && keptOpFeePaymentKeys.has(je.idempotency_key)) return true;
     const refUpper = String(je.reference || '').trim().toUpperCase();
-    if (refUpper && keptOpAdvanceVouchers.has(refUpper)) return true;
+    if (refUpper && keptOpFeeVouchers.has(refUpper)) return true;
 
     const jeLines = linesByJeId.get(je.id) ?? [];
-    const isAdvanceJe =
+    const isFeeOrAdvanceJe =
+      je.source_type === 'fee_payment' ||
       je.source_type === 'fee_advance' ||
       je.source_type === 'fee_advance_applied' ||
       refUpper.startsWith('BLS-ADV') ||
       String(je.description || '').toLowerCase().includes('advance') ||
       jeLines.some((jl) => advanceCoaIds.has(jl.account_id));
 
-    if (!isAdvanceJe) return false;
+    if (!isFeeOrAdvanceJe) return false;
     return (
       textHasCycleOnOrAfterLaunch(je.description, launchConfig) ||
       textHasCycleOnOrAfterLaunch(je.reference, launchConfig) ||
@@ -459,7 +476,19 @@ export function filterBundleByLaunch(
   for (const je of bundle.journalEntries) {
     if (
       isDateOnOrAfterLaunch(je.entry_date || je.created_at, launchConfig) ||
-      isKeptAdvanceJournalEntry(je)
+      isKeptLaunchFeeJournalEntry(je)
+    ) {
+      keptJeIds.add(je.id);
+    }
+  }
+
+  // Keep reversals tied to retained journal entries so balances remain accurate
+  for (const je of bundle.journalEntries) {
+    if (keptJeIds.has(je.id)) continue;
+    if (
+      je.source_type === 'reversal' &&
+      ((je.reversal_of_id && keptJeIds.has(je.reversal_of_id)) ||
+        (je.source_id && keptJeIds.has(je.source_id)))
     ) {
       keptJeIds.add(je.id);
     }
@@ -470,7 +499,7 @@ export function filterBundleByLaunch(
     if (p.journal_entry_id && keptJeIds.has(p.journal_entry_id)) return true;
     if (paymentIdsLinkedToKeptInvoices.has(p.id)) return true;
     const refUpper = String(p.reference || '').trim().toUpperCase();
-    if (refUpper && keptOpAdvanceVouchers.has(refUpper)) return true;
+    if (refUpper && keptOpFeeVouchers.has(refUpper)) return true;
     if (p.unallocated_amount > 0) {
       return (
         textHasCycleOnOrAfterLaunch(p.reference, launchConfig) ||

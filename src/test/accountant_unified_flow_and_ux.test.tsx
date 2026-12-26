@@ -5,7 +5,11 @@ import * as apiModule from '@/lib/api';
 import { isAdvanceFeeRecord, getNonAdvancePaidAmount } from '@/lib/financeEngine';
 import { buildDefaultCoa, computeFinancialStatementsFromLedger } from '@/lib/accounting/ledgerEngine';
 import type { ErpAccountingBundle } from '@/lib/accounting/erpService';
-import { fetchAccountingBundle } from '@/lib/accounting/erpService';
+import { MemoryRouter } from 'react-router-dom';
+import { AccountantErpHub } from '@/pages/accountant/AccountantErpHub';
+import { reactiveStore } from '@/lib/reactiveStore';
+import { reconcileFeeTotals } from '@/lib/financeEngine';
+import { fetchAccountingBundle, filterBundleByLaunch } from '@/lib/accounting/erpService';
 import type { FinancialStatementsResponse, JournalEntry, JournalLine } from '@/lib/accounting/erpTypes';
 import type { UseAccountingErpResult } from '@/components/accounting/useAccountingErp';
 import { CashBankVendorsPanel } from '@/components/accounting/CashBankVendorsPanel';
@@ -52,13 +56,16 @@ const mockStudentUser: User = {
 
 let activeMockUser: User = mockUser;
 
+const mockActiveTenant = {
+  id: DEFAULT_TENANT_ID,
+  schoolName: 'BLS Esakhel Campus',
+};
+
 vi.mock('@/contexts/AuthContext/AuthContext', () => ({
   useAuth: () => ({
     user: activeMockUser,
-    activeTenant: {
-      id: DEFAULT_TENANT_ID,
-      schoolName: 'BLS Esakhel Campus',
-    },
+    activeTenantId: DEFAULT_TENANT_ID,
+    activeTenant: mockActiveTenant,
     isAuthenticated: true,
     login: vi.fn(),
     logout: vi.fn(),
@@ -619,12 +626,12 @@ describe('Accountant Unified Flow & ERP Sub-Panels UX Regression Suite', () => {
         totalFee: 4000,
         paid: 4000,
         balance: 0,
-        dueDate: '2026-12-10',
+        dueDate: '2027-02-10',
         status: 'paid',
-        month: 'December',
-        year: '2026',
-        voucherNo: 'BLS-2026-1001',
-        createdAt: '2026-12-01T00:00:00.000Z',
+        month: 'February',
+        year: '2027',
+        voucherNo: 'BLS-2027-1001',
+        createdAt: '2027-02-01T00:00:00.000Z',
       };
       const pendingBill: FeeRecord = {
         id: 'fee-stu-2',
@@ -636,7 +643,7 @@ describe('Accountant Unified Flow & ERP Sub-Panels UX Regression Suite', () => {
         totalFee: 4000,
         paid: 1000,
         balance: 3000,
-        dueDate: '2026-12-20',
+        dueDate: '2027-01-20',
         status: 'partial',
         month: 'January',
         year: '2027',
@@ -663,11 +670,13 @@ describe('Accountant Unified Flow & ERP Sub-Panels UX Regression Suite', () => {
         totalFee: 5000,
         paid: 5000,
         balance: 0,
-        dueDate: '2026-12-01',
+        dueDate: '2027-01-01',
         status: 'paid',
         month: 'Advance Credit',
-        year: '2026',
-        voucherNo: 'BLS-ADV-2026-0005',
+        year: '2027',
+        targetMonth: 'March',
+        targetYear: '2027',
+        voucherNo: 'BLS-ADV-2027-0005',
         description: 'Advance wallet credit deposit',
         createdAt: '2026-12-01T00:00:00.000Z',
       };
@@ -701,6 +710,162 @@ describe('Accountant Unified Flow & ERP Sub-Panels UX Regression Suite', () => {
       expect(screen.getByText(/^Paid Vouchers$/i).parentElement?.textContent).toContain('1 / 2');
       expect(screen.queryByText(/Rs 13,000/)).not.toBeInTheDocument();
       expect(screen.queryByText(/Rs 10,000/)).not.toBeInTheDocument();
+    });
+  });
+
+  describe('7. Dec-2026 payments on Jan-2027 monthly challans GL sync, badge & reconciliation', () => {
+    it('posts balanced GL journals, clears pending sync count to 0, suppresses Balanced while pending, and reconciles Jan-2027 ERP Summary with Reports', async () => {
+      activeMockUser = mockUser;
+      // Full payment (2,500) + Partial payment (1,000 / 2,500) targeting Jan 2027, collected Dec 2026
+      const janFull: FeeRecord = {
+        id: 'fee-jan27-full',
+        tenantId: DEFAULT_TENANT_ID,
+        studentId: 'stu-jan-1',
+        studentName: 'Ayesha',
+        classId: 'cls-5',
+        className: 'Class 5',
+        feeType: 'monthly',
+        baseFee: 2500,
+        totalFee: 2500,
+        paid: 2500,
+        balance: 0,
+        dueDate: '2027-01-08',
+        status: 'paid',
+        month: 'January',
+        year: '2027',
+        voucherNo: 'BLS-REC-2026-0101',
+        payments: [
+          {
+            id: 'pay-jan27-1',
+            amount: 2500,
+            date: '2026-12-26T09:00:00.000Z',
+            method: 'cash',
+            receiptNo: 'BLS-REC-2026-0101',
+            receivedBy: 'Campus Admin',
+          },
+        ],
+        createdAt: '2026-12-26T09:00:00.000Z',
+      };
+      const janPartial: FeeRecord = {
+        id: 'fee-jan27-partial',
+        tenantId: DEFAULT_TENANT_ID,
+        studentId: 'stu-jan-2',
+        studentName: 'Bilal',
+        classId: 'cls-5',
+        className: 'Class 5',
+        feeType: 'monthly',
+        baseFee: 2500,
+        totalFee: 2500,
+        paid: 1000,
+        balance: 1500,
+        dueDate: '2027-01-08',
+        status: 'partial',
+        month: 'January',
+        year: '2027',
+        voucherNo: 'BLS-REC-2026-0102',
+        payments: [
+          {
+            id: 'pay-jan27-2',
+            amount: 1000,
+            date: '2026-12-26T09:30:00.000Z',
+            method: 'cash',
+            receiptNo: 'BLS-REC-2026-0102',
+            receivedBy: 'Campus Admin',
+          },
+        ],
+        createdAt: '2026-12-26T09:30:00.000Z',
+      };
+      // Advance credit deposit targeting Feb 2027, collected Dec 2026
+      const febAdv: FeeRecord = {
+        id: 'fee-adv-feb27',
+        tenantId: DEFAULT_TENANT_ID,
+        studentId: 'stu-jan-1',
+        studentName: 'Ayesha',
+        classId: 'cls-5',
+        className: 'Class 5',
+        feeType: 'monthly',
+        baseFee: 500,
+        totalFee: 500,
+        paid: 500,
+        balance: 0,
+        dueDate: '2026-12-26',
+        status: 'paid',
+        month: 'Advance Credit',
+        year: '2027',
+        targetMonth: 'February',
+        targetYear: '2027',
+        voucherNo: 'BLS-ADV-2026-0103',
+        description: 'Advance Wallet Credit for February 2027',
+        payments: [
+          {
+            id: 'pay-adv-feb27',
+            amount: 500,
+            date: '2026-12-26T10:00:00.000Z',
+            method: 'bank',
+            receiptNo: 'BLS-ADV-2026-0103',
+            receivedBy: 'Campus Admin',
+          },
+        ],
+        createdAt: '2026-12-26T10:00:00.000Z',
+      };
+
+      const opFees = [janFull, janPartial, febAdv];
+      reactiveStore.setCollection('feeRecords', opFees, DEFAULT_TENANT_ID);
+      reactiveStore.setCollection('expenses', [], DEFAULT_TENANT_ID);
+
+      vi.spyOn(apiModule, 'getAllFeeRecords').mockResolvedValue(opFees);
+      vi.spyOn(apiModule, 'getAllExpenses').mockResolvedValue([]);
+
+      // Render ERP Hub BEFORE syncing: must NOT show "Balanced" while 3 items are pending sync!
+      render(
+        <MemoryRouter>
+          <AccountantErpHub />
+        </MemoryRouter>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText(/Sync Pending \(3\)/i)).toBeInTheDocument();
+        expect(screen.getByText(/3 pending GL sync/i)).toBeInTheDocument();
+      });
+      expect(screen.queryByText(/^Balanced$/i)).not.toBeInTheDocument();
+
+      // Click "Sync GL" button in the pending strip -> must post all 3 balanced JEs & clear pending count to 0
+      const syncButtons = screen.getAllByRole('button', { name: /Sync GL/i });
+      fireEvent.click(syncButtons[0]);
+
+      await waitFor(() => {
+        expect(screen.getByText(/GL Reconciled/i)).toBeInTheDocument();
+        expect(screen.getByText(/^Balanced$/i)).toBeInTheDocument();
+      });
+
+      // Verify persisted bundle retains both monthly Jan-2027 JEs and the Feb-2027 advance JE after launch filtering
+      const filtered = filterBundleByLaunch(
+        DEFAULT_TENANT_ID,
+        await (await import('@/lib/accounting/erpService')).fetchAccountingBundle(DEFAULT_TENANT_ID)
+      );
+      expect(filtered.journalEntries).toHaveLength(3);
+
+      // Every posted journal entry must be balanced (Debit === Credit > 0)
+      for (const je of filtered.journalEntries) {
+        const lines = filtered.journalLines.filter((l) => l.journal_entry_id === je.id);
+        const dr = lines.reduce((s, l) => s + l.debit, 0);
+        const cr = lines.reduce((s, l) => s + l.credit, 0);
+        expect(dr).toBeGreaterThan(0);
+        expect(dr).toBe(cr);
+      }
+
+      // Verify ERP Summary KPI reconciliation with Reports (Invoiced 5,000 = Collected 3,500 + Pending 1,500)
+      const reportsSummary = reconcileFeeTotals(opFees);
+      expect(reportsSummary.totalInvoiced).toBe(5000);
+      expect(reportsSummary.totalCollected).toBe(3500);
+      expect(reportsSummary.totalPending).toBe(1500);
+
+      expect(screen.getAllByText(/^Total Income$/i)[0].closest('button')?.textContent).toContain('Rs 3,500');
+      expect(screen.getAllByText(/^Cash & Bank$/i)[0].closest('button')?.textContent).toContain('Rs 4,000');
+      expect(screen.getAllByText(/^Unpaid Fees$/i)[0].closest('button')?.textContent).toContain('Rs 1,500');
+      expect(
+        screen.getByText(/Invoiced Rs 5,000 = Collected Rs 3,500 \+ Pending Rs 1,500/i)
+      ).toBeInTheDocument();
     });
   });
 });

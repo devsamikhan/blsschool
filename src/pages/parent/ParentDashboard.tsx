@@ -85,6 +85,10 @@ import {
   todayLocalYmd,
 } from '@/lib/teacher/teacherScope';
 import { calculateStudentAdvanceWallet, isAdvanceFeeRecord } from '@/lib/financeEngine';
+import {
+  filterFeeRecordsByLaunch,
+  getFinanceLaunchConfig,
+} from '@/lib/finance/launchConfig';
 import { toast } from 'sonner';
 
 const PARENT_SELECTED_CHILD_KEY = 'bls_parent_selected_child';
@@ -244,6 +248,15 @@ function dedupeAttendanceByDateAndClass(records: AttendanceRecord[]): Attendance
 export function ParentDashboard() {
   const { user, activeTenant } = useAuth();
   const location = useLocation();
+  const financeLaunchKey = JSON.stringify(
+    (activeTenant?.metadata as Record<string, unknown> | undefined)?.financeLaunch ?? null
+  );
+  const launchConfig = useMemo(
+    () => getFinanceLaunchConfig(activeTenant),
+    // Depend on serialized value so fresh tenant object refs cannot trigger render/reload loops
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [financeLaunchKey]
+  );
   const [searchParams, setSearchParams] = useSearchParams();
   const urlStudentId = searchParams.get('studentId') || '';
   const urlPopup = searchParams.get('popup') || '';
@@ -1132,9 +1145,14 @@ export function ParentDashboard() {
     [alertNotifications]
   );
 
+  const launchScopedFeeRecords = useMemo(
+    () => filterFeeRecordsByLaunch(feeRecords, launchConfig),
+    [feeRecords, launchConfig]
+  );
+
   const billableFeeRecords = useMemo(
-    () => feeRecords.filter((f) => !isAdvanceFeeRecord(f)),
-    [feeRecords]
+    () => launchScopedFeeRecords.filter((f) => !isAdvanceFeeRecord(f)),
+    [launchScopedFeeRecords]
   );
 
   const feeStats = useMemo(() => {
@@ -1143,14 +1161,14 @@ export function ParentDashboard() {
       (sum, f) => sum + (f.balance ?? Math.max(0, (f.totalFee || 0) - (f.paid || 0))),
       0
     );
-    const advanceBalance = calculateStudentAdvanceWallet(feeRecords).advanceBalance;
+    const advanceBalance = calculateStudentAdvanceWallet(launchScopedFeeRecords).advanceBalance;
     return {
       totalPaid,
       totalPending,
       count: billableFeeRecords.length,
       advanceBalance,
     };
-  }, [billableFeeRecords, feeRecords]);
+  }, [billableFeeRecords, launchScopedFeeRecords]);
 
   const diarySummaryMeta = useMemo(() => {
     const todayStr = todayKey;

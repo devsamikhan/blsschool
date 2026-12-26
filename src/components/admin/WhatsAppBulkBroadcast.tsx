@@ -115,50 +115,71 @@ export function WhatsAppBulkBroadcast({
 
   const { recipients, skippedInvalidCount } = useMemo(() => {
     const byPhone = new Map<string, WhatsAppRecipient>();
-    const activeParentByStudentId = new Map<string, User>();
-
+    // Always deduplicate by user id keeping the latest entry so stale copies can never shadow updates.
+    const latestUsersById = new Map<string, User>();
     for (const u of allUsers) {
+      if (!u?.id) continue;
+      latestUsersById.set(u.id, u);
+    }
+    const currentUsers = Array.from(latestUsersById.values());
+
+    // Map every studentId to ALL currently active linked parent records (not just the first).
+    const activeParentsByStudentId = new Map<string, User[]>();
+    for (const u of currentUsers) {
       if (u.role !== 'parent' || u.status !== 'active' || u.isArchived) continue;
       if (Array.isArray(u.studentIds)) {
         for (const sid of u.studentIds) {
-          if (sid && !activeParentByStudentId.has(sid)) {
-            activeParentByStudentId.set(sid, u);
+          if (!sid) continue;
+          const list = activeParentsByStudentId.get(sid);
+          if (list) {
+            list.push(u);
+          } else {
+            activeParentsByStudentId.set(sid, [u]);
           }
         }
       }
     }
 
-    const filteredStudents =
-      selectedClassId === 'all'
-        ? students.filter((s) => !s.isArchived)
-        : students.filter((s) => !s.isArchived && s.classId === selectedClassId);
+    // Resolve each student strictly from their latest user record when present in allUsers.
+    const seenStudentIds = new Set<string>();
+    const filteredStudents: User[] = [];
+    for (const rawStu of students) {
+      if (!rawStu?.id || seenStudentIds.has(rawStu.id)) continue;
+      seenStudentIds.add(rawStu.id);
+      const stu = latestUsersById.get(rawStu.id) || rawStu;
+      if (stu.isArchived || stu.status === 'inactive') continue;
+      if (selectedClassId !== 'all' && stu.classId !== selectedClassId) continue;
+      filteredStudents.push(stu);
+    }
 
     let invalidCount = 0;
     const skippedStudentIds = new Set<string>();
     const skippedLinkedParentIds = new Set<string>();
 
     for (const stu of filteredStudents) {
-      const linkedParent = activeParentByStudentId.get(stu.id);
-      const validPhone = pickFirstValidPhone([
+      const linkedParents = activeParentsByStudentId.get(stu.id) || [];
+      const phoneCandidates: Array<string | undefined | null> = [
         stu.whatsappPhone,
         stu.phone,
-        linkedParent?.whatsappPhone,
-        linkedParent?.phone,
-      ]);
+        ...linkedParents.flatMap((p) => [p.whatsappPhone, p.phone]),
+      ];
+      const validPhone = pickFirstValidPhone(phoneCandidates);
       if (!validPhone) {
         if (!skippedStudentIds.has(stu.id)) {
           skippedStudentIds.add(stu.id);
           invalidCount += 1;
         }
-        if (linkedParent?.id) {
-          skippedLinkedParentIds.add(linkedParent.id);
+        for (const lp of linkedParents) {
+          if (lp.id) skippedLinkedParentIds.add(lp.id);
         }
         continue;
       }
 
       const clsName = (stu.classId && classMap.get(stu.classId)) || schoolName;
       const preferredParentName =
-        stu.fatherName?.trim() || linkedParent?.name?.trim() || 'Respected Parent';
+        stu.fatherName?.trim() ||
+        linkedParents.find((p) => p.name?.trim())?.name?.trim() ||
+        'Respected Parent';
       const existing = byPhone.get(validPhone.waDigits);
       if (existing) {
         if (!existing.studentNames.includes(stu.name)) {
@@ -183,7 +204,7 @@ export function WhatsAppBulkBroadcast({
     }
 
     if (selectedClassId === 'all') {
-      for (const u of allUsers) {
+      for (const u of currentUsers) {
         if (u.role !== 'parent' || u.status !== 'active' || u.isArchived) continue;
         const validPhone = pickFirstValidPhone([u.whatsappPhone, u.phone]);
         if (!validPhone) {
@@ -269,6 +290,15 @@ export function WhatsAppBulkBroadcast({
       stopQueue();
     };
   }, [stopQueue]);
+
+  useEffect(() => {
+    if (recipients.length === 0) {
+      if (queueRunningRef.current) stopQueue();
+      setCurrentIndex(0);
+    } else if (currentIndex > recipients.length) {
+      setCurrentIndex(0);
+    }
+  }, [recipients.length, currentIndex, stopQueue]);
 
   const launchRecipientWhatsApp = useCallback(
     async (rec: WhatsAppRecipient, opts?: { silent?: boolean }) => {

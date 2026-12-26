@@ -25,7 +25,19 @@ import {
   isTeacherAttendanceRecord,
 } from '@/lib/attendance/teacherAttendanceEngine';
 import { EVENTS, useEventListener } from '@/lib/events';
-import { formatRs, sanitizeMoney } from '@/lib/financeEngine';
+import {
+  formatRs,
+  isAdvanceFeeRecord,
+  isFeeOverdue,
+  reconcileFeeTotals,
+  resolveReceivedAmount,
+  roundMoney,
+  sanitizeMoney,
+} from '@/lib/financeEngine';
+import {
+  filterFeeRecordsByLaunch,
+  getFinanceLaunchConfig,
+} from '@/lib/finance/launchConfig';
 import {
   assertTenantIsolation,
   hasModuleEnabled,
@@ -92,6 +104,16 @@ export function VicePrincipalDashboard() {
   const targetTenantId = useMemo(
     () => normalizeTenantId(activeTenant?.id || user?.tenantId),
     [activeTenant?.id, user?.tenantId]
+  );
+
+  const financeLaunchKey = JSON.stringify(
+    (activeTenant?.metadata as Record<string, unknown> | undefined)?.financeLaunch ?? null
+  );
+  const launchConfig = useMemo(
+    () => getFinanceLaunchConfig(activeTenant),
+    // Depend on serialized value so fresh tenant object refs cannot trigger render/reload loops
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [financeLaunchKey]
   );
 
   const attendanceEnabled = hasModuleEnabled('attendance', activeTenant);
@@ -252,42 +274,50 @@ export function VicePrincipalDashboard() {
     };
   }, [attendanceRecords, classes.length, todayDate, users]);
 
-  // 3. Fee Collection Totals
+  // 3. Fee Collection Totals (matched exactly to VP Fees / AccountantFees query & Jan-2027 launch filter)
+  const launchScopedFees = useMemo(
+    () => filterFeeRecordsByLaunch(feeRecords, launchConfig),
+    [feeRecords, launchConfig]
+  );
+
   const feeStats = useMemo(() => {
-    let billed = 0;
-    let collected = 0;
-    let due = 0;
+    const billableFees = launchScopedFees.filter((f) => !isAdvanceFeeRecord(f));
+    const reconciledTotals = reconcileFeeTotals(launchScopedFees);
+    const billed = reconciledTotals.totalInvoiced;
+    const collected = reconciledTotals.totalCollected;
+    const due = reconciledTotals.totalPending;
     let overdue = 0;
     let overdueCount = 0;
     let todayCollected = 0;
 
-    for (const f of feeRecords) {
-      const amount = sanitizeMoney(f.amount);
-      const paid = sanitizeMoney(f.paidAmount);
-      const balance = Math.max(0, sanitizeMoney(f.balance));
-      billed += amount;
-      collected += paid;
-      due += balance;
-
-      const isOverdue =
-        balance > 0 &&
-        (f.status === 'overdue' || (Boolean(f.dueDate) && String(f.dueDate) < todayDate));
-      if (isOverdue) {
-        overdue += balance;
+    for (const f of billableFees) {
+      const invoiced = roundMoney(sanitizeMoney(f.totalFee));
+      const received = Math.min(invoiced, resolveReceivedAmount(f));
+      const balance = roundMoney(Math.max(0, invoiced - received));
+      if (balance > 0 && (f.status === 'overdue' || isFeeOverdue(f, todayDate))) {
+        overdue = roundMoney(overdue + balance);
         overdueCount += 1;
       }
+    }
 
+    for (const f of launchScopedFees) {
       if (Array.isArray(f.payments)) {
         for (const p of f.payments) {
-          const pDate = (p.date || '').slice(0, 10);
+          if (p?.method === 'advance') continue;
+          const pDate = (p?.date || '').slice(0, 10);
           if (pDate === todayDate) {
-            todayCollected += sanitizeMoney(p.amount);
+            const pAmt = Number(p?.amount);
+            if (Number.isFinite(pAmt)) {
+              todayCollected = roundMoney(todayCollected + pAmt);
+            }
           }
         }
       }
     }
 
-    const collectionPct = billed > 0 ? Math.min(100, Math.round((collected / billed) * 100)) : 0;
+    todayCollected = Math.max(0, todayCollected);
+    const collectionPct =
+      billed > 0 ? Math.max(0, Math.min(100, Math.round((collected / billed) * 100))) : 0;
 
     return {
       billed,
@@ -297,9 +327,9 @@ export function VicePrincipalDashboard() {
       overdueCount,
       todayCollected,
       collectionPct,
-      totalVouchers: feeRecords.length,
+      totalVouchers: billableFees.length,
     };
-  }, [feeRecords, todayDate]);
+  }, [launchScopedFees, todayDate]);
 
   const schoolName = activeTenant?.schoolName || 'BLS Esakhel';
 
@@ -624,7 +654,7 @@ export function VicePrincipalDashboard() {
                   <div className="grid grid-cols-2 gap-2.5">
                     <div className="rounded-xl p-2.5 border border-amber-200/80 dark:border-amber-900/70 bg-amber-50/70 dark:bg-amber-950/30 min-w-0">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-300 block">
-                        Due Balance
+                        Pending
                       </span>
                       <span className="text-base font-black tabular-nums text-amber-800 dark:text-amber-200 block truncate">
                         {formatRs(feeStats.due)}
@@ -645,7 +675,7 @@ export function VicePrincipalDashboard() {
                   <div className="flex items-center justify-between text-xs font-semibold">
                     <span className="text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
                       <TrendingUp className="h-3.5 w-3.5" />
-                      Collection Rate
+                      Invoiced
                     </span>
                     <span className="text-indigo-700 dark:text-indigo-300 tabular-nums">
                       {feeStats.collectionPct}% of {formatRs(feeStats.billed)}

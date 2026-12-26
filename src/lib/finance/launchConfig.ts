@@ -402,6 +402,58 @@ export function isExpenseOnOrAfterLaunch(
   return false;
 }
 
+type LaunchConfigOrTenant =
+  | FinanceLaunchConfig
+  | Pick<SaaSTenant, 'metadata'>
+  | null
+  | undefined;
+
+function isFinanceLaunchConfig(value: unknown): value is FinanceLaunchConfig {
+  if (!value || typeof value !== 'object') return false;
+  const obj = value as Record<string, unknown>;
+  return (
+    typeof obj.launchStartDate === 'string' &&
+    typeof obj.startMonth === 'number' &&
+    typeof obj.startYear === 'number' &&
+    Boolean(obj.annualCharges && typeof obj.annualCharges === 'object') &&
+    Boolean(obj.otherCharges && typeof obj.otherCharges === 'object')
+  );
+}
+
+function resolveLaunchConfig(configOrTenant: LaunchConfigOrTenant): FinanceLaunchConfig {
+  if (!configOrTenant) return DEFAULT_FINANCE_LAUNCH_CONFIG;
+  if (isFinanceLaunchConfig(configOrTenant)) {
+    return configOrTenant;
+  }
+  return getFinanceLaunchConfig(configOrTenant);
+}
+
+/**
+ * Filters fee records to strictly those on or after the configured financial launch cycle
+ * (default: January 2027), preserving Dec-2026-created Advance Credits targeting 2027+.
+ */
+export function filterFeeRecordsByLaunch<T extends Partial<FeeRecord>>(
+  records: readonly T[] | null | undefined,
+  configOrTenant?: LaunchConfigOrTenant
+): T[] {
+  if (!Array.isArray(records) || records.length === 0) return [];
+  const config = resolveLaunchConfig(configOrTenant);
+  return records.filter((record) => isFeeRecordOnOrAfterLaunch(record, config));
+}
+
+/**
+ * Filters expense records to strictly those on or after the configured financial launch date
+ * (default: 2027-01-01).
+ */
+export function filterExpensesByLaunch<T extends Partial<Expense>>(
+  records: readonly T[] | null | undefined,
+  configOrTenant?: LaunchConfigOrTenant
+): T[] {
+  if (!Array.isArray(records) || records.length === 0) return [];
+  const config = resolveLaunchConfig(configOrTenant);
+  return records.filter((record) => isExpenseOnOrAfterLaunch(record, config));
+}
+
 /**
  * Returns true only if Admin has activated Annual Charges AND (no specific month
  * restriction is set OR the given month/year matches the scheduled collection month).

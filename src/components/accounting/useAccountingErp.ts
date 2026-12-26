@@ -3,12 +3,11 @@ import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import {
   type ErpAccountingBundle,
   fetchAccountingBundle,
-  fetchFinancialStatements,
   filterBundleByLaunch,
   subscribeToAccountingRealtime,
 } from '@/lib/accounting/erpService';
 import type { FinancialStatementsResponse } from '@/lib/accounting/erpTypes';
-import { buildDefaultCoa } from '@/lib/accounting/ledgerEngine';
+import { buildDefaultCoa, computeFinancialStatementsFromLedger } from '@/lib/accounting/ledgerEngine';
 import { getSupabaseClient } from '@/lib/supabase/client';
 import {
   getFinanceLaunchConfig,
@@ -142,13 +141,33 @@ export function useAccountingErp(): UseAccountingErpResult {
       setError(null);
 
       try {
-        const [nextBundle, nextStatements] = await Promise.all([
-          fetchAccountingBundle(tenantId),
-          fetchFinancialStatements(tenantId, fromDate, toDate),
-        ]);
+        const nextBundle = await fetchAccountingBundle(tenantId);
 
         if (seq !== requestSeqRef.current) return;
-        setBundle(filterBundleByLaunch(tenantId, nextBundle));
+        const filteredBundle = filterBundleByLaunch(tenantId, nextBundle);
+        // Include pre-launch collection dates (e.g. Dec 2026 payments for Jan 2027 challans)
+        // when viewing the period starting at launchStartDate so Total Income reconciles.
+        let statementFromDate = fromDate;
+        if (fromDate <= launchConfig.launchStartDate) {
+          for (const je of filteredBundle.journalEntries) {
+            const entryYmd = (je.entry_date || '').slice(0, 10);
+            if (
+              /^\d{4}-\d{2}-\d{2}$/.test(entryYmd) &&
+              entryYmd < statementFromDate &&
+              entryYmd <= toDate
+            ) {
+              statementFromDate = entryYmd;
+            }
+          }
+        }
+        const nextStatements = computeFinancialStatementsFromLedger(
+          filteredBundle.accounts,
+          filteredBundle.journalEntries,
+          filteredBundle.journalLines,
+          statementFromDate,
+          toDate
+        );
+        setBundle(filteredBundle);
         setStatements(nextStatements);
       } catch (err) {
         if (seq !== requestSeqRef.current) return;
@@ -160,7 +179,7 @@ export function useAccountingErp(): UseAccountingErpResult {
         }
       }
     },
-    [tenantId, fromDate, toDate]
+    [tenantId, fromDate, toDate, launchConfig.launchStartDate]
   );
 
   const refresh = useCallback(() => runRefresh({ silent: false }), [runRefresh]);

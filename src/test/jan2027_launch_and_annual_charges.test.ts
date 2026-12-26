@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_FINANCE_LAUNCH_CONFIG,
+  filterExpensesByLaunch,
+  filterFeeRecordsByLaunch,
   formatScheduledChargeStatus,
   getEffectiveBillingCycle,
   getFinanceLaunchConfig,
@@ -419,5 +421,49 @@ describe('January 2027 Official Financial Launch & Optional Charge Scheduler', (
     expect(filtered.journalLines.map((jl) => jl.id)).toEqual(['jl-2', 'jl-3']);
     expect(filtered.payments.map((p) => p.id)).toEqual(['pay-dec26-adv']);
     window.localStorage.clear();
+  });
+
+  it('filterFeeRecordsByLaunch and filterExpensesByLaunch accept config, tenant, or null and preserve 2027+ advances', () => {
+    const fees = [
+      { id: 'dec-reg', month: 'December', year: '2026', dueDate: '2026-12-08', totalFee: 6000, balance: 5500 },
+      {
+        id: 'dec-adv-27',
+        month: 'Advance Credit',
+        year: '2026',
+        targetMonth: 'February',
+        targetYear: '2027',
+        createdAt: '2026-12-25T09:00:00Z',
+        totalFee: 500,
+        balance: 0,
+      },
+      { id: 'jan-27', month: 'January', year: '2027', dueDate: '2027-01-08', totalFee: 2500, balance: 0 },
+    ];
+
+    expect(filterFeeRecordsByLaunch(fees, null).map((f) => f.id)).toEqual(['dec-adv-27', 'jan-27']);
+    expect(filterFeeRecordsByLaunch(fees, DEFAULT_FINANCE_LAUNCH_CONFIG).map((f) => f.id)).toEqual([
+      'dec-adv-27',
+      'jan-27',
+    ]);
+
+    const febTenant = {
+      metadata: {
+        financeLaunch: {
+          launchStartDate: '2027-02-01',
+          startMonth: 2,
+          startYear: 2027,
+        },
+      },
+    };
+    expect(filterFeeRecordsByLaunch(fees, febTenant).map((f) => f.id)).toEqual(['dec-adv-27']);
+
+    const expenses = [
+      { id: 'exp-dec', date: '2026-12-31' },
+      { id: 'exp-jan', date: '2027-01-01' },
+      { id: 'exp-feb', date: '2027-02-05' },
+    ];
+    expect(filterExpensesByLaunch(expenses).map((e) => e.id)).toEqual(['exp-jan', 'exp-feb']);
+    expect(filterExpensesByLaunch(expenses, febTenant).map((e) => e.id)).toEqual(['exp-feb']);
+    expect(filterFeeRecordsByLaunch(null)).toEqual([]);
+    expect(filterExpensesByLaunch(undefined)).toEqual([]);
   });
 });

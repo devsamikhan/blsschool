@@ -3,9 +3,11 @@ import { formatPkPhone } from '@/lib/phoneUtils';
 import {
   calculateDiscountedFee,
   calculateMultiMonthArrears,
+  calculateStudentAdvanceWallet,
   convertNumberToWords,
   hasAnnualChargeBilledForYear,
   hasOtherChargeBilledForCycle,
+  isAdvanceFeeRecord,
   resolveReceivedAmount,
   roundMoney,
   sanitizeMoney,
@@ -79,7 +81,7 @@ export function formatSignedChallanBalance(
       signedBalance,
       direction: 'credit',
       formatted: `+ Rs ${absStr}`,
-      shortTag: 'Credit',
+      shortTag: '+CREDIT',
       textColor: '#047857',
       bgColor: '#ECFDF5',
     };
@@ -451,6 +453,7 @@ interface ResolvedChallanData {
   receivedAmount: number;
   balance: number;
   signedBalanceInfo: SignedChallanBalanceInfo;
+  advanceWalletCredit: number;
   amountInWords: string;
   receivedBy: string | null;
   daysOverdue: number;
@@ -753,10 +756,13 @@ function resolveChallanData(
   const totalWithinDue = useSingle
     ? totalPayable
     : tuitionFee + annualAndOther + arrearsAmount;
+  const remainingDueForFine = useSingle
+    ? balance
+    : Math.max(0, totalWithinDue - receivedAmount);
   const totalAfterDue =
     useSingle && (balance === 0 || appliedLateFine > 0)
       ? totalWithinDue
-      : totalWithinDue + lateFine;
+      : remainingDueForFine + lateFine;
 
   const challanNo = useSingle
     ? resolveChallanReference(singleFee, regNo)
@@ -805,6 +811,24 @@ function resolveChallanData(
     singleFee
   );
 
+  const baseSignedBalanceInfo = formatSignedChallanBalance(totalWithinDue, receivedAmount);
+  let effectiveSignedBalanceInfo = baseSignedBalanceInfo;
+  let advanceWalletCredit = 0;
+  if (
+    baseSignedBalanceInfo.signedBalance === 0 &&
+    (statusLower === 'paid' || (useSingle && singleFee && isAdvanceFeeRecord(singleFee)))
+  ) {
+    const feePool =
+      singleFee && !studentFees.some((f) => f.id === singleFee.id)
+        ? [...studentFees, singleFee]
+        : studentFees;
+    const { advanceBalance } = calculateStudentAdvanceWallet(feePool);
+    if (advanceBalance > 0) {
+      advanceWalletCredit = advanceBalance;
+      effectiveSignedBalanceInfo = formatSignedChallanBalance(0, advanceBalance);
+    }
+  }
+
   return {
     challanNo,
     issueDate,
@@ -835,7 +859,8 @@ function resolveChallanData(
     totalAfterDue,
     receivedAmount,
     balance,
-    signedBalanceInfo: formatSignedChallanBalance(totalWithinDue, receivedAmount),
+    signedBalanceInfo: effectiveSignedBalanceInfo,
+    advanceWalletCredit,
     amountInWords: convertNumberToWords(totalWithinDue),
     receivedBy,
     daysOverdue,
@@ -1057,6 +1082,11 @@ export function buildBulk3PartChallanHtml(
                         ${
                           showAfterDue
                             ? `<div class="bal-after-due"><span>After Due (+Rs ${data.lateFine.toLocaleString()} Fine):</span> <strong class="mono">Rs ${data.totalAfterDue.toLocaleString()}</strong></div>`
+                            : ''
+                        }
+                        ${
+                          data.advanceWalletCredit > 0
+                            ? `<div class="bal-status-note" style="color:#047857;">Includes Rs ${data.advanceWalletCredit.toLocaleString()} Advance Credit on account.</div>`
                             : ''
                         }
                         <div class="bal-status-note" style="color:${palette.noteColor};">${escapeHtml(data.statusNote)}</div>
@@ -1732,10 +1762,10 @@ export function buildOfficialFeeMessage(params: OfficialFeeMessageParams): strin
   const statusLower = statusUpper.toLowerCase();
   const signed = formatSignedChallanBalance(params.totalFee, params.paidAmount);
   const balanceTag =
-    signed.kind === 'credit'
-      ? `${signed.text} (Credit)`
-      : signed.kind === 'due'
-        ? `${signed.text} (Due)`
+    signed.direction === 'credit'
+      ? `+CREDIT ${signed.formatted.replace(/^\+\s*/, '')}`
+      : signed.direction === 'due'
+        ? `${signed.formatted} (Due)`
         : 'Rs 0 (Settled)';
 
   const cleanReg = (params.regNo || '').trim();
@@ -1770,10 +1800,14 @@ export function buildOfficialFeeMessage(params: OfficialFeeMessageParams): strin
     `• Balance: ${balanceTag}`
   );
 
-  if (statusLower !== 'paid' && params.dueDate) {
+  const remainingDueAfterPaid = Math.max(
+    0,
+    roundMoney(sanitizeMoney(params.totalFee) - sanitizeMoney(params.paidAmount))
+  );
+  if (statusLower !== 'paid' && params.dueDate && remainingDueAfterPaid > 0) {
     lines.push(`• Due Date: ${params.dueDate}`);
     if (params.lateFine && params.lateFine > 0) {
-      lines.push(`• After Due (+Rs ${Math.round(params.lateFine).toLocaleString()} Fine): Rs ${Math.round(sanitizeMoney(params.totalFee) + params.lateFine).toLocaleString()}`);
+      lines.push(`• After Due (+Rs ${Math.round(params.lateFine).toLocaleString()} Fine): Rs ${Math.round(remainingDueAfterPaid + params.lateFine).toLocaleString()}`);
     }
   }
 
@@ -1790,14 +1824,40 @@ export function buildOfficialFeeMessage(params: OfficialFeeMessageParams): strin
 export function formatPdfShareFeedback(
   method: string | undefined,
   filename: string,
-  hasPhone: boolean
-): { tone: 'success' | 'info'; message: string } {
+  hasPhone: boolean,
+  opts?: { whatsAppOpened?: boolean; whatsAppReason?: string }
+): { tone: 'success' | 'info' | 'warning'; message: string } {
+  if (opts?.whatsAppOpened === false && method !== 'android_native_share' && method !== 'web_share_api') {
+    const reasonHint =
+      opts.whatsAppReason === 'popup_blocked'
+        ? ' (pop-up blocked)'
+        : opts.whatsAppReason === 'invalid_phone' || opts.whatsAppReason === 'missing_phone'
+          ? ' (invalid/missing phone number)'
+          : '';
+    return {
+      tone: 'warning',
+      message: `PDF "${filename}" saved/downloaded, but WhatsApp could not open${reasonHint}. Message copied to clipboard — allow pop-ups or share manually.`,
+    };
+  }
   switch (method) {
     case 'android_native_share':
     case 'web_share_api':
       return {
         tone: 'success',
         message: `PDF "${filename}" attached and ready to send!`,
+      };
+    case 'tauri_saved_folder_wa_failed':
+      return {
+        tone: 'warning',
+        message: `PDF "${filename}" saved in Downloads, but WhatsApp Web could not open automatically. Open WhatsApp manually and attach the PDF.`,
+      };
+    case 'download_wa_blocked':
+      return {
+        tone: 'warning',
+        message:
+          opts?.whatsAppReason === 'popup_blocked'
+            ? `PDF "${filename}" downloaded, but WhatsApp could not open (pop-up blocked). Message copied to clipboard — allow pop-ups or share manually.`
+            : `PDF "${filename}" downloaded, but WhatsApp failed to open. Message copied to clipboard — share manually.`,
       };
     case 'tauri_saved_folder_and_wa':
       return {

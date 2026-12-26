@@ -8,6 +8,10 @@ import {
   isAdvanceFeeRecord,
   resolveReceivedAmount,
 } from '@/lib/financeEngine';
+import {
+  filterFeeRecordsByLaunch,
+  getFinanceLaunchConfig,
+} from '@/lib/finance/launchConfig';
 import { isActiveEnrolledStudent } from '@/lib/teacher/teacherScope';
 import { toast } from 'sonner';
 import {
@@ -34,11 +38,24 @@ interface FeeTableRow extends FeeRecord {
 }
 
 export function StudentFees() {
-  const { user } = useAuth();
+  const { user, activeTenant } = useAuth();
   const isParent = user?.role === 'parent';
+  const financeLaunchKey = JSON.stringify(
+    (activeTenant?.metadata as Record<string, unknown> | undefined)?.financeLaunch ?? null
+  );
+  const launchConfig = useMemo(
+    () => getFinanceLaunchConfig(activeTenant),
+    // Depend on serialized value so fresh tenant object refs cannot trigger render/reload loops
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [financeLaunchKey]
+  );
   const [linkedChildren, setLinkedChildren] = useState<User[]>([]);
   const [selectedChildId, setSelectedChildId] = useState<string>('__ALL__');
-  const [feeRecords, setFeeRecords] = useState<FeeRecord[]>([]);
+  const [rawFeeRecords, setRawFeeRecords] = useState<FeeRecord[]>([]);
+  const feeRecords = useMemo(
+    () => filterFeeRecordsByLaunch(rawFeeRecords, launchConfig),
+    [rawFeeRecords, launchConfig]
+  );
   const [isLoading, setIsLoading] = useState(true);
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
   const [searchQuery, setSearchQuery] = useState('');
@@ -50,7 +67,7 @@ export function StudentFees() {
   const fetchData = useCallback(async () => {
     if (!user || (user.role !== 'student' && user.role !== 'parent')) {
       setLinkedChildren([]);
-      setFeeRecords([]);
+      setRawFeeRecords([]);
       setIsLoading(false);
       return;
     }
@@ -62,7 +79,7 @@ export function StudentFees() {
         );
         if (studentIds.length === 0) {
           setLinkedChildren([]);
-          setFeeRecords([]);
+          setRawFeeRecords([]);
           return;
         }
         const [allUsers, perChildRecords] = await Promise.all([
@@ -82,11 +99,11 @@ export function StudentFees() {
           .flat()
           .filter((f) => !f.isDeleted && studentIds.includes(f.studentId))
           .sort((a, b) => new Date(b.dueDate).getTime() - new Date(a.dueDate).getTime());
-        setFeeRecords(merged);
+        setRawFeeRecords(merged);
       } else {
         setLinkedChildren([]);
         const records = await getFeeRecordsByStudent(user.id);
-        setFeeRecords(
+        setRawFeeRecords(
           records
             .filter((f) => !f.isDeleted)
             .sort((a, b) => new Date(b.dueDate).getTime() - new Date(a.dueDate).getTime())

@@ -631,17 +631,53 @@ export function buildWholeSchoolDailyAttendanceHtml(
 </html>`;
 }
 
+function triggerDirectHtmlDownload(html: string, filename: string): boolean {
+  if (
+    typeof document === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    return false;
+  }
+  try {
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.rel = 'noopener';
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    if (typeof URL.revokeObjectURL === 'function') {
+      setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Generates and prints the single-A4-page whole-school daily attendance report
- * using the zero-popup `printHtmlContentSafely` bridge.
+ * using the zero-popup `printHtmlContentSafely` bridge, with guaranteed direct
+ * `.html` download fallback when printing is unavailable/blocked.
  */
 export function printWholeSchoolDailyAttendanceReport(
   params: WholeSchoolDailyAttendanceParams
 ): PrintBridgeResult {
   const html = buildWholeSchoolDailyAttendanceHtml(params);
   const safeDate = (params.date || 'today').replace(/[^0-9A-Za-z_-]+/g, '_');
-  return printHtmlContentSafely(html, {
+  const fallbackFilename = `whole_school_attendance_${safeDate}.html`;
+  const res = printHtmlContentSafely(html, {
     title: `${params.schoolName || DEFAULT_SCHOOL_NAME} Daily Attendance ${safeDate}`,
-    downloadFallbackFilename: `whole_school_attendance_${safeDate}.html`,
+    downloadFallbackFilename: fallbackFilename,
   });
+  if (!res.ok) {
+    if (triggerDirectHtmlDownload(html, fallbackFilename)) {
+      return { ok: true, method: 'download', reason: res.reason };
+    }
+  }
+  return res;
 }
