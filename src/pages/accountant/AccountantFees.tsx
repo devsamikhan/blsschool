@@ -3554,6 +3554,12 @@ export function AccountantFees() {
       const resolvedSchoolPhone = resolveChallanSchoolPhone({
         tenantId: user?.tenantId,
       });
+      const postPayAdvanceCredit = Math.max(
+        info.advanceCreated || 0,
+        calculateStudentAdvanceWallet(
+          fees.filter((f) => f.studentId === info.fee.studentId)
+        ).advanceBalance
+      );
       const caption = buildOfficialFeeMessage({
         kind: 'receipt',
         schoolName,
@@ -3566,6 +3572,7 @@ export function AccountantFees() {
         status: info.fee.status,
         totalFee: info.fee.totalFee || 0,
         paidAmount: info.fee.paid || info.amountCollected,
+        advanceCredit: postPayAdvanceCredit,
         schoolPhone: resolvedSchoolPhone,
       });
       const payload = {

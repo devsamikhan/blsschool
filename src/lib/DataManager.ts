@@ -77,8 +77,10 @@ import {
   assertTenantIsolation,
   checkTenantQuota,
   getActiveTenantId,
+  getTenantRecordById,
   normalizeTenantId,
 } from '@/lib/saas/tenantManager';
+import { getEffectiveBillingCycle, getFinanceLaunchConfig } from '@/lib/finance/launchConfig';
 import { allocateAtomicCampusIdentifier } from '@/lib/supabase/supabaseSync';
 
 // ─────────────────────────────────────────
@@ -903,6 +905,10 @@ export interface AdmitStudentInput {
   allowDuplicateIdentity?: boolean;
   /** Explicitly confirm linking to an existing parent sharing the same phone when parent name differs. */
   confirmExistingParentLink?: boolean;
+  /** 'existing' = pre-launch / record migration (monthly only, optional skip challan); 'new' = fresh admission (admission + annual + monthly). */
+  admissionEntryMode?: 'existing' | 'new';
+  /** When true (typically with admissionEntryMode === 'existing'), saves student profile without creating initial vouchers. */
+  skipInitialMonthlyChallan?: boolean;
 }
 
 export type AdmissionPayload = AdmitStudentInput;
@@ -952,10 +958,12 @@ export const admitStudentWithInitialFees = async (
   };
 
   const baseMonthly = validateFeeAmount(input.monthlyFee, 'monthlyFee');
-  const admDue = validateFeeAmount(input.admissionFee, 'admissionFee');
-  const annDue = validateFeeAmount(input.annualCharges, 'annualCharges');
-  const othDue = validateFeeAmount(input.otherCharges, 'otherCharges');
-  const collected = validateFeeAmount(input.initialFeeCollected, 'initialFeeCollected');
+  const isExistingEntry = input.admissionEntryMode === 'existing';
+  const skipInitialChallans = Boolean(isExistingEntry && input.skipInitialMonthlyChallan);
+  const admDue = isExistingEntry ? 0 : validateFeeAmount(input.admissionFee, 'admissionFee');
+  const annDue = isExistingEntry ? 0 : validateFeeAmount(input.annualCharges, 'annualCharges');
+  const othDue = isExistingEntry ? 0 : validateFeeAmount(input.otherCharges, 'otherCharges');
+  const collected = skipInitialChallans ? 0 : validateFeeAmount(input.initialFeeCollected, 'initialFeeCollected');
 
   const rawStoreUsers = reactiveStore.getCollection<User>('users', activeTenantId);
   const existingUsers = rawStoreUsers.filter((u) =>
@@ -1026,7 +1034,7 @@ export const admitStudentWithInitialFees = async (
   const admissionDateIso = input.admissionDate
     ? input.admissionDate.includes('T')
       ? input.admissionDate
-      : new Date(`${input.admissionDate}T00:00:00`).toISOString()
+      : `${input.admissionDate.trim()}T00:00:00.000Z`
     : nowIso;
 
   const discountType = input.discountType || 'None';
@@ -1236,12 +1244,25 @@ export const admitStudentWithInitialFees = async (
       }
     }
 
-    // 3. 4-Head Waterfall Initial Fee Allocation
-    const parsedAdmDate = new Date(admissionDateIso);
-    const billingDate = Number.isNaN(parsedAdmDate.getTime()) ? now : parsedAdmDate;
-    const currentMonth = billingDate.toLocaleString('en-US', { month: 'long' });
-    const currentYear = String(billingDate.getFullYear());
-    const dueDate = admissionDateIso.split('T')[0];
+    // 3. 4-Head Waterfall Initial Fee Allocation (Launch-aware: pre-launch clamps to launchStartDate e.g. January 2027)
+    const admissionYmd = admissionDateIso.slice(0, 10);
+    const ymdMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(admissionYmd);
+    const admissionDateObj = ymdMatch
+      ? new Date(Number(ymdMatch[1]), Number(ymdMatch[2]) - 1, Number(ymdMatch[3]), 12, 0, 0)
+      : (() => {
+          const parsed = new Date(admissionDateIso);
+          return Number.isNaN(parsed.getTime()) ? now : parsed;
+        })();
+    const activeTenantRec = getTenantRecordById(activeTenantId);
+    const launchConfig = getFinanceLaunchConfig(activeTenantRec);
+    const effectiveCycle = getEffectiveBillingCycle(activeTenantRec, admissionDateObj);
+    const isClampedToLaunch =
+      Boolean(ymdMatch) && admissionYmd < launchConfig.launchStartDate;
+    const currentMonth = effectiveCycle.month;
+    const currentYear = effectiveCycle.year;
+    const dueDate = isClampedToLaunch
+      ? `${effectiveCycle.year}-${String(effectiveCycle.monthNumber).padStart(2, '0')}-08`
+      : admissionYmd;
 
     const discountedMonthly = calculateDiscountedFee(baseMonthly, discountType);
     const monthlyConcession = Math.max(0, baseMonthly - discountedMonthly);
@@ -1250,9 +1271,11 @@ export const admitStudentWithInitialFees = async (
     const recordedBy = input.recordedBy || 'Admissions Office';
 
     const initialVoucherNo =
-      collected > 0 ? generateAtomicVoucherNo('BLS-REC', activeFeeCount) : null;
+      !skipInitialChallans && collected > 0
+        ? generateAtomicVoucherNo('BLS-REC', activeFeeCount)
+        : null;
 
-    let remaining = collected;
+    let remaining = skipInitialChallans ? 0 : collected;
 
     const heads: Array<{
       feeType: FeeRecord['feeType'];
@@ -1261,31 +1284,35 @@ export const admitStudentWithInitialFees = async (
       concessionAmount?: number;
       concessionType?: string;
       description: string;
-    }> = [
-      {
-        feeType: 'admission',
-        due: admDue,
-        description: 'One-time Admission Fee',
-      },
-      {
-        feeType: 'monthly',
-        due: discountedMonthly,
-        alwaysCreateIfZeroBase: baseMonthly > 0,
-        concessionAmount: monthlyConcession,
-        concessionType: discountType,
-        description: `1st Month Tuition Fee (${currentMonth} ${currentYear})`,
-      },
-      {
-        feeType: 'annual',
-        due: annDue,
-        description: 'Annual Session Charges',
-      },
-      {
-        feeType: 'other',
-        due: othDue,
-        description: 'Other / Prospectus Charges',
-      },
-    ];
+    }> = skipInitialChallans
+      ? []
+      : [
+          {
+            feeType: 'admission',
+            due: admDue,
+            description: 'One-time Admission Fee',
+          },
+          {
+            feeType: 'monthly',
+            due: discountedMonthly,
+            alwaysCreateIfZeroBase: baseMonthly > 0,
+            concessionAmount: monthlyConcession,
+            concessionType: discountType,
+            description: isExistingEntry
+              ? `Monthly Tuition Fee (${currentMonth} ${currentYear})`
+              : `1st Month Tuition Fee (${currentMonth} ${currentYear})`,
+          },
+          {
+            feeType: 'annual',
+            due: annDue,
+            description: 'Annual Session Charges',
+          },
+          {
+            feeType: 'other',
+            due: othDue,
+            description: 'Other / Prospectus Charges',
+          },
+        ];
 
     for (const head of heads) {
       if (head.due <= 0 && !head.alwaysCreateIfZeroBase) continue;
@@ -1363,6 +1390,8 @@ export const admitStudentWithInitialFees = async (
         status: 'paid',
         month: `Advance (${currentMonth})`,
         year: currentYear,
+        targetMonth: currentMonth,
+        targetYear: currentYear,
         payments: [
           {
             id: generateSafeEntityId('pay-advance'),

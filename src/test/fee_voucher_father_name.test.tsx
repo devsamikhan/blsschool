@@ -307,4 +307,76 @@ describe('studentIdentity & FeeVoucherModal father name resolution', () => {
     expect(screen.getByText(/SMS Message Preview/i)).toBeTruthy();
     expect(screen.getByRole('button', { name: /Confirm & Send SMS/i })).toBeTruthy();
   });
+
+  it('includes +CREDIT advance wallet balance & actual Received in WhatsApp & SMS previews for split overpaid receipts (V229-007)', () => {
+    const stu = makeUser({ id: 'stu-adv-wa', name: '[QA-TEST] Ali Khan', phone: '03001234567' });
+    const paidJan = makeFee({
+      id: 'fee-adv-wa-jan',
+      studentId: 'stu-adv-wa',
+      studentName: '[QA-TEST] Ali Khan',
+      month: 'January',
+      year: '2027',
+      totalFee: 2500,
+      paid: 2500,
+      balance: 0,
+      status: 'paid',
+    });
+    const splitAdvance = makeFee({
+      id: 'fee-adv-wa-credit',
+      studentId: 'stu-adv-wa',
+      studentName: '[QA-TEST] Ali Khan',
+      month: 'Advance Credit',
+      year: '2027',
+      targetMonth: 'February',
+      targetYear: '2027',
+      totalFee: 500,
+      paid: 500,
+      balance: 0,
+      status: 'paid',
+      description: 'Advance wallet credit from Jan 2027 overpay',
+    });
+    reactiveStore.setCollection('users', [stu]);
+    reactiveStore.setCollection('fees', [paidJan, splitAdvance]);
+
+    render(<FeeVoucherModal isOpen={true} onClose={() => {}} fee={paidJan} student={stu} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /WhatsApp PDF/i }));
+    expect(screen.getByText(/Received: Rs 3,000/i)).toBeTruthy();
+    expect(screen.getByText(/Balance: \+CREDIT Rs 500 \(Advance Credit\)/i)).toBeTruthy();
+    expect(screen.queryByText(/Rs 0 \(Settled\)/i)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /^SMS$/i }));
+    expect(screen.getByText(/Received: Rs 3,000/i)).toBeTruthy();
+    expect(screen.getByText(/Balance: \+CREDIT Rs 500 \(Advance Credit\)/i)).toBeTruthy();
+    expect(screen.queryByText(/Rs 0 \(Settled\)/i)).toBeNull();
+
+    const helperMsg = buildOfficialFeeMessage({
+      kind: 'receipt',
+      schoolName: 'BLS',
+      studentName: 'Ali',
+      periodLabel: 'January 2027',
+      referenceNo: 'CH-ADV',
+      status: 'paid',
+      totalFee: 2500,
+      paidAmount: 2500,
+      advanceCredit: 500,
+    });
+    expect(helperMsg).toContain('Received: Rs 3,000');
+    expect(helperMsg).toContain('Balance: +CREDIT Rs 500 (Advance Credit)');
+    expect(helperMsg).toContain('Advance Credit on Account: +Rs 500');
+    expect(helperMsg).not.toContain('Rs 0 (Settled)');
+
+    const settledMsg = buildOfficialFeeMessage({
+      kind: 'receipt',
+      schoolName: 'BLS',
+      studentName: 'Exact Student',
+      periodLabel: 'January 2027',
+      referenceNo: 'CH-EXACT',
+      status: 'paid',
+      totalFee: 2500,
+      paidAmount: 2500,
+    });
+    expect(settledMsg).toContain('Received: Rs 2,500');
+    expect(settledMsg).toContain('Balance: Rs 0 (Settled)');
+  });
 });

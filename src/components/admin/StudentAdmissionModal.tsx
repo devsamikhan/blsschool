@@ -155,6 +155,10 @@ export function StudentAdmissionModal({
   });
 
   // Section 3: Fee Structure, Smart Discount & Instant Counter Collection
+  const [admissionEntryMode, setAdmissionEntryMode] = useState<'existing' | 'new'>(() =>
+    todayLocalYmd() < launchConfig.launchStartDate ? 'existing' : 'new'
+  );
+  const [skipInitialMonthlyChallan, setSkipInitialMonthlyChallan] = useState(false);
   const [monthlyFee, setMonthlyFee] = useState('');
   const [admissionFee, setAdmissionFee] = useState('');
   const [annualCharges, setAnnualCharges] = useState('');
@@ -165,6 +169,13 @@ export function StudentAdmissionModal({
   const [initialFeeMode, setInitialFeeMode] = useState<'cash' | 'bank'>('cash');
   const [householdId, setHouseholdId] = useState('');
   const [confirmNotDuplicate, setConfirmNotDuplicate] = useState(false);
+
+  const effectiveEntryCycle = useMemo(() => {
+    const parsedAdm = admissionDate ? new Date(admissionDate) : new Date();
+    const safeDate = Number.isNaN(parsedAdm.getTime()) ? new Date() : parsedAdm;
+    return getEffectiveBillingCycle(activeTenant, safeDate);
+  }, [admissionDate, activeTenant]);
+  const effectiveEntryCycleLabel = `${effectiveEntryCycle.month} ${effectiveEntryCycle.year}`;
 
   const selectedClass = classes.find((c) => c.id === classId);
   const classEnrollmentCounts = useMemo(() => {
@@ -275,6 +286,10 @@ export function StudentAdmissionModal({
       fatherCnicAttached: false,
       picsAttached: false,
     });
+    setAdmissionEntryMode(
+      todayLocalYmd() < launchConfig.launchStartDate ? 'existing' : 'new'
+    );
+    setSkipInitialMonthlyChallan(false);
     setMonthlyFee('');
     setAdmissionFee('');
     setAnnualCharges('');
@@ -338,7 +353,7 @@ export function StudentAdmissionModal({
     }
   }, [isOpen, autoRegNo, isRegNoCustom]);
 
-  // Auto-populate Fee Structure Template from selected Class (overrides still allowed per student)
+  // Auto-populate Fee Structure Template from selected Class & Entry Mode
   useEffect(() => {
     if (!isOpen || !selectedClass) return;
     if (!touchedFeeFieldsRef.current.monthlyFee) {
@@ -348,6 +363,13 @@ export function StudentAdmissionModal({
           : ''
       );
     }
+    if (admissionEntryMode === 'existing') {
+      if (!touchedFeeFieldsRef.current.admissionFee) setAdmissionFee('0');
+      if (!touchedFeeFieldsRef.current.annualCharges) setAnnualCharges('0');
+      if (!touchedFeeFieldsRef.current.otherCharges) setOtherCharges('0');
+      return;
+    }
+    // Fresh 'new' admission: always pre-fill Admission + Annual + Monthly (even if school-wide Annual cycle is off)
     if (!touchedFeeFieldsRef.current.admissionFee) {
       setAdmissionFee(
         selectedClass.defaultAdmissionFee !== undefined
@@ -355,24 +377,18 @@ export function StudentAdmissionModal({
           : ''
       );
     }
-    const cycle = getEffectiveBillingCycle(activeTenant);
-    const annualActive = isAnnualChargeActiveForCycle(
-      launchConfig,
-      cycle.month,
-      cycle.year
-    );
-    const otherActive = isOtherChargeActiveForCycle(
-      launchConfig,
-      cycle.month,
-      cycle.year
-    );
     if (!touchedFeeFieldsRef.current.annualCharges) {
       setAnnualCharges(
-        annualActive && selectedClass.defaultAnnualCharges !== undefined
+        selectedClass.defaultAnnualCharges !== undefined
           ? String(selectedClass.defaultAnnualCharges)
           : ''
       );
     }
+    const otherActive = isOtherChargeActiveForCycle(
+      launchConfig,
+      effectiveEntryCycle.month,
+      effectiveEntryCycle.year
+    );
     if (!touchedFeeFieldsRef.current.otherCharges) {
       setOtherCharges(
         otherActive &&
@@ -382,24 +398,40 @@ export function StudentAdmissionModal({
           : ''
       );
     }
-  }, [isOpen, selectedClass, activeTenant, launchConfig]);
+  }, [isOpen, selectedClass, admissionEntryMode, effectiveEntryCycle, launchConfig]);
+
+  const handleSelectAdmissionEntryMode = (mode: 'existing' | 'new') => {
+    setAdmissionEntryMode(mode);
+    touchedFeeFieldsRef.current.admissionFee = false;
+    touchedFeeFieldsRef.current.annualCharges = false;
+    touchedFeeFieldsRef.current.otherCharges = false;
+    if (mode === 'existing') {
+      setAdmissionFee('0');
+      setAnnualCharges('0');
+      setOtherCharges('0');
+    } else {
+      setSkipInitialMonthlyChallan(false);
+    }
+  };
 
   // Live Fee Calculations (mirroring AddStudentForm.kt)
   const parsedMonthly = Math.max(0, Number(monthlyFee) || 0);
-  const parsedAdmission = Math.max(0, Number(admissionFee) || 0);
-  const parsedAnnual = Math.max(0, Number(annualCharges) || 0);
-  const parsedOther = Math.max(0, Number(otherCharges) || 0);
+  const parsedAdmission = admissionEntryMode === 'existing' ? 0 : Math.max(0, Number(admissionFee) || 0);
+  const parsedAnnual = admissionEntryMode === 'existing' ? 0 : Math.max(0, Number(annualCharges) || 0);
+  const parsedOther = admissionEntryMode === 'existing' ? 0 : Math.max(0, Number(otherCharges) || 0);
+  const isProfileOnlyMode = admissionEntryMode === 'existing' && skipInitialMonthlyChallan;
 
   const discountedMonthlyFee = useMemo(
     () => calculateDiscountedFee(parsedMonthly, discountType),
     [parsedMonthly, discountType]
   );
   const monthlyConcessionAmount = Math.max(0, parsedMonthly - discountedMonthlyFee);
-  const totalInitialPayable =
-    parsedAdmission + discountedMonthlyFee + parsedAnnual + parsedOther;
+  const totalInitialPayable = isProfileOnlyMode
+    ? 0
+    : parsedAdmission + discountedMonthlyFee + parsedAnnual + parsedOther;
 
   // Live 4-head waterfall preview when collecting fee at counter
-  const parsedCollected = collectInitialFeeNow
+  const parsedCollected = !isProfileOnlyMode && collectInitialFeeNow
     ? Math.max(0, Number(initialFeeCollected) || 0)
     : 0;
 
@@ -826,6 +858,8 @@ export function StudentAdmissionModal({
         createParentAccount,
         initialFeeCollected: parsedCollected,
         initialFeeMode,
+        admissionEntryMode,
+        skipInitialMonthlyChallan: isProfileOnlyMode,
         allowDuplicateIdentity: hasStrongDuplicate && confirmNotDuplicate,
         recordedBy: recordedBy || authUser?.name || 'Admissions Office',
         recordedByRole: recordedByRole || authUser?.role || 'principal',
@@ -2172,6 +2206,70 @@ Welcome to the BLS School Community!`;
                 </span>
               </div>
 
+              {/* Entry Mode Toggle: Existing Student (Data Entry) vs New Admission (Fresh Student) */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/40 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                    Enrollment Type
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold">
+                    Billing Cycle: {effectiveEntryCycleLabel}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectAdmissionEntryMode('existing')}
+                    className={cn(
+                      'min-h-[44px] rounded-xl border px-3 py-2 text-left transition-all cursor-pointer',
+                      admissionEntryMode === 'existing'
+                        ? 'bg-white dark:bg-slate-900 border-emerald-500 ring-2 ring-emerald-500/20 text-slate-900 dark:text-white'
+                        : 'bg-transparent border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-white/60 dark:hover:bg-slate-800/60'
+                    )}
+                  >
+                    <p className="text-xs font-extrabold">Existing Student (Data Entry)</p>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                      Monthly fee only • Admission &amp; Annual Rs 0
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectAdmissionEntryMode('new')}
+                    className={cn(
+                      'min-h-[44px] rounded-xl border px-3 py-2 text-left transition-all cursor-pointer',
+                      admissionEntryMode === 'new'
+                        ? 'bg-white dark:bg-slate-900 border-emerald-500 ring-2 ring-emerald-500/20 text-slate-900 dark:text-white'
+                        : 'bg-transparent border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-white/60 dark:hover:bg-slate-800/60'
+                    )}
+                  >
+                    <p className="text-xs font-extrabold">New Admission (Fresh Student)</p>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                      Admission + Annual + Monthly fee
+                    </p>
+                  </button>
+                </div>
+                {admissionEntryMode === 'existing' && (
+                  <label className="flex items-center gap-2.5 pt-1 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer min-h-[36px]">
+                    <input
+                      type="checkbox"
+                      checked={skipInitialMonthlyChallan}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setSkipInitialMonthlyChallan(checked);
+                        if (checked) {
+                          setCollectInitialFeeNow(false);
+                          setInitialFeeCollected('');
+                        }
+                      }}
+                      className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                    />
+                    <span>
+                      Profile only — do not create {effectiveEntryCycleLabel} challan now (generate later in Bulk Challans)
+                    </span>
+                  </label>
+                )}
+              </div>
+
               <div className="grid grid-cols-1 min-[380px]:grid-cols-2 md:grid-cols-4 gap-3">
                 <div className="flex flex-col justify-between min-w-0">
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -2198,13 +2296,14 @@ Welcome to the BLS School Community!`;
                   <input
                     type="number"
                     min={0}
-                    value={admissionFee}
+                    disabled={admissionEntryMode === 'existing'}
+                    value={admissionEntryMode === 'existing' ? '0' : admissionFee}
                     onChange={(e) => {
                       touchedFeeFieldsRef.current.admissionFee = true;
                       setAdmissionFee(e.target.value);
                     }}
                     placeholder="2000"
-                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed"
                   />
                 </div>
 
@@ -2215,13 +2314,14 @@ Welcome to the BLS School Community!`;
                   <input
                     type="number"
                     min={0}
-                    value={annualCharges}
+                    disabled={admissionEntryMode === 'existing'}
+                    value={admissionEntryMode === 'existing' ? '0' : annualCharges}
                     onChange={(e) => {
                       touchedFeeFieldsRef.current.annualCharges = true;
                       setAnnualCharges(e.target.value);
                     }}
                     placeholder="0"
-                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed"
                   />
                 </div>
 
@@ -2232,13 +2332,14 @@ Welcome to the BLS School Community!`;
                   <input
                     type="number"
                     min={0}
-                    value={otherCharges}
+                    disabled={admissionEntryMode === 'existing'}
+                    value={admissionEntryMode === 'existing' ? '0' : otherCharges}
                     onChange={(e) => {
                       touchedFeeFieldsRef.current.otherCharges = true;
                       setOtherCharges(e.target.value);
                     }}
                     placeholder="0"
-                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed"
                   />
                 </div>
               </div>
@@ -2312,10 +2413,14 @@ Welcome to the BLS School Community!`;
                 <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 pt-2 border-t border-emerald-200 dark:border-emerald-800">
                   <div className="min-w-0">
                     <span className="font-extrabold text-slate-900 dark:text-white block">
-                      Total Initial Payable:
+                      {isProfileOnlyMode
+                        ? `Initial Voucher Skipped (${effectiveEntryCycleLabel}):`
+                        : `Total Initial Payable (${effectiveEntryCycleLabel}):`}
                     </span>
                     <span className="text-[10px] text-slate-500 dark:text-slate-400 break-words">
-                      {convertNumberToWords(totalInitialPayable)}
+                      {isProfileOnlyMode
+                        ? 'Profile saved only — bill later in Bulk Challans.'
+                        : convertNumberToWords(totalInitialPayable)}
                     </span>
                   </div>
                   <span className="text-base font-black tabular-nums text-emerald-700 dark:text-emerald-400 shrink-0">
@@ -2325,6 +2430,7 @@ Welcome to the BLS School Community!`;
               </div>
 
               {/* Collect Initial Fee Now Toggle */}
+              {!isProfileOnlyMode && (
               <div
                 className={cn(
                   'rounded-xl border p-3.5 space-y-3 transition-colors',
@@ -2451,6 +2557,7 @@ Welcome to the BLS School Community!`;
                   </div>
                 )}
               </div>
+              )}
             </div>
           )}
 

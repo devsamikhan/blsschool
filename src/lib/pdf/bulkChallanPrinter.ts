@@ -106,6 +106,47 @@ export function formatSignedChallanBalance(
   };
 }
 
+export interface ResolvedSignedBalanceResult {
+  signedBalanceInfo: SignedChallanBalanceInfo;
+  advanceWalletCredit: number;
+  effectiveReceived: number;
+  messageBalanceText: string;
+}
+
+/**
+ * Single source of truth for challan (2xA5 / A4 / 80mm) and WhatsApp/SMS signed balance.
+ * Prevents printed challans and message previews from ever drifting apart.
+ */
+export function resolveSignedChallanBalance(
+  totalDue: number,
+  paidAmount: number,
+  advanceBalance = 0
+): ResolvedSignedBalanceResult {
+  const safePaid = roundMoney(sanitizeMoney(paidAmount));
+  const safeAdvance = Math.max(0, roundMoney(sanitizeMoney(advanceBalance)));
+  const baseSigned = formatSignedChallanBalance(totalDue, safePaid);
+  const advanceWalletCredit =
+    baseSigned.signedBalance === 0 && safeAdvance > 0 ? safeAdvance : 0;
+  const signedBalanceInfo =
+    advanceWalletCredit > 0
+      ? formatSignedChallanBalance(0, advanceWalletCredit)
+      : baseSigned;
+  const effectiveReceived = roundMoney(safePaid + advanceWalletCredit);
+  const messageBalanceText =
+    signedBalanceInfo.direction === 'credit'
+      ? `+CREDIT ${signedBalanceInfo.formatted.replace(/^\+\s*/, '')} (Advance Credit)`
+      : signedBalanceInfo.direction === 'due'
+        ? `${signedBalanceInfo.formatted} (Due)`
+        : 'Rs 0 (Settled)';
+
+  return {
+    signedBalanceInfo,
+    advanceWalletCredit,
+    effectiveReceived,
+    messageBalanceText,
+  };
+}
+
 /**
  * Resolves the campus BLS helpline phone number strictly from explicit prop/options,
  * tenant-scoped/global localStorage keys, or fallback string (never invents fake numbers).
@@ -811,23 +852,21 @@ function resolveChallanData(
     singleFee
   );
 
-  const baseSignedBalanceInfo = formatSignedChallanBalance(totalWithinDue, receivedAmount);
-  let effectiveSignedBalanceInfo = baseSignedBalanceInfo;
-  let advanceWalletCredit = 0;
-  if (
-    baseSignedBalanceInfo.signedBalance === 0 &&
-    (statusLower === 'paid' || (useSingle && singleFee && isAdvanceFeeRecord(singleFee)))
-  ) {
-    const feePool =
-      singleFee && !studentFees.some((f) => f.id === singleFee.id)
-        ? [...studentFees, singleFee]
-        : studentFees;
-    const { advanceBalance } = calculateStudentAdvanceWallet(feePool);
-    if (advanceBalance > 0) {
-      advanceWalletCredit = advanceBalance;
-      effectiveSignedBalanceInfo = formatSignedChallanBalance(0, advanceBalance);
-    }
-  }
+  const shouldIncludeAdvanceWallet =
+    statusLower === 'paid' || (useSingle && singleFee && isAdvanceFeeRecord(singleFee));
+  const feePoolForBalance = shouldIncludeAdvanceWallet
+    ? singleFee && !studentFees.some((f) => f.id === singleFee.id)
+      ? [...studentFees, singleFee]
+      : studentFees
+    : [];
+  const { signedBalanceInfo: effectiveSignedBalanceInfo, advanceWalletCredit } =
+    resolveSignedChallanBalance(
+      totalWithinDue,
+      receivedAmount,
+      shouldIncludeAdvanceWallet
+        ? calculateStudentAdvanceWallet(feePoolForBalance).advanceBalance
+        : 0
+    );
 
   return {
     challanNo,
@@ -1746,6 +1785,8 @@ export interface OfficialFeeMessageParams {
   lateFine?: number;
   daysOverdue?: number;
   schoolPhone?: string;
+  /** Unapplied student Advance Wallet Credit when the main voucher itself is settled at Rs 0. */
+  advanceCredit?: number;
   /** Strip WhatsApp bold `*` markers for clean mobile SMS delivery. */
   plainText?: boolean;
 }
@@ -1760,13 +1801,11 @@ export function buildOfficialFeeMessage(params: OfficialFeeMessageParams): strin
   const refLabel = params.kind === 'receipt' ? 'Receipt #' : 'Challan #';
   const statusUpper = (params.status || 'pending').toUpperCase();
   const statusLower = statusUpper.toLowerCase();
-  const signed = formatSignedChallanBalance(params.totalFee, params.paidAmount);
-  const balanceTag =
-    signed.direction === 'credit'
-      ? `+CREDIT ${signed.formatted.replace(/^\+\s*/, '')}`
-      : signed.direction === 'due'
-        ? `${signed.formatted} (Due)`
-        : 'Rs 0 (Settled)';
+  const {
+    advanceWalletCredit: extraAdvanceCredit,
+    effectiveReceived: totalReceivedDisplay,
+    messageBalanceText: balanceTag,
+  } = resolveSignedChallanBalance(params.totalFee, params.paidAmount, params.advanceCredit || 0);
 
   const cleanReg = (params.regNo || '').trim();
   const studentLine = cleanReg && cleanReg !== 'N/A'
@@ -1796,9 +1835,14 @@ export function buildOfficialFeeMessage(params: OfficialFeeMessageParams): strin
     `• ${refLabel}: ${params.referenceNo}`,
     `• Status: ${statusUpper}${params.daysOverdue && params.daysOverdue > 0 && statusLower !== 'paid' ? ` (${params.daysOverdue}d Overdue)` : ''}`,
     `• Total Fee: Rs ${Math.round(sanitizeMoney(params.totalFee)).toLocaleString()}`,
-    `• Received: Rs ${Math.round(sanitizeMoney(params.paidAmount)).toLocaleString()}`,
+    `• Received: Rs ${Math.round(sanitizeMoney(totalReceivedDisplay)).toLocaleString()}`,
     `• Balance: ${balanceTag}`
   );
+  if (extraAdvanceCredit > 0) {
+    lines.push(
+      `• Advance Credit on Account: +Rs ${Math.round(extraAdvanceCredit).toLocaleString()}`
+    );
+  }
 
   const remainingDueAfterPaid = Math.max(
     0,

@@ -29,11 +29,11 @@ import {
   extractLastFivePayments,
   formatChallanPaymentMethodBadge,
   formatPdfShareFeedback,
-  formatSignedChallanBalance,
   getChallanStatusNote,
   resolveChallanBankInfo,
   resolveChallanSchoolLogoUrl,
   resolveChallanSchoolPhone,
+  resolveSignedChallanBalance,
   TWO_PART_A5_COPIES,
 } from '@/lib/pdf/bulkChallanPrinter';
 import { openSms } from '@/lib/sms';
@@ -273,29 +273,29 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
   const challanStatusLower = (fee?.status || '').toLowerCase();
   const isChallanStatusPaid = challanStatusLower === 'paid';
   const { signedBalanceInfo, advanceWalletCredit } = useMemo(() => {
-    const baseSigned = isChallanStatusPaid
-      ? formatSignedChallanBalance(
-          feeBreakdown.totalPayable,
-          Math.max(feeBreakdown.totalPayable, feeBreakdown.receivedAmount)
-        )
-      : formatSignedChallanBalance(feeBreakdown.totalPayable, feeBreakdown.receivedAmount);
-    if (
-      baseSigned.signedBalance === 0 &&
-      fee &&
-      (isChallanStatusPaid || isAdvanceFeeRecord(fee))
-    ) {
-      const feePool = studentFeeRecords.some((f) => f.id === fee.id)
-        ? studentFeeRecords
-        : [...studentFeeRecords, fee];
-      const { advanceBalance } = calculateStudentAdvanceWallet(feePool);
-      if (advanceBalance > 0) {
-        return {
-          signedBalanceInfo: formatSignedChallanBalance(0, advanceBalance),
-          advanceWalletCredit: advanceBalance,
-        };
-      }
-    }
-    return { signedBalanceInfo: baseSigned, advanceWalletCredit: 0 };
+    const effectivePaidForVoucher = isChallanStatusPaid
+      ? Math.max(feeBreakdown.totalPayable, feeBreakdown.receivedAmount)
+      : feeBreakdown.receivedAmount;
+    const shouldCheckAdvance =
+      Boolean(fee) && (isChallanStatusPaid || (fee ? isAdvanceFeeRecord(fee) : false));
+    const feePool =
+      shouldCheckAdvance && fee
+        ? studentFeeRecords.some((f) => f.id === fee.id)
+          ? studentFeeRecords
+          : [...studentFeeRecords, fee]
+        : [];
+    const advanceBalance = shouldCheckAdvance
+      ? calculateStudentAdvanceWallet(feePool).advanceBalance
+      : 0;
+    const resolved = resolveSignedChallanBalance(
+      feeBreakdown.totalPayable,
+      effectivePaidForVoucher,
+      advanceBalance
+    );
+    return {
+      signedBalanceInfo: resolved.signedBalanceInfo,
+      advanceWalletCredit: resolved.advanceWalletCredit,
+    };
   }, [isChallanStatusPaid, feeBreakdown.totalPayable, feeBreakdown.receivedAmount, fee, studentFeeRecords]);
   const rawComputedBalance = fee
     ? fee.balance ?? Math.max(0, (fee.totalFee || 0) - (fee.paid || 0))
@@ -819,6 +819,7 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
           status: fee.status,
           totalFee: feeBreakdown.totalPayable,
           paidAmount: feeBreakdown.receivedAmount,
+          advanceCredit: advanceWalletCredit,
           dueDate: fee.dueDate
             ? new Date(fee.dueDate).toLocaleDateString('en-GB', {
                 day: '2-digit',
