@@ -106,12 +106,13 @@ function formatLocalTimeLabel(now: Date = new Date()): string {
 }
 
 function readNotifyParentPref(): boolean {
-  if (typeof localStorage === 'undefined') return false;
+  if (typeof localStorage === 'undefined') return true;
   try {
     const saved = localStorage.getItem(NOTIFY_PARENT_PREF_KEY);
-    return saved === 'true';
+    // Default ON so gate arrival alerts are never missed; operator can still explicitly toggle OFF.
+    return saved === null ? true : saved === 'true';
   } catch {
-    return false;
+    return true;
   }
 }
 

@@ -127,6 +127,7 @@ export interface FinalizeQrAttendanceResult {
   alertsFailed: number;
 }
 
+export const ATTENDANCE_TIMEZONE = 'Asia/Karachi';
 export const ATTENDANCE_WINDOW_START_LABEL = '05:00 AM';
 export const ATTENDANCE_WINDOW_END_LABEL = '09:30 AM';
 export const ATTENDANCE_LATE_CUTOFF_LABEL = '08:15 AM';
@@ -136,7 +137,34 @@ export const ATTENDANCE_WINDOW_END_MINUTES = 9 * 60 + 30; // 570
 export const DEFAULT_LATE_CUTOFF_MINUTES = 8 * 60 + 15; // 495 (08:15 AM)
 
 export const ATTENDANCE_CLOSED_MESSAGE =
-  'Attendance is only open from 05:00 AM to 09:30 AM. Outside these hours, attendance is automatically closed.';
+  'Attendance is only open from 05:00 AM to 09:30 AM PKT (Asia/Karachi). Outside these hours, attendance is automatically closed.';
+
+/**
+ * Resolves hour/minute strictly in Pakistan Standard Time (`Asia/Karachi`, UTC+5, no DST)
+ * so wrong device timezones (e.g., UTC) never shift the morning attendance window.
+ */
+export function getPktHourMinute(date: Date): { hour: number; minute: number; totalMinutes: number } {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: ATTENDANCE_TIMEZONE,
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(date);
+    const rawHour = Number(parts.find((p) => p.type === 'hour')?.value ?? NaN);
+    const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? NaN);
+    if (Number.isFinite(rawHour) && Number.isFinite(minute)) {
+      const hour = rawHour === 24 ? 0 : rawHour;
+      return { hour, minute, totalMinutes: hour * 60 + minute };
+    }
+  } catch {
+    // Fallback to fixed UTC+5 offset (Pakistan has no Daylight Saving Time)
+  }
+  const shifted = new Date(date.getTime() + 5 * 60 * 60 * 1000);
+  const hour = shifted.getUTCHours();
+  const minute = shifted.getUTCMinutes();
+  return { hour, minute, totalMinutes: hour * 60 + minute };
+}
 
 const ATTENDANCE_OVERRIDE_ROLES = new Set(['principal', 'admin', 'superadmin', 'vice_principal']);
 
@@ -278,7 +306,7 @@ export function getConfiguredLateCutoffMinutes(explicitOverride?: number): numbe
 
 function parseMinutesFromTimeInput(markTime?: string | Date, fallbackDate?: Date): number | null {
   if (markTime instanceof Date && !Number.isNaN(markTime.getTime())) {
-    return markTime.getHours() * 60 + markTime.getMinutes();
+    return getPktHourMinute(markTime).totalMinutes;
   }
   if (typeof markTime === 'string' && markTime.trim()) {
     const match12 = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec(markTime.trim());
@@ -296,7 +324,7 @@ function parseMinutesFromTimeInput(markTime?: string | Date, fallbackDate?: Date
     }
   }
   const ref = fallbackDate instanceof Date && !Number.isNaN(fallbackDate.getTime()) ? fallbackDate : new Date();
-  return ref.getHours() * 60 + ref.getMinutes();
+  return getPktHourMinute(ref).totalMinutes;
 }
 
 export function resolveQrCheckInStatus(
@@ -355,12 +383,12 @@ export function getAttendanceClosedNotice(
 }
 
 /**
- * Computes the morning attendance window state (`05:00 AM – 09:30 AM` local time).
- * Strictly exclusive at `09:30 AM` (totalMinutes === 570 is `closed_cutoff`).
+ * Computes the morning attendance window state (`05:00 AM – 09:30 AM` PKT / `Asia/Karachi`).
+ * Strictly exclusive at `09:30 AM PKT` (totalMinutes === 570 is `closed_cutoff`).
  */
 export function getAttendanceWindowState(now?: Date): AttendanceWindowState {
   const d = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
-  const totalMinutes = d.getHours() * 60 + d.getMinutes();
+  const { totalMinutes } = getPktHourMinute(d);
 
   let phase: AttendanceWindowPhase;
   if (totalMinutes < ATTENDANCE_WINDOW_START_MINUTES) {
@@ -447,8 +475,9 @@ export function formatCheckInTime(markTime?: string | Date): string {
     return markTime.trim();
   }
   const d = markTime instanceof Date && !Number.isNaN(markTime.getTime()) ? markTime : new Date();
-  let hours = d.getHours();
-  const minutes = String(d.getMinutes()).padStart(2, '0');
+  const pkt = getPktHourMinute(d);
+  let hours = pkt.hour;
+  const minutes = String(pkt.minute).padStart(2, '0');
   const suffix = hours >= 12 ? 'PM' : 'AM';
   hours = hours % 12;
   if (hours === 0) hours = 12;

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { toast } from 'sonner';
 import { SaaSTenant, User } from '../types';
 import {
@@ -312,8 +312,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [impersonatedTenantId, setImpersonatedTenantIdState] = useState<string | null>(() =>
     getImpersonatedTenantId()
   );
+  const lastTenantIdRef = useRef<string | null>(user?.tenantId || null);
+
+  useEffect(() => {
+    lastTenantIdRef.current = user?.tenantId || null;
+    if (!user?.id) return;
+    void import('../lib/notifications/fcmPushService')
+      .then(({ registerDevicePushToken }) => registerDevicePushToken(user))
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, user?.role, user?.tenantId]);
 
   const logout = useCallback(() => {
+    const prevTenantId = lastTenantIdRef.current;
+    void import('../lib/notifications/fcmPushService')
+      .then(({ unregisterDevicePushToken }) => unregisterDevicePushToken(prevTenantId))
+      .catch(() => {});
     setUser(null);
     setInMemoryServerJwt(null);
     setSupabaseAccessToken(null);

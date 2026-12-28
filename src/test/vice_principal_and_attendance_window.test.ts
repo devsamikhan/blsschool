@@ -88,9 +88,16 @@ describe('05:00 AM - 09:30 AM Hard Attendance Window, SMS & Single-A4 Report', (
     expect(getAttendanceWindowState(new Date(2026, 11, 23, 9, 30)).phase).toBe('closed_cutoff');
     expect(getAttendanceWindowState(new Date(2026, 11, 23, 11, 0)).isAfterCutoff).toBe(true);
 
-    const notice = getAttendanceClosedNotice(getAttendanceWindowState(new Date(2026, 11, 23, 11, 0)));
+    // Explicit UTC instants locked to Asia/Karachi (PKT = UTC+5)
+    expect(getAttendanceWindowState(new Date('2026-12-22T23:59:00Z')).phase).toBe('before_open'); // 04:59 PKT
+    expect(getAttendanceWindowState(new Date('2026-12-23T00:00:00Z')).isOpen).toBe(true); // 05:00 PKT
+    expect(getAttendanceWindowState(new Date('2026-12-23T04:29:00Z')).isOpen).toBe(true); // 09:29 PKT
+    expect(getAttendanceWindowState(new Date('2026-12-23T04:30:00Z')).phase).toBe('closed_cutoff'); // 09:30 PKT
+
+    const notice = getAttendanceClosedNotice(getAttendanceWindowState(new Date('2026-12-23T06:00:00Z')));
     expect(notice.message).toContain('05:00 AM');
     expect(notice.message).toContain('09:30 AM');
+    expect(notice.message).toContain('Asia/Karachi');
   });
 
   it('blocks QR attendance scan at 11:00 AM with outside_window status', async () => {

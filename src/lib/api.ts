@@ -4990,12 +4990,30 @@ export const getParentNotificationsByStudent = async (studentId: string) => {
 };
 export const createParentNotification = async (
   data: Omit<ParentNotification, 'id'> & { id?: string; targetDate?: string }
-) =>
-  executeLocalWrite<ParentNotification>('parentNotifications', 'POST', {
+) => {
+  const created = await executeLocalWrite<ParentNotification>('parentNotifications', 'POST', {
     ...data,
     isRead: data.isRead ?? false,
     createdAt: data.createdAt || new Date().toISOString(),
   });
+  // Fire-and-forget background FCM push for sleeping/killed Android & Web devices
+  import('@/lib/notifications/fcmPushService')
+    .then(({ dispatchBackgroundPushNotification }) => {
+      dispatchBackgroundPushNotification({
+        tenantId: created.tenantId || getActiveTenantId(),
+        studentId: created.studentId,
+        title: created.title,
+        body: created.message,
+        type: created.type || 'general',
+        urgent: created.type === 'absent' || created.type === 'fee',
+        url: '/parent/dashboard',
+      });
+    })
+    .catch(() => {
+      // Non-critical: in-app Realtime alert is already saved
+    });
+  return created;
+};
 export const markParentNotificationRead = async (id: string) => {
   const activeUser = getActiveAuthUser();
   if (activeUser?.role === 'parent') {

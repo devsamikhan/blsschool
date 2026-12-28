@@ -114,24 +114,31 @@ export function triggerParentPushNotification(payload: ParentPushPayload): void 
 
   if (isPushSupported() && window.Notification.permission === 'granted') {
     const tag = `bls-${payload.type || 'general'}-${Date.now()}`;
-    try {
-      new window.Notification(payload.title, {
-        body: payload.message,
-        tag,
-      });
-    } catch {
-      // Fallback to ServiceWorkerRegistration notification (e.g. Android WebView)
-      if (typeof navigator !== 'undefined' && navigator.serviceWorker?.ready) {
-        navigator.serviceWorker.ready
-          .then((reg) =>
-            reg.showNotification(payload.title, {
-              body: payload.message,
-              tag,
-            })
-          )
-          .catch(() => {
+    const options: NotificationOptions & { vibrate?: number[]; renotify?: boolean } = {
+      body: payload.message,
+      icon: '/android-chrome-192x192.png',
+      badge: '/android-chrome-192x192.png',
+      tag,
+      renotify: true,
+      requireInteraction: isUrgent,
+      vibrate: isUrgent ? [250, 120, 250] : [150, 80, 150],
+      data: { url: '/parent/dashboard' },
+    };
+    if (typeof navigator !== 'undefined' && navigator.serviceWorker?.ready) {
+      navigator.serviceWorker.ready
+        .then((reg) => reg.showNotification(payload.title, options))
+        .catch(() => {
+          try {
+            new window.Notification(payload.title, options);
+          } catch {
             // Fallback toast already shown above
-          });
+          }
+        });
+    } else {
+      try {
+        new window.Notification(payload.title, options);
+      } catch {
+        // Fallback toast already shown above
       }
     }
   }
