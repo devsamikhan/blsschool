@@ -157,6 +157,7 @@ describe('Duplicate Admission Guard', () => {
         fatherName: 'Mughees Ahman Khan',
         classId: 'cls-prep-a',
         phone: '+923056489712',
+        bFormNumber: '38301-7777777-7',
         admissionFee: 4000,
         monthlyFee: 2500,
         annualCharges: 3000,

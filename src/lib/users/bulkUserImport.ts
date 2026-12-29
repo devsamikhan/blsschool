@@ -21,6 +21,8 @@ import {
   arePersonNamesPhoneticallyMatching,
   findDuplicateStudentMatches,
   formatDuplicateReasonLabel,
+  formatPakistaniBForm,
+  isValidPakistaniBForm,
 } from '@/lib/studentIdentity';
 
 export type BulkImportTemplateMode = 'student' | 'staff';
@@ -721,9 +723,18 @@ export function validateBulkUserRows({
 
     const resolvedFatherCnic =
       row.fatherCnic.trim() || (resolvedRole === 'student' ? row.cnic.trim() : '');
-    const resolvedBForm =
+    const rawResolvedBForm =
       (row.bFormNumber || '').trim() ||
       (resolvedRole === 'student' && !row.fatherCnic.trim() ? row.cnic.trim() : '');
+    const resolvedBForm = isValidPakistaniBForm(rawResolvedBForm)
+      ? formatPakistaniBForm(rawResolvedBForm)
+      : rawResolvedBForm;
+
+    if (resolvedRole === 'student' && !isValidPakistaniBForm(resolvedBForm)) {
+      errors.push(
+        'NADRA B-Form Number (13 digits, e.g. 38301-1234567-1) is required for student admission.'
+      );
+    }
 
     // Duplicate student detection (B-Form hard block + fuzzy name/father/class/phone warnings)
     if (resolvedRole === 'student' && name) {

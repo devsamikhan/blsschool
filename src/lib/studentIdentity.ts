@@ -15,6 +15,25 @@ export const ROLE_ID_PREFIXES: Record<UserRole, string> = {
 };
 
 /**
+ * Normalizes a Pakistani NADRA B-Form / CNIC number into standard `XXXXX-XXXXXXX-X` format.
+ * Leaves non-13-digit inputs trimmed so validators can reject them explicitly.
+ */
+export function formatPakistaniBForm(raw?: string | null): string {
+  const clean = String(raw || '').trim();
+  const digits = clean.replace(/\D/g, '');
+  if (digits.length !== 13) return clean;
+  return `${digits.slice(0, 5)}-${digits.slice(5, 12)}-${digits.slice(12, 13)}`;
+}
+
+/**
+ * Returns true strictly when the given NADRA B-Form / CNIC contains exactly 13 digits.
+ */
+export function isValidPakistaniBForm(raw?: string | null): boolean {
+  const digits = String(raw || '').replace(/\D/g, '');
+  return digits.length === 13;
+}
+
+/**
  * Normalizes a login identifier for case- and separator-insensitive matching.
  * - Emails (containing `@`): trimmed and lowercased.
  * - IDs / RegNos (e.g. `bls 27 0144`, `bls-27-0144`, `BLS270144`): strips all

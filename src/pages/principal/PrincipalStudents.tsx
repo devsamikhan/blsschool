@@ -34,6 +34,10 @@ import {
   downloadA4ReportViaPythonOrPrint,
   resolveCurrentPrintActor,
 } from '@/lib/pdf/pythonPrintClient';
+import {
+  buildRosterCsvFilename,
+  downloadRosterCsv,
+} from '@/lib/users/rosterCsvExport';
 
 interface StudentTableRow {
   id: string;
@@ -999,6 +1003,23 @@ export function PrincipalStudents() {
           searchPlaceholder="Search students by name, RegNo, school ID, guardian, CNIC, or +923 phone..."
           searchKeys={['name', 'regNo', 'schoolId', 'guardianName', 'className', 'guardianPhone', 'phone', 'whatsappPhone', 'fatherCnic', 'bFormNumber']}
           exportFilename="principal_students_registry"
+          onExportCSV={(rows) => {
+            const exportedStudents = rows.map((r) => r.rawStudent);
+            const targetClass =
+              filterClass !== 'all'
+                ? classes.find((c) => c.id === filterClass) || null
+                : null;
+            const filename = buildRosterCsvFilename('bls_principal_student_roster', targetClass);
+            if (
+              downloadRosterCsv(exportedStudents, filename, {
+                classes,
+                allUsers,
+                mode: 'student',
+              })
+            ) {
+              toast.success(`Exported ${exportedStudents.length} student record(s) to CSV.`);
+            }
+          }}
           pageSize={10}
           filters={[
             {

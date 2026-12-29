@@ -30,6 +30,7 @@ interface DataTableProps<T> {
     options: { label: string; value: string }[];
   }[];
   exportFilename?: string;
+  onExportCSV?: (rows: T[]) => void;
   pageSize?: number;
   onRowClick?: (row: T) => void;
   actionButton?: React.ReactNode;
@@ -46,6 +47,7 @@ export function DataTable<T extends object>({
   searchKeys = [],
   filters = [],
   exportFilename = 'records_export',
+  onExportCSV,
   pageSize = 10,
   onRowClick,
   actionButton,
@@ -160,6 +162,10 @@ export function DataTable<T extends object>({
   const handleExportCSV = () => {
     if (sortedData.length === 0) {
       toast.error('No records to export');
+      return;
+    }
+    if (onExportCSV) {
+      onExportCSV(sortedData);
       return;
     }
     const headers = columns.map((c) => escapeCsvCell(String(c.header))).join(',');

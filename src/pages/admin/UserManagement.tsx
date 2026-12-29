@@ -28,7 +28,10 @@ import {
   openWhatsApp,
 } from '@/lib/whatsapp';
 import { MIN_PASSWORD_LENGTH, validatePasswordStrength } from '@/lib/security/credentialCrypto';
-import { escapeCsvCell } from '@/lib/rustReports';
+import {
+  buildRosterCsvFilename,
+  downloadRosterCsv,
+} from '@/lib/users/rosterCsvExport';
 import { EVENTS, useEventListener, useResourceDelta, applyDeltaToList, type ResourceDeltaPayload } from '@/lib/events';
 import { reactiveStore } from '@/lib/reactiveStore';
 import { useActivation } from '@/contexts/ActivationContext';
@@ -878,39 +881,35 @@ export function UserManagement() {
     }
   };
 
-  const exportUsersToCsv = (chosen: User[], filenamePrefix: string) => {
+  const exportUsersToCsv = (
+    chosen: User[],
+    filenamePrefix: string,
+    opts?: { mode?: 'student' | 'directory'; targetClass?: Class | null }
+  ) => {
     if (chosen.length === 0) {
       toast.info('No matching user records to export.');
       return;
     }
-    const headers = ['School ID', 'Reg No', 'Name', 'Role', 'Call Phone', 'WhatsApp', 'Email', 'Status'];
-    const rows = chosen.map((u) =>
-      [
-        u.schoolId,
-        u.regNo || '',
-        u.name,
-        u.role,
-        formatPkPhone(u.phone),
-        formatPkPhone(u.whatsappPhone || u.phone),
-        u.email || '',
-        u.isArchived ? 'archived' : u.status,
-      ]
-        .map((v) => escapeCsvCell(String(v ?? '')))
-        .join(',')
-    );
-    const blob = new Blob([[headers.map(escapeCsvCell).join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${filenamePrefix}_${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 5000);
-    toast.success(`Exported ${chosen.length} user(s) to CSV.`);
+    const filename = buildRosterCsvFilename(filenamePrefix, opts?.targetClass);
+    const ok = downloadRosterCsv(chosen, filename, {
+      classes,
+      allUsers: users,
+      mode: opts?.mode,
+    });
+    if (ok) {
+      const label = opts?.targetClass
+        ? `${opts.targetClass.name}${opts.targetClass.section ? ` (${opts.targetClass.section})` : ''} roster`
+        : 'record(s)';
+      toast.success(`Exported ${chosen.length} ${label} to CSV.`);
+    }
   };
 
   const handleBulkExportCsv = (userIds: string[]) => {
     const chosen = users.filter((u) => userIds.includes(u.id));
-    exportUsersToCsv(chosen, 'bls_selected_users');
+    const allStudents = chosen.length > 0 && chosen.every((u) => u.role === 'student');
+    exportUsersToCsv(chosen, allStudents ? 'bls_selected_students' : 'bls_selected_users', {
+      mode: allStudents ? 'student' : 'directory',
+    });
   };
 
   const handleSoftArchiveSingle = async (targetUser: User) => {
@@ -2062,7 +2061,7 @@ export function UserManagement() {
 
   const handleExportFilteredCsv = () => {
     const filenameByTab: Record<ViewTab, string> = {
-      by_class: 'bls_filtered_students',
+      by_class: 'bls_student_roster_all_classes',
       all: 'bls_filtered_users',
       teachers: 'bls_filtered_teachers',
       staff: 'bls_filtered_staff',
@@ -2070,7 +2069,16 @@ export function UserManagement() {
       archived: 'bls_filtered_archived',
       approvals: 'bls_approvals',
     };
-    exportUsersToCsv(tabFilteredUsers, filenameByTab[activeTab]);
+    const activeSingleClass =
+      activeTab === 'by_class' &&
+      directoryFilters.classFilter !== 'all' &&
+      directoryFilters.classFilter !== 'unassigned'
+        ? classes.find((c) => c.id === directoryFilters.classFilter) || null
+        : null;
+    exportUsersToCsv(tabFilteredUsers, filenameByTab[activeTab], {
+      mode: activeTab === 'by_class' ? 'student' : 'directory',
+      targetClass: activeSingleClass,
+    });
   };
 
   const renderDirectoryEmptyState = (title: string, icon = Users) => (

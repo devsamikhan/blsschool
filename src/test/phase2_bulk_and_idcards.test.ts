@@ -146,16 +146,16 @@ describe('Phase 2: Bulk User Import, Smart Directory Filters & A4 ID Cards', () 
       ];
 
       const csv = [
-        'name,role,class,phone,whatsapp,father_name,email,reg_no',
-        'Valid Student,student,5 (A),03001234567,,Haji Khan,valid.stu@blsschool.edu.pk,BLS-21-0002',
-        'Admin Attempt,admin,Class 5,03001234568,,,admin2@blsschool.edu.pk,',
-        'SuperAdmin Attempt,superadmin,,03001234569,,,sup2@blsschool.edu.pk,',
-        ',student,Class 5,03001234570,,,,',
-        'Dup Reg Student,student,Class 5,03001234571,,,dup1@blsschool.edu.pk,BLS-21-0001',
-        'Dup Email Student,student,Class 5,03001234572,,,EXISTING@blsschool.edu.pk,BLS-21-0003',
-        'Dup In Csv One,student,Class 5,03001234573,03001234573,Father X,same@blsschool.edu.pk,BLS-21-0099',
-        'Dup In Csv Two,student,Class 5,03001234574,03001234574,Father Y,same@blsschool.edu.pk,BLS-21-0099',
-        'Warning Student,student,Class 99,12345,,,,',
+        'name,role,class,phone,whatsapp,father_name,email,reg_no,b_form',
+        'Valid Student,student,5 (A),03001234567,,Haji Khan,valid.stu@blsschool.edu.pk,BLS-21-0002,38301-1234567-1',
+        'Admin Attempt,admin,Class 5,03001234568,,,admin2@blsschool.edu.pk,,',
+        'SuperAdmin Attempt,superadmin,,03001234569,,,sup2@blsschool.edu.pk,,',
+        ',student,Class 5,03001234570,,,,,',
+        'Dup Reg Student,student,Class 5,03001234571,,,dup1@blsschool.edu.pk,BLS-21-0001,38301-1234567-2',
+        'Dup Email Student,student,Class 5,03001234572,,,EXISTING@blsschool.edu.pk,BLS-21-0003,38301-1234567-3',
+        'Dup In Csv One,student,Class 5,03001234573,03001234573,Father X,same@blsschool.edu.pk,BLS-21-0099,38301-1234567-4',
+        'Dup In Csv Two,student,Class 5,03001234574,03001234574,Father Y,same@blsschool.edu.pk,BLS-21-0099,38301-1234567-5',
+        'Warning Student,student,Class 99,12345,,,,,38301-1234567-6',
       ].join('\n');
 
       const parsed = parseUsersCsvText(csv);
@@ -203,10 +203,10 @@ describe('Phase 2: Bulk User Import, Smart Directory Filters & A4 ID Cards', () 
 
     it('executes sequential bulk user import and logs campus activity', async () => {
       const csv = [
-        'name,role,class,phone,father_name',
-        'Bilal Ahmed,student,Class 5 (A),03001112223,Tariq Ahmed',
-        'Hina Fatima,teacher,Class 4 (B),03339998887,',
-        'Bad Admin,admin,Class 5 (A),03004445556,',
+        'name,role,class,phone,father_name,b_form',
+        'Bilal Ahmed,student,Class 5 (A),03001112223,Tariq Ahmed,38301-2222333-4',
+        'Hina Fatima,teacher,Class 4 (B),03339998887,,',
+        'Bad Admin,admin,Class 5 (A),03004445556,,',
       ].join('\n');
 
       const parsed = parseUsersCsvText(csv);

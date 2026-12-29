@@ -34,6 +34,8 @@ import {
   findDuplicateStudentMatches,
   formatCanonicalStudentRegNo,
   formatDuplicateAdmissionError,
+  formatPakistaniBForm,
+  isValidPakistaniBForm,
 } from '@/lib/studentIdentity';
 
 export { ROLE_ID_PREFIXES };
@@ -983,6 +985,14 @@ export const admitStudentWithInitialFees = async (
     throw new Error('Class selection is required for student admission.');
   }
 
+  // Mandatory NADRA B-Form Number (13 digits) for every new student admission
+  if (!isValidPakistaniBForm(input.bFormNumber)) {
+    throw new Error(
+      'NADRA B-Form Number (13 digits, e.g. 38301-1234567-1) is required for student admission.'
+    );
+  }
+  const normalizedBForm = formatPakistaniBForm(input.bFormNumber);
+
   const userIndex = buildUserIdentifierIndex(existingUsers, activeTenantId);
   const targetClass = allClasses.find((c) => c.id === targetClassId);
   if (allClasses.length > 0 && !targetClass) {
@@ -1176,7 +1186,7 @@ export const admitStudentWithInitialFees = async (
       regNo: assignedRegNo,
       parentAccessPassword: studentParentAccessPassword,
       fatherName: input.fatherName.trim(),
-      bFormNumber: input.bFormNumber?.trim() || '',
+      bFormNumber: normalizedBForm,
       fatherCnic: input.fatherCnic?.trim() || '',
       previousSchoolName: input.previousSchoolName?.trim() || '',
       admissionDate: admissionDateIso,

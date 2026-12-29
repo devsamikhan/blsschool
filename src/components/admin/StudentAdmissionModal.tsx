@@ -487,7 +487,7 @@ export function StudentAdmissionModal({
       : '';
   const bFormDigits = bFormNumber.replace(/\D/g, '');
   const fatherCnicDigits = fatherCnic.replace(/\D/g, '');
-  const isBFormValid = bFormDigits.length === 0 || bFormDigits.length === 13;
+  const isBFormValid = bFormDigits.length === 13;
   const isFatherCnicValid = fatherCnicDigits.length === 0 || fatherCnicDigits.length === 13;
   const pinValidation = useMemo(
     () => (pin.trim() ? validatePasswordStrength(pin.trim(), 'pin') : { valid: true }),
@@ -528,7 +528,7 @@ export function StudentAdmissionModal({
     if (hasStrongDuplicate && !confirmNotDuplicate) {
       return 'Possible duplicate student found. Please verify and tick the confirmation box to proceed.';
     }
-    if (!isBFormValid) return 'Student B-Form / NADRA ID must be exactly 13 digits when provided.';
+    if (!isBFormValid) return 'Student B-Form / NADRA ID (13 digits, e.g. 38301-1234567-1) is required for admission.';
     if (!isFatherCnicValid) return 'Father CNIC must be exactly 13 digits when provided.';
     if (!isMonthlyValid) return 'Monthly tuition fee must be greater than Rs. 0.';
     return '';
@@ -2085,15 +2085,26 @@ Welcome to the BLS School Community!`;
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Student B-Form / NADRA ID #
+                    Student B-Form / NADRA ID # <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="text"
+                    required
                     value={bFormNumber}
                     onChange={(e) => setBFormNumber(formatCnicDigits(e.target.value))}
                     placeholder="XXXXX-XXXXXXX-X"
-                    className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
+                    className={cn(
+                      'w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border px-3 text-base sm:text-xs font-mono text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500',
+                      !isBFormValid
+                        ? 'border-rose-300 dark:border-rose-700'
+                        : 'border-slate-200 dark:border-slate-700'
+                    )}
                   />
+                  {!isBFormValid && (
+                    <p className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                      Required — enter exact 13 digits (e.g. 38301-1234567-1).
+                    </p>
+                  )}
                 </div>
 
                 <div>

@@ -558,11 +558,11 @@ describe('CEO Backend Hardening: Roles, RBAC, Lifecycle & Performance', () => {
 
     it('blocks unauthorized actorRoles and blocks principal from importing principal/accountant/admin/superadmin', async () => {
       const csv = [
-        'name,role,class,phone,father_name',
-        'Valid Student,student,Class 5 (A),03001112233,Father One',
-        'New Accountant,accountant,,03001112234,',
-        'New Principal,principal,,03001112235,',
-        'Rogue Admin,admin,,03001112236,',
+        'name,role,class,phone,father_name,b_form',
+        'Valid Student,student,Class 5 (A),03001112233,Father One,38301-1111111-1',
+        'New Accountant,accountant,,03001112234,,',
+        'New Principal,principal,,03001112235,,',
+        'Rogue Admin,admin,,03001112236,,',
       ].join('\n');
 
       const parsed = parseUsersCsvText(csv);
@@ -622,10 +622,10 @@ describe('CEO Backend Hardening: Roles, RBAC, Lifecycle & Performance', () => {
     });
 
     it('imports 100 students in under 2000ms with unique IDs, RegNos, and salted PBKDF2 hashes', async () => {
-      const lines = ['name,role,class,phone,father_name'];
+      const lines = ['name,role,class,phone,father_name,b_form'];
       for (let i = 1; i <= 100; i += 1) {
         const phoneSuffix = String(1000000 + i).slice(-7);
-        lines.push(`Student ${i},student,Class 5 (A),0300${phoneSuffix},Father ${i}`);
+        lines.push(`Student ${i},student,Class 5 (A),0300${phoneSuffix},Father ${i},38301-${phoneSuffix}-1`);
       }
       const parsed = parseUsersCsvText(lines.join('\n'));
       const validated = validateBulkUserRows({
@@ -680,6 +680,7 @@ describe('CEO Backend Hardening: Roles, RBAC, Lifecycle & Performance', () => {
         fatherName: 'Tariq Khan',
         classId: 'cls-5a',
         phone: '03009876543',
+        bFormNumber: '38301-9988776-5',
         admissionFee: 2000,
         monthlyFee: 3000,
         annualCharges: 1000,
