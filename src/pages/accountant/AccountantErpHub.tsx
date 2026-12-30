@@ -13,6 +13,7 @@ import {
   Landmark,
   Package,
   PieChart,
+  Plus,
   RefreshCw,
   TrendingDown,
   TrendingUp,
@@ -232,6 +233,7 @@ export function AccountantErpHub() {
   );
   const [searchParams, setSearchParams] = useSearchParams();
   const [isSyncingOps, setIsSyncingOps] = useState(false);
+  const [quickOpenAction, setQuickOpenAction] = useState<'expense' | 'income' | null>(null);
   const [opFees, setOpFees] = useState<FeeRecord[]>([]);
   const [opExpenses, setOpExpenses] = useState<Expense[]>([]);
   const [reconLoadFailed, setReconLoadFailed] = useState(false);
@@ -305,6 +307,11 @@ export function AccountantErpHub() {
   };
 
   const handleTabChange = (tab: HubTabKey) => navigateToSection(tab);
+
+  const handleQuickAction = (action: 'expense' | 'income') => {
+    setQuickOpenAction(action);
+    navigateToSection('cash_bank_ap', 'income_expense');
+  };
 
   const handleSubTabChange = (sub: string) => {
     const next = new URLSearchParams(searchParams);
@@ -622,6 +629,27 @@ export function AccountantErpHub() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {!isInventoryTab && (
+              <>
+                <Button
+                  size="sm"
+                  onClick={() => handleQuickAction('expense')}
+                  className="min-h-[44px] sm:min-h-[38px] px-3.5 text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white"
+                >
+                  <Plus className="h-3.5 w-3.5 mr-1" />
+                  Expense
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => handleQuickAction('income')}
+                  className="min-h-[44px] sm:min-h-[38px] px-3.5 text-xs font-semibold border-emerald-300 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-800 dark:text-emerald-300 dark:hover:bg-emerald-950/40"
+                >
+                  <Plus className="h-3.5 w-3.5 mr-1" />
+                  Income
+                </Button>
+              </>
+            )}
             {!isInventoryTab && glReconStats.unpostedTotal === 0 && (
               <Button
                 variant="outline"
@@ -647,30 +675,50 @@ export function AccountantErpHub() {
           </div>
         </div>
 
-        {/* Period Quick Presets (Financial tabs only) */}
+        {/* Period Quick Presets & Pre-Launch Filter (Financial tabs only) */}
         {!isInventoryTab && (
-          <div className="flex flex-nowrap items-center gap-1.5 pt-2.5 border-t border-slate-100 dark:border-slate-800/80 overflow-x-auto overscroll-x-contain no-scrollbar">
-            {PERIOD_PRESETS.map((preset) => {
-              const isSelected = activePreset === preset.key;
-              return (
-                <button
-                  key={preset.key}
-                  type="button"
-                  onClick={() => {
-                    const next = getPresetRange(preset.key, launchConfig.launchStartDate);
-                    setDateRange(next.fromDate, next.toDate);
-                  }}
-                  className={cn(
-                    'px-3 min-h-[44px] sm:min-h-[34px] rounded-lg text-xs font-semibold whitespace-nowrap transition-colors shrink-0 touch-manipulation',
-                    isSelected
-                      ? 'bg-slate-900 text-white dark:bg-emerald-600 dark:text-white'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                  )}
-                >
-                  {preset.label}
-                </button>
-              );
-            })}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800/80">
+            <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto overscroll-x-contain no-scrollbar">
+              {PERIOD_PRESETS.map((preset) => {
+                const isSelected = activePreset === preset.key;
+                return (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    onClick={() => {
+                      const next = getPresetRange(preset.key, launchConfig.launchStartDate);
+                      setDateRange(next.fromDate, next.toDate);
+                    }}
+                    className={cn(
+                      'px-3 min-h-[44px] sm:min-h-[34px] rounded-lg text-xs font-semibold whitespace-nowrap transition-colors shrink-0 touch-manipulation',
+                      isSelected
+                        ? 'bg-slate-900 text-white dark:bg-emerald-600 dark:text-white'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    )}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+            {erp.preLaunchCount > 0 && (
+              <button
+                type="button"
+                onClick={() => erp.setShowPreLaunch(!erp.showPreLaunch)}
+                className={cn(
+                  'inline-flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[34px] rounded-lg text-xs font-semibold border transition-colors shrink-0 whitespace-nowrap',
+                  erp.showPreLaunch
+                    ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                )}
+                title={`Entries dated before ${erp.launchStartDate}`}
+              >
+                <Calendar className="h-3.5 w-3.5 shrink-0" />
+                {erp.showPreLaunch
+                  ? `All Dates (${erp.preLaunchCount} pre-launch)`
+                  : `2027+ Only (${erp.preLaunchCount} hidden)`}
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -776,8 +824,8 @@ export function AccountantErpHub() {
         </div>
       )}
 
-      {/* Balanced Responsive KPI Grid (2 cols phone -> 3+2 cols tablet/laptop -> 5 cols desktop) */}
-      {!isInventoryTab && (
+      {/* Balanced Responsive KPI Grid — Summary tab only to keep operational tabs clean & uncluttered */}
+      {activeTab === 'overview' && (
         isLoading ? (
           <div className="grid grid-cols-2 sm:grid-cols-6 xl:grid-cols-5 gap-2.5 sm:gap-3 print:hidden">
             {[1, 2, 3, 4, 5].map((i) => (
@@ -920,6 +968,11 @@ export function AccountantErpHub() {
             currency={currency}
             activeSubTab={cashBankSubTab}
             onSubTabChange={(sub) => handleSubTabChange(sub)}
+            autoOpenAction={quickOpenAction}
+            onAutoOpenHandled={() => setQuickOpenAction(null)}
+            launchStartDate={erp.launchStartDate}
+            showPreLaunch={erp.showPreLaunch}
+            onEnablePreLaunch={() => erp.setShowPreLaunch(true)}
           />
         )}
         {activeTab === 'payroll_assets_periods' && (

@@ -11,6 +11,7 @@ import { toast } from 'sonner';
 import { ProfileSettings } from '../shared/ProfileSettings';
 import { FinanceLaunchSettingsCard } from '../../components/admin/FinanceLaunchSettingsCard';
 import { purgeAndBootstrapRootAdminOnly } from '../../lib/dummyDataSeeder';
+import { resetTenantDataKeepUsers } from '../../lib/maintenance/resetDataKeepUsers';
 import { ALL_SYNCED_RESOURCES, getSupabaseSyncStatus, pushMutationToSupabase } from '../../lib/supabase/supabaseSync';
 import { isSupabaseConfigured } from '../../lib/supabase/client';
 import { reactiveStore } from '../../lib/reactiveStore';
@@ -810,6 +811,12 @@ export function AdminSettings() {
   const [isPurgeModalOpen, setIsPurgeModalOpen] = useState(false);
   const [isPurging, setIsPurging] = useState(false);
   const [purgeConfirm, setPurgeConfirm] = useState('');
+  const [isKeepUsersResetOpen, setIsKeepUsersResetOpen] = useState(false);
+  const [isResettingKeepUsers, setIsResettingKeepUsers] = useState(false);
+  const [keepUsersResetConfirm, setKeepUsersResetConfirm] = useState('');
+  const [resetIncludeAccounting, setResetIncludeAccounting] = useState(true);
+  const [resetIncludeOperations, setResetIncludeOperations] = useState(true);
+  const [resetIncludeFeeRecords, setResetIncludeFeeRecords] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [pendingBackup, setPendingBackup] = useState<PendingBackupSummary | null>(null);
   const [isRestoring, setIsRestoring] = useState(false);
@@ -1145,6 +1152,40 @@ export function AdminSettings() {
       toast.error(err instanceof Error ? err.message : 'Failed to purge data');
     } finally {
       setIsPurging(false);
+    }
+  };
+
+  const isKeepUsersResetConfirmed =
+    keepUsersResetConfirm.trim().toUpperCase() === 'RESET' &&
+    (resetIncludeAccounting || resetIncludeOperations || resetIncludeFeeRecords);
+
+  const handleResetKeepUsers = async () => {
+    if (!isKeepUsersResetConfirmed) {
+      toast.error('Select at least one data group and type "RESET" to confirm.');
+      return;
+    }
+
+    setIsResettingKeepUsers(true);
+    try {
+      const targetTenantId = activeTenant?.id || activeTenantId;
+      const result = await resetTenantDataKeepUsers({
+        tenantId: targetTenantId,
+        actorId: user?.schoolId || user?.id || 'ADM001',
+        actorRole: user?.role,
+        includeAccounting: resetIncludeAccounting,
+        includeOperations: resetIncludeOperations,
+        includeFeeRecords: resetIncludeFeeRecords,
+      });
+      toast.success(
+        `Cleared ${result.totalDeleted.toLocaleString()} record(s). All Users, Logins, Classes & Settings were kept safe!`
+      );
+      setKeepUsersResetConfirm('');
+      setIsKeepUsersResetOpen(false);
+      setTimeout(() => window.location.reload(), 1200);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to reset campus data.');
+    } finally {
+      setIsResettingKeepUsers(false);
     }
   };
 
@@ -1609,6 +1650,38 @@ export function AdminSettings() {
               </div>
             </div>
 
+            {/* Clean Launch Data Reset (Keep All Users Safe) */}
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-amber-200 dark:border-amber-900/60 p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0">
+              <div className="flex items-start sm:items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                  <RotateCcw className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold text-amber-800 dark:text-amber-300">
+                    Clear Data (Keep Users)
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Removes Accounting/ERP &amp; dummy records. Keeps <span className="font-semibold text-emerald-700 dark:text-emerald-400">all Users, Logins, Classes &amp; Settings</span> safe.
+                  </p>
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setResetIncludeAccounting(true);
+                  setResetIncludeOperations(true);
+                  setResetIncludeFeeRecords(false);
+                  setKeepUsersResetConfirm('');
+                  setIsKeepUsersResetOpen(true);
+                }}
+                className="min-h-[44px] px-5 rounded-xl border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200 hover:bg-amber-50 dark:hover:bg-amber-950/40 font-semibold text-xs flex items-center justify-center gap-1.5 shrink-0 w-full sm:w-auto"
+              >
+                <RotateCcw className="h-4 w-4 shrink-0" />
+                <span>Clear Data (Keep Users)</span>
+              </Button>
+            </div>
+
             {/* Danger Zone: Factory Reset */}
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-rose-200 dark:border-rose-900/60 p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0">
               <div className="flex items-start sm:items-center gap-3 min-w-0">
@@ -1718,6 +1791,141 @@ export function AdminSettings() {
             </div>
           </div>
         )}
+      </AppModal>
+
+      {/* Clear Data (Keep Users) Confirmation Modal */}
+      <AppModal
+        isOpen={isKeepUsersResetOpen}
+        onClose={() => !isResettingKeepUsers && setIsKeepUsersResetOpen(false)}
+        title="Clear Data (Keep All Users)"
+        maxWidth="md"
+      >
+        <div className="space-y-4">
+          <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-1.5 text-xs text-emerald-900 dark:text-emerald-200">
+            <p className="font-bold flex items-center gap-1.5">
+              <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              Always Kept Safe (Never Deleted)
+            </p>
+            <div className="flex flex-wrap gap-1.5 pt-0.5">
+              {['All Users & Logins', 'Students & Staff', 'Classes', 'School Settings', 'Chart of Accounts', 'Audit Logs'].map((item) => (
+                <span
+                  key={item}
+                  className="px-2 py-0.5 rounded-md bg-white/80 dark:bg-emerald-900/50 border border-emerald-200/80 dark:border-emerald-700 text-[11px] font-medium"
+                >
+                  {item}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-2.5 text-xs">
+            <p className="font-semibold text-slate-700 dark:text-slate-300">
+              Select data to remove:
+            </p>
+            <label className="flex items-start gap-2.5 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50">
+              <input
+                type="checkbox"
+                checked={resetIncludeAccounting}
+                onChange={(e) => setResetIncludeAccounting(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+              />
+              <span className="min-w-0">
+                <span className="font-semibold text-slate-900 dark:text-white block">
+                  Accounting &amp; ERP Data
+                </span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Journal entries, expenses, income, payments, vendors, bills, bank transactions, payroll, assets, budgets &amp; daily closings. Resets bank opening balances to Rs 0.
+                </span>
+              </span>
+            </label>
+
+            <label className="flex items-start gap-2.5 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50">
+              <input
+                type="checkbox"
+                checked={resetIncludeOperations}
+                onChange={(e) => setResetIncludeOperations(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+              />
+              <span className="min-w-0">
+                <span className="font-semibold text-slate-900 dark:text-white block">
+                  School Activity &amp; Operations
+                </span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Attendance, homework, submissions, exam results, announcements, news, notifications, admissions &amp; inventory.
+                </span>
+              </span>
+            </label>
+
+            <label className="flex items-start gap-2.5 p-2.5 rounded-xl border border-rose-200 dark:border-rose-900/70 bg-rose-50/40 dark:bg-rose-950/20 cursor-pointer hover:bg-rose-50 dark:hover:bg-rose-950/35">
+              <input
+                type="checkbox"
+                checked={resetIncludeFeeRecords}
+                onChange={(e) => setResetIncludeFeeRecords(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-rose-300 text-rose-600 focus:ring-rose-500"
+              />
+              <span className="min-w-0">
+                <span className="font-semibold text-rose-800 dark:text-rose-300 block">
+                  Student Fee Challans (fee_records) — Optional
+                </span>
+                <span className="text-[11px] text-rose-700/80 dark:text-rose-400/90">
+                  Leave unchecked to keep January 2027 student fee challans safe. Check only if you want to erase all fee records too.
+                </span>
+              </span>
+            </label>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+            <span className="text-[11px] text-slate-600 dark:text-slate-300">
+              Recommended: save a JSON backup first.
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleExportBackup}
+              className="min-h-[34px] text-xs font-semibold shrink-0"
+            >
+              <Download className="h-3.5 w-3.5 mr-1" />
+              Backup
+            </Button>
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="keep-users-reset-confirm" className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+              Type <span className="font-mono font-bold text-amber-700 dark:text-amber-400">RESET</span> to confirm
+            </label>
+            <input
+              id="keep-users-reset-confirm"
+              type="text"
+              value={keepUsersResetConfirm}
+              onChange={(e) => setKeepUsersResetConfirm(e.target.value)}
+              placeholder="RESET"
+              autoComplete="off"
+              className="w-full min-h-[42px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+            />
+          </div>
+
+          <div className="flex flex-wrap justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isResettingKeepUsers}
+              onClick={() => setIsKeepUsersResetOpen(false)}
+              className="min-h-[44px] px-4 rounded-xl text-xs font-semibold"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              onClick={() => void handleResetKeepUsers()}
+              disabled={isResettingKeepUsers || !isKeepUsersResetConfirmed}
+              className="min-h-[44px] px-5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-1.5 disabled:opacity-50"
+            >
+              <RotateCcw className="h-4 w-4 shrink-0" />
+              {isResettingKeepUsers ? 'Clearing...' : 'Clear Selected Data'}
+            </Button>
+          </div>
+        </div>
       </AppModal>
 
       {/* Factory Reset Confirmation Modal */}

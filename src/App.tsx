@@ -262,6 +262,7 @@ function AppContent() {
           <Route path="bulk" element={<AdminBulkOps />} />
           <Route path="student-cards" element={<RequireModule module="pro_print"><StudentCardsPage /></RequireModule>} />
           <Route path="qr-attendance" element={<RequireModule module="attendance"><AdminQrAttendance /></RequireModule>} />
+          <Route path="fees" element={<RequireModule module="fees"><AccountantFees /></RequireModule>} />
           <Route
             path="inventory"
             element={

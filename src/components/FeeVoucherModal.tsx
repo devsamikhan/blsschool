@@ -1,14 +1,21 @@
 import { useState, useMemo, useContext, useEffect } from 'react';
-import { FeeRecord, User } from '@/types';
+import { Class, FeeRecord, User } from '@/types';
 import { Button } from './ui/button';
 import { AlertTriangle, FileDown, FileText, MessageCircle, MessageSquareText, Printer, Receipt, Share2, X } from 'lucide-react';
 import {
   calculateStudentAdvanceWallet,
   convertNumberToWords,
+  getStudentPreviousDuesInvoices,
   isAdvanceFeeRecord,
   isFeeOverdue,
   resolveReceivedAmount,
+  roundMoney,
 } from '@/lib/financeEngine';
+import {
+  getFinanceLaunchConfig,
+  isFeeRecordOnOrAfterLaunch,
+} from '@/lib/finance/launchConfig';
+import { getFeeRecordsByStudent } from '@/lib/api';
 import { reactiveStore } from '@/lib/reactiveStore';
 import { cn } from '@/lib/utils';
 import { AppModal } from './common/AppModal';
@@ -29,6 +36,8 @@ import {
   extractLastFivePayments,
   formatChallanPaymentMethodBadge,
   formatPdfShareFeedback,
+  formatShortMonthYear,
+  formatUnpaidMonthsSummary,
   getChallanStatusNote,
   resolveChallanBankInfo,
   resolveChallanSchoolLogoUrl,
@@ -56,6 +65,8 @@ interface FeeVoucherModalProps {
   onClose: () => void;
   fee: FeeRecord | null;
   student?: User | null;
+  /** Optional preloaded fee records for the student (skips background lookup when supplied). */
+  studentFees?: FeeRecord[];
 }
 
 function escapeHtml(text: string): string {
@@ -67,17 +78,46 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
-export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherModalProps) {
+export function FeeVoucherModal({
+  isOpen,
+  onClose,
+  fee,
+  student,
+  studentFees: studentFeesProp,
+}: FeeVoucherModalProps) {
   const authCtx = useContext(AuthContext);
   const activeTenant = authCtx?.activeTenant || null;
   const [printMode, setPrintMode] = useState<'challan3' | 'a4receipt' | 'thermal'>('challan3');
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [logoLoadFailed, setLogoLoadFailed] = useState(false);
   const [pendingShareChannel, setPendingShareChannel] = useState<'whatsapp' | 'sms' | null>(null);
+  const [fetchedStudentFees, setFetchedStudentFees] = useState<FeeRecord[]>([]);
 
   useEffect(() => {
     setPendingShareChannel(null);
   }, [isOpen, fee?.id, printMode]);
+
+  useEffect(() => {
+    const targetStudentId = fee?.studentId || student?.id;
+    if (!isOpen || !targetStudentId || Array.isArray(studentFeesProp)) {
+      setFetchedStudentFees([]);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const list = await getFeeRecordsByStudent(targetStudentId);
+        if (!cancelled && Array.isArray(list)) {
+          setFetchedStudentFees(list.filter((r) => r && !r.isDeleted));
+        }
+      } catch {
+        // Ignore offline/auth errors in preview modal and rely on reactiveStore records
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, fee?.studentId, student?.id, studentFeesProp]);
 
   const tenantId = activeTenant?.id || undefined;
   const schoolDisplayName = useMemo(
@@ -136,10 +176,25 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
     () => (isOpen ? reactiveStore.getCollection<FeeRecord>('feeRecords', tenantId) : []),
     [isOpen, tenantId]
   );
+  const allClasses = useMemo(
+    () => (isOpen ? reactiveStore.getCollection<Class>('classes', tenantId) : []),
+    [isOpen, tenantId]
+  );
 
   const { resolvedStudent, isOrphanedStudent } = useMemo(
     () => resolveLinkedStudentUser(fee, student, allUsers),
     [fee, student, allUsers]
+  );
+
+  const studentClass = useMemo(
+    () =>
+      allClasses.find((c) => c.id === (fee?.classId || resolvedStudent?.classId)),
+    [allClasses, fee?.classId, resolvedStudent?.classId]
+  );
+
+  const launchConfig = useMemo(
+    () => getFinanceLaunchConfig(activeTenant),
+    [activeTenant]
   );
 
   const printActor = resolveCurrentPrintActor();
@@ -152,9 +207,22 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
   const studentFeeRecords = useMemo(() => {
     if (!fee) return [];
     const targetId = fee.studentId;
-    const fromStore = allFeeRecords.filter((f) => !f.isDeleted && f.studentId === targetId);
-    return fromStore.length > 0 ? fromStore : [fee];
-  }, [fee, allFeeRecords]);
+    const byId = new Map<string, FeeRecord>();
+    const addList = (list: FeeRecord[] | undefined) => {
+      if (!Array.isArray(list)) return;
+      for (const rec of list) {
+        if (!rec || rec.isDeleted || rec.studentId !== targetId) continue;
+        byId.set(rec.id, rec);
+      }
+    };
+    addList(allFeeRecords);
+    addList(fetchedStudentFees);
+    addList(studentFeesProp);
+    if (!byId.has(fee.id)) {
+      byId.set(fee.id, fee);
+    }
+    return Array.from(byId.values());
+  }, [fee, allFeeRecords, fetchedStudentFees, studentFeesProp]);
 
   const lastFivePayments = useMemo(
     () => (fee ? extractLastFivePayments(studentFeeRecords, fee) : []),
@@ -269,9 +337,52 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
     return { tuitionFee, annualCharges, otherCharges, totalPayable, receivedAmount };
   }, [fee, baseDisplayFee, concessionDisplay, appliedLateFine]);
   const issueDateLabel = useMemo(() => new Date().toLocaleDateString('en-GB'), []);
-  const standardLateFine = appliedLateFine > 0 ? appliedLateFine : 300;
+  const classDefaultLateFine = useMemo(() => {
+    const rawFine = studentClass?.defaultLateFine;
+    if (rawFine !== undefined && rawFine !== null && Number.isFinite(Number(rawFine))) {
+      return Math.max(0, Number(rawFine));
+    }
+    return 300;
+  }, [studentClass?.defaultLateFine]);
+  const standardLateFine = appliedLateFine > 0 ? appliedLateFine : classDefaultLateFine;
   const challanStatusLower = (fee?.status || '').toLowerCase();
   const isChallanStatusPaid = challanStatusLower === 'paid';
+  const prevDuesInfo = useMemo(() => {
+    if (!fee) {
+      return {
+        prevArrearsAmount: 0,
+        prevUnpaidMonths: [] as string[],
+        prevUnpaidLabel: '',
+        combinedWithArrears: 0,
+      };
+    }
+    const filtered = studentFeeRecords.filter(
+      (f) => f && !f.isDeleted && isFeeRecordOnOrAfterLaunch(f, launchConfig)
+    );
+    const rows = getStudentPreviousDuesInvoices(filtered, fee.id, fee.month, fee.year);
+    const prevArrearsAmount = roundMoney(rows.reduce((sum, row) => sum + row.balance, 0));
+    const prevUnpaidMonths = rows
+      .map((row) => formatShortMonthYear(row.fee.month, row.fee.year))
+      .filter(Boolean);
+    const prevUnpaidLabel = formatUnpaidMonthsSummary(prevUnpaidMonths);
+    const rawBal =
+      fee.balance ?? Math.max(0, (fee.totalFee || 0) - feeBreakdown.receivedAmount);
+    const currentDue = isChallanStatusPaid ? 0 : Math.max(0, rawBal);
+    const combinedWithArrears =
+      prevArrearsAmount > 0 ? roundMoney(currentDue + prevArrearsAmount) : currentDue;
+    return {
+      prevArrearsAmount,
+      prevUnpaidMonths,
+      prevUnpaidLabel,
+      combinedWithArrears,
+    };
+  }, [
+    fee,
+    studentFeeRecords,
+    launchConfig,
+    feeBreakdown.receivedAmount,
+    isChallanStatusPaid,
+  ]);
   const { signedBalanceInfo, advanceWalletCredit } = useMemo(() => {
     const effectivePaidForVoucher = isChallanStatusPaid
       ? Math.max(feeBreakdown.totalPayable, feeBreakdown.receivedAmount)
@@ -408,9 +519,17 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
         ? { ...fee, balance: 0, status: 'paid' }
         : fee;
       const html2Part = buildBulk3PartChallanHtml(
-        [{ student: studentObj, studentFees: studentFeeRecords, singleFee: normalizedFeeForPrint }],
+        [
+          {
+            student: studentObj,
+            cls: studentClass,
+            studentFees: studentFeeRecords,
+            singleFee: normalizedFeeForPrint,
+          },
+        ],
         {
           monthYear: `${fee.month} ${fee.year}`.trim(),
+          launchConfig,
           lateFine: isChallanStatusPaid ? 0 : standardLateFine,
           schoolName: schoolDisplayName,
           schoolPhone: schoolPhoneFormatted,
@@ -727,6 +846,9 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
       annualCharges: feeBreakdown.annualCharges,
       otherCharges: feeBreakdown.otherCharges,
       annualAndOther: feeBreakdown.annualCharges + feeBreakdown.otherCharges,
+      prevArrearsAmount: prevDuesInfo.prevArrearsAmount,
+      prevUnpaidMonths: prevDuesInfo.prevUnpaidMonths,
+      combinedWithArrears: prevDuesInfo.combinedWithArrears,
       concessionAmount: concessionDisplay,
       concessionType: fee.concessionType || 'Policy',
       lateFine: isChallanStatusPaid ? 0 : appliedLateFine,
@@ -820,6 +942,8 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
           totalFee: feeBreakdown.totalPayable,
           paidAmount: feeBreakdown.receivedAmount,
           advanceCredit: advanceWalletCredit,
+          prevArrearsAmount: prevDuesInfo.prevArrearsAmount,
+          prevUnpaidMonths: prevDuesInfo.prevUnpaidMonths,
           dueDate: fee.dueDate
             ? new Date(fee.dueDate).toLocaleDateString('en-GB', {
                 day: '2-digit',
@@ -1179,6 +1303,15 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
               </div>
             </div>
 
+            {prevDuesInfo.prevArrearsAmount > 0 && (
+              <div className="mb-2 rounded-lg border border-amber-300 border-l-4 border-l-amber-600 bg-amber-50 px-2.5 py-1.5 text-[8.5px] font-semibold leading-snug text-amber-900">
+                Previous Unpaid Fee:{' '}
+                <strong>{prevDuesInfo.prevUnpaidLabel || 'Prior Month(s)'}</strong>{' '}
+                (Rs {prevDuesInfo.prevArrearsAmount.toLocaleString()}) &bull; Total w/ Arrears:{' '}
+                <strong>Rs {prevDuesInfo.combinedWithArrears.toLocaleString()}</strong>
+              </div>
+            )}
+
             <div
               className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-300 border-l-4 mb-2"
               style={{ borderLeftColor: accentColor }}
@@ -1337,6 +1470,15 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
             </p>
           </div>
 
+          {prevDuesInfo.prevArrearsAmount > 0 && (
+            <div className="mb-4 rounded-lg border border-amber-300 border-l-4 border-l-amber-600 bg-amber-50 px-3 py-2 text-[10px] font-semibold leading-snug text-amber-900">
+              Previous Unpaid Fee:{' '}
+              <strong>{prevDuesInfo.prevUnpaidLabel || 'Prior Month(s)'}</strong>{' '}
+              (Rs {prevDuesInfo.prevArrearsAmount.toLocaleString()}) &bull; Total w/ Arrears:{' '}
+              <strong>Rs {prevDuesInfo.combinedWithArrears.toLocaleString()}</strong>
+            </div>
+          )}
+
           {paymentsList.length > 0 && (
             <div className="mb-4 p-2.5 rounded-lg bg-slate-50 border border-slate-200 min-w-0">
               <p className="text-[9px] font-black text-slate-500 uppercase tracking-wider mb-1">
@@ -1461,6 +1603,14 @@ export function FeeVoucherModal({ isOpen, onClose, fee, student }: FeeVoucherMod
           </span>
         </div>
       </div>
+      {prevDuesInfo.prevArrearsAmount > 0 && (
+        <div className="rounded border border-dashed border-amber-500 bg-amber-50 px-2 py-1.5 text-[9.5px] leading-snug text-amber-950 break-words">
+          Previous Unpaid Fee:{' '}
+          <strong>{prevDuesInfo.prevUnpaidLabel || 'Prior Month(s)'}</strong>{' '}
+          (Rs {prevDuesInfo.prevArrearsAmount.toLocaleString()}) &bull; Total w/ Arrears:{' '}
+          <strong>Rs {prevDuesInfo.combinedWithArrears.toLocaleString()}</strong>
+        </div>
+      )}
       {paymentsList.length > 0 && (
         <div className="space-y-1 border-b border-dashed border-slate-400 pb-2 text-[10px]">
           <p className="font-bold uppercase">Installments:</p>

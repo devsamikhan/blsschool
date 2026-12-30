@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeftRight,
@@ -11,6 +11,7 @@ import {
   Plus,
   Receipt,
   Scale,
+  Search,
   TrendingDown,
   TrendingUp,
   UserPlus,
@@ -85,6 +86,11 @@ export interface CashBankVendorsPanelProps {
   currency?: string;
   activeSubTab?: CashBankSubTab;
   onSubTabChange?: (tab: CashBankSubTab) => void;
+  autoOpenAction?: 'expense' | 'income' | null;
+  onAutoOpenHandled?: () => void;
+  launchStartDate?: string;
+  showPreLaunch?: boolean;
+  onEnablePreLaunch?: () => void;
 }
 
 function todayIso(): string {
@@ -212,12 +218,20 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
   currency,
   activeSubTab,
   onSubTabChange,
+  autoOpenAction,
+  onAutoOpenHandled,
+  launchStartDate,
+  showPreLaunch,
+  onEnablePreLaunch,
 }) => {
   const resolvedBundle = bundle ?? erp?.bundle;
   const resolvedTenantId = tenantId || erp?.tenantId || 'bls-esakhel-main';
   const resolvedCurrentUserId = currentUserId || erp?.user?.schoolId || erp?.user?.id || 'ADM001';
   const resolvedUserRole = currentUserRole ?? erp?.user?.role;
   const resolvedOnRefresh = onRefresh ?? erp?.refresh ?? (async () => {});
+  const resolvedLaunchDate = launchStartDate || erp?.launchStartDate || '2027-01-01';
+  const resolvedShowPreLaunch = showPreLaunch ?? erp?.showPreLaunch ?? true;
+  const triggerEnablePreLaunch = onEnablePreLaunch ?? (() => erp?.setShowPreLaunch(true));
 
   const activeCurrency = currency || resolvedBundle?.settings?.base_currency || 'PKR';
   const canApproveExpenses = hasAccountingPermission(resolvedUserRole, 'accounting.expenses.approve');
@@ -256,11 +270,23 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
     [resolvedBundle?.bankReconciliations]
   );
   const safeIncomeEntries = useMemo(
-    () => resolvedBundle?.incomeEntries ?? [],
+    () =>
+      (resolvedBundle?.incomeEntries ?? []).slice().sort((a, b) => {
+        if (a.income_date !== b.income_date) {
+          return (b.income_date || '').localeCompare(a.income_date || '');
+        }
+        return (b.created_at || '').localeCompare(a.created_at || '');
+      }),
     [resolvedBundle?.incomeEntries]
   );
   const safeExpenseEntries = useMemo(
-    () => resolvedBundle?.expenseEntries ?? [],
+    () =>
+      (resolvedBundle?.expenseEntries ?? []).slice().sort((a, b) => {
+        if (a.expense_date !== b.expense_date) {
+          return (b.expense_date || '').localeCompare(a.expense_date || '');
+        }
+        return (b.created_at || '').localeCompare(a.created_at || '');
+      }),
     [resolvedBundle?.expenseEntries]
   );
   const safeVendorBills = useMemo(
@@ -434,6 +460,44 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
   const [incomeError, setIncomeError] = useState<string | null>(null);
   const [expenseError, setExpenseError] = useState<string | null>(null);
   const [rejectError, setRejectError] = useState<string | null>(null);
+  const [ieSearch, setIeSearch] = useState<string>('');
+  const [ieStatusFilter, setIeStatusFilter] = useState<'all' | ApprovalStatus>('all');
+  const [showAllExpenses, setShowAllExpenses] = useState<boolean>(false);
+  const [showAllIncomes, setShowAllIncomes] = useState<boolean>(false);
+
+  const filteredExpenseEntries = useMemo(() => {
+    const q = ieSearch.trim().toLowerCase();
+    return safeExpenseEntries.filter((exp) => {
+      if (ieStatusFilter !== 'all' && exp.approval_status !== ieStatusFilter) return false;
+      if (!q) return true;
+      const head = accountMap.get(exp.expense_account_id) || '';
+      return (
+        (exp.title || '').toLowerCase().includes(q) ||
+        (exp.expense_no || '').toLowerCase().includes(q) ||
+        (exp.description || '').toLowerCase().includes(q) ||
+        head.toLowerCase().includes(q) ||
+        (exp.expense_date || '').includes(q)
+      );
+    });
+  }, [safeExpenseEntries, ieSearch, ieStatusFilter, accountMap]);
+
+  const filteredIncomeEntries = useMemo(() => {
+    const q = ieSearch.trim().toLowerCase();
+    return safeIncomeEntries.filter((inc) => {
+      if (!q) return true;
+      const head = accountMap.get(inc.income_account_id) || '';
+      return (
+        (inc.payer_name || '').toLowerCase().includes(q) ||
+        (inc.income_no || '').toLowerCase().includes(q) ||
+        (inc.description || '').toLowerCase().includes(q) ||
+        head.toLowerCase().includes(q) ||
+        (inc.income_date || '').includes(q)
+      );
+    });
+  }, [safeIncomeEntries, ieSearch, accountMap]);
+
+  const visibleExpenses = showAllExpenses ? filteredExpenseEntries : filteredExpenseEntries.slice(0, 25);
+  const visibleIncomes = showAllIncomes ? filteredIncomeEntries : filteredIncomeEntries.slice(0, 25);
 
   const openIncomeModal = () => {
     setIncomeError(null);
@@ -508,6 +572,9 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
         createdBy: resolvedCurrentUserId,
       });
       toast.success(`Income ${entry.income_no} recorded.`);
+      if (!resolvedShowPreLaunch && safeDate < resolvedLaunchDate) {
+        triggerEnablePreLaunch();
+      }
       setIncomeModalOpen(false);
       await resolvedOnRefresh();
     } catch (err) {
@@ -592,6 +659,9 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
         toast.info(`Expense ${entry.expense_no} submitted for approval.`);
       } else {
         toast.success(`Expense ${entry.expense_no} recorded.`);
+      }
+      if (!resolvedShowPreLaunch && safeDate < resolvedLaunchDate) {
+        triggerEnablePreLaunch();
       }
       setExpenseModalOpen(false);
       await resolvedOnRefresh();
@@ -1182,6 +1252,17 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (!autoOpenAction) return;
+    if (autoOpenAction === 'expense') {
+      openExpenseModal();
+    } else if (autoOpenAction === 'income') {
+      openIncomeModal();
+    }
+    onAutoOpenHandled?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoOpenAction]);
+
   return (
     <div className="space-y-6">
       <Tabs
@@ -1287,32 +1368,37 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
             </Card>
           </div>
 
-          {/* Pending Approval Queue */}
-          <Card>
-            <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3">
-              <div>
-                <CardTitle className="flex items-center gap-2 text-base">
-                  <Clock className="h-4 w-4 text-amber-500" />
-                  Pending Approvals
-                </CardTitle>
-                <CardDescription>
-                  Over {formatCurrency(resolvedBundle?.settings?.expense_approval_threshold ?? 25000, activeCurrency)} requires approval
-                </CardDescription>
+          {/* Pending Approval Queue — slim 1-line strip when empty, full queue when items await review */}
+          {pendingExpenses.length === 0 ? (
+            <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/70 bg-emerald-50/60 dark:bg-emerald-950/20 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 font-medium">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span>No pending approvals — all expenses are up to date</span>
               </div>
-              <Badge variant={pendingExpenses.length > 0 ? 'destructive' : 'secondary'}>
-                {pendingExpenses.length} pending
-              </Badge>
-            </CardHeader>
-            <CardContent>
-              {/* Mobile Pending Cards */}
-              <div className="md:hidden space-y-2.5">
-                {pendingExpenses.length === 0 ? (
-                  <div className="py-5 text-center space-y-1">
-                    <CheckCircle2 className="mx-auto h-5 w-5 text-emerald-600 dark:text-emerald-400" />
-                    <p className="text-xs text-muted-foreground">All caught up — no expenses waiting for approval.</p>
-                  </div>
-                ) : (
-                  pendingExpenses.map((exp) => (
+              <span className="text-[11px] text-emerald-700/80 dark:text-emerald-400/80">
+                Approval limit: {formatCurrency(resolvedBundle?.settings?.expense_approval_threshold ?? 25000, activeCurrency)}
+              </span>
+            </div>
+          ) : (
+            <Card>
+              <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3">
+                <div>
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <Clock className="h-4 w-4 text-amber-500" />
+                    Pending Approvals
+                  </CardTitle>
+                  <CardDescription>
+                    Over {formatCurrency(resolvedBundle?.settings?.expense_approval_threshold ?? 25000, activeCurrency)} requires approval
+                  </CardDescription>
+                </div>
+                <Badge variant="destructive">
+                  {pendingExpenses.length} pending
+                </Badge>
+              </CardHeader>
+              <CardContent>
+                {/* Mobile Pending Cards */}
+                <div className="md:hidden space-y-2.5">
+                  {pendingExpenses.map((exp) => (
                     <div key={exp.id} className="rounded-xl border p-3 space-y-2 text-xs">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
@@ -1358,33 +1444,24 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                         <p className="text-[11px] text-muted-foreground pt-1">Admin / Principal required</p>
                       )}
                     </div>
-                  ))
-                )}
-              </div>
+                  ))}
+                </div>
 
-              <div className="hidden md:block rounded-md border overflow-x-auto overscroll-x-contain">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Expense No</TableHead>
-                      <TableHead>Date</TableHead>
-                      <TableHead>Title</TableHead>
-                      <TableHead>Expense Head</TableHead>
-                      <TableHead>Method</TableHead>
-                      <TableHead className="text-right">Amount</TableHead>
-                      <TableHead className="text-right">Action</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {pendingExpenses.length === 0 ? (
+                <div className="hidden md:block rounded-md border overflow-x-auto overscroll-x-contain">
+                  <Table>
+                    <TableHeader>
                       <TableRow>
-                        <TableCell colSpan={7} className="py-6 text-center text-muted-foreground">
-                          <CheckCircle2 className="mx-auto mb-1 h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                          All caught up — no expenses waiting for approval.
-                        </TableCell>
+                        <TableHead>Voucher</TableHead>
+                        <TableHead>Date</TableHead>
+                        <TableHead>Title</TableHead>
+                        <TableHead>Category</TableHead>
+                        <TableHead>Paid Via</TableHead>
+                        <TableHead className="text-right">Amount</TableHead>
+                        <TableHead className="text-right">Action</TableHead>
                       </TableRow>
-                    ) : (
-                      pendingExpenses.map((exp) => (
+                    </TableHeader>
+                    <TableBody>
+                      {pendingExpenses.map((exp) => (
                         <TableRow key={exp.id}>
                           <TableCell className="font-mono text-xs">{exp.expense_no}</TableCell>
                           <TableCell className="whitespace-nowrap">{exp.expense_date}</TableCell>
@@ -1428,173 +1505,332 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
                             )}
                           </TableCell>
                         </TableRow>
-                      ))
-                    )}
-                  </TableBody>
-                </Table>
-              </div>
-            </CardContent>
-          </Card>
-
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-            {/* Recent Other Income */}
-            <Card>
-              <CardHeader className="pb-3">
-                <CardTitle className="text-base">Other Income</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="md:hidden space-y-2">
-                  {safeIncomeEntries.length === 0 ? (
-                    <div className="py-5 text-center space-y-2">
-                      <p className="text-xs text-muted-foreground">No other income entries recorded.</p>
-                      <Button variant="outline" size="sm" className="min-h-[40px] text-xs" onClick={openIncomeModal}>
-                        <Plus className="mr-1 h-3.5 w-3.5" />
-                        Record Income
-                      </Button>
-                    </div>
-                  ) : (
-                    safeIncomeEntries.slice(0, 20).map((inc) => (
-                      <div key={inc.id} className="rounded-xl border p-3 flex items-center justify-between gap-2 text-xs">
-                        <div className="min-w-0">
-                          <span className="font-mono text-[11px] text-muted-foreground block">{inc.income_no} &bull; {inc.income_date}</span>
-                          <p className="font-medium truncate">{inc.payer_name}</p>
-                          <p className="text-[11px] text-muted-foreground truncate">
-                            {accountMap.get(inc.income_account_id) || inc.income_account_id} &bull; {formatPaymentMethod(inc.payment_method)}
-                          </p>
-                        </div>
-                        <span className="font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">
-                          {formatCurrency(inc.amount, activeCurrency)}
-                        </span>
-                      </div>
-                    ))
-                  )}
-                </div>
-                <div className="hidden md:block rounded-md border overflow-x-auto overscroll-x-contain">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>No</TableHead>
-                        <TableHead>Date</TableHead>
-                        <TableHead>Income Head</TableHead>
-                        <TableHead>Payer</TableHead>
-                        <TableHead>Method</TableHead>
-                        <TableHead className="text-right">Amount</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {safeIncomeEntries.length === 0 ? (
-                        <TableRow>
-                          <TableCell colSpan={6} className="py-6 text-center space-y-2">
-                            <p className="text-muted-foreground text-xs">No other income entries recorded.</p>
-                            <Button variant="outline" size="sm" className="h-8 text-xs" onClick={openIncomeModal}>
-                              <Plus className="mr-1 h-3.5 w-3.5" />
-                              Record Income
-                            </Button>
-                          </TableCell>
-                        </TableRow>
-                      ) : (
-                        safeIncomeEntries.slice(0, 20).map((inc) => (
-                          <TableRow key={inc.id}>
-                            <TableCell className="font-mono text-xs">{inc.income_no}</TableCell>
-                            <TableCell className="text-xs whitespace-nowrap">{inc.income_date}</TableCell>
-                            <TableCell className="text-xs">
-                              {accountMap.get(inc.income_account_id) || inc.income_account_id}
-                            </TableCell>
-                            <TableCell className="text-xs">{inc.payer_name}</TableCell>
-                            <TableCell className="text-xs whitespace-nowrap">{formatPaymentMethod(inc.payment_method)}</TableCell>
-                            <TableCell className="text-right font-medium text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">
-                              {formatCurrency(inc.amount, activeCurrency)}
-                            </TableCell>
-                          </TableRow>
-                        ))
-                      )}
+                      ))}
                     </TableBody>
                   </Table>
                 </div>
               </CardContent>
             </Card>
+          )}
 
-            {/* Recent Expenses */}
+          {/* Clean Search & Status Filter Bar */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="relative flex-1 max-w-md">
+              <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+              <Input
+                value={ieSearch}
+                onChange={(e) => setIeSearch(e.target.value)}
+                placeholder="Search title, voucher #, category, payer, date..."
+                className="pl-9 min-h-[42px] sm:min-h-[36px] text-xs"
+              />
+            </div>
+            <div
+              role="tablist"
+              aria-label="Filter expenses by status"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              {(['all', 'approved', 'pending', 'rejected'] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  role="tab"
+                  aria-selected={ieStatusFilter === st}
+                  onClick={() => setIeStatusFilter(st)}
+                  className={`px-3 min-h-[36px] sm:min-h-[32px] rounded-lg text-xs font-semibold capitalize transition-colors ${
+                    ieStatusFilter === st
+                      ? 'bg-slate-900 text-white dark:bg-emerald-600 dark:text-white'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Full-Width Stacked Tables — Expenses First, Other Income Second */}
+          <div className="space-y-5">
+            {/* Expenses (Full Width) */}
             <Card>
-              <CardHeader className="pb-3">
-                <CardTitle className="text-base">Expenses</CardTitle>
+              <CardHeader className="pb-3 flex flex-row items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <CardTitle className="text-base flex items-center gap-2">
+                    Expenses
+                    <Badge variant="secondary" className="text-[11px] font-semibold tabular-nums">
+                      {filteredExpenseEntries.length}
+                    </Badge>
+                  </CardTitle>
+                </div>
+                <Button size="sm" className="min-h-[36px] h-8 text-xs shrink-0" onClick={openExpenseModal}>
+                  <Plus className="mr-1 h-3.5 w-3.5" />
+                  Add Expense
+                </Button>
               </CardHeader>
-              <CardContent>
+              <CardContent className="space-y-3">
                 <div className="md:hidden space-y-2">
-                  {safeExpenseEntries.length === 0 ? (
-                    <div className="py-5 text-center space-y-2">
-                      <p className="text-xs text-muted-foreground">No expenses recorded yet.</p>
-                      <Button size="sm" className="min-h-[40px] text-xs" onClick={openExpenseModal}>
-                        <Plus className="mr-1 h-3.5 w-3.5" />
-                        Record Expense
-                      </Button>
+                  {filteredExpenseEntries.length === 0 ? (
+                    <div className="py-6 text-center space-y-2">
+                      <p className="text-xs text-muted-foreground">
+                        {ieSearch || ieStatusFilter !== 'all'
+                          ? 'No expenses match your filter.'
+                          : 'No expenses recorded yet.'}
+                      </p>
+                      {!ieSearch && ieStatusFilter === 'all' && (
+                        <Button size="sm" className="min-h-[40px] text-xs" onClick={openExpenseModal}>
+                          <Plus className="mr-1 h-3.5 w-3.5" />
+                          Record Expense
+                        </Button>
+                      )}
                     </div>
                   ) : (
-                    safeExpenseEntries.slice(0, 20).map((exp) => (
-                      <div key={exp.id} className="rounded-xl border p-3 space-y-1.5 text-xs">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <span className="font-mono text-[11px] text-muted-foreground block">{exp.expense_no} &bull; {exp.expense_date}</span>
-                            <p className="font-medium">{exp.title}</p>
-                            <p className="text-[11px] text-muted-foreground truncate">
-                              {accountMap.get(exp.expense_account_id) || exp.expense_account_id} &bull; {formatPaymentMethod(exp.payment_method)}
-                            </p>
+                    visibleExpenses.map((exp) => {
+                      const isPreLaunch = Boolean(exp.expense_date && exp.expense_date < resolvedLaunchDate);
+                      return (
+                        <div key={exp.id} className="rounded-xl border p-3 space-y-1.5 text-xs">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-mono text-[11px] text-muted-foreground">{exp.expense_no}</span>
+                                <span className="text-[11px] text-muted-foreground">&bull; {exp.expense_date}</span>
+                                {isPreLaunch && (
+                                  <Badge variant="outline" className="text-[10px] py-0 px-1.5 border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
+                                    Pre-launch
+                                  </Badge>
+                                )}
+                              </div>
+                              <p className="font-semibold text-sm mt-0.5">{exp.title}</p>
+                              <p className="text-[11px] text-muted-foreground truncate">
+                                {accountMap.get(exp.expense_account_id) || exp.expense_account_id} &bull; {formatPaymentMethod(exp.payment_method)}
+                              </p>
+                            </div>
+                            <span className="font-bold tabular-nums whitespace-nowrap text-rose-600 dark:text-rose-400">
+                              {formatCurrency(exp.amount, activeCurrency)}
+                            </span>
                           </div>
-                          <span className="font-semibold tabular-nums whitespace-nowrap">
-                            {formatCurrency(exp.amount, activeCurrency)}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {approvalBadge(exp.approval_status)}
+                          </div>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          {approvalBadge(exp.approval_status)}
-                        </div>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
                 <div className="hidden md:block rounded-md border overflow-x-auto overscroll-x-contain">
                   <Table>
                     <TableHeader>
                       <TableRow>
-                        <TableHead>No</TableHead>
+                        <TableHead>Voucher</TableHead>
                         <TableHead>Date</TableHead>
-                        <TableHead>Expense Head</TableHead>
+                        <TableHead>Category</TableHead>
                         <TableHead>Title</TableHead>
-                        <TableHead>Method</TableHead>
+                        <TableHead>Paid Via</TableHead>
                         <TableHead className="text-right">Amount</TableHead>
                         <TableHead>Status</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {safeExpenseEntries.length === 0 ? (
+                      {filteredExpenseEntries.length === 0 ? (
                         <TableRow>
                           <TableCell colSpan={7} className="py-6 text-center space-y-2">
-                            <p className="text-muted-foreground text-xs">No expenses recorded yet.</p>
-                            <Button size="sm" className="h-8 text-xs" onClick={openExpenseModal}>
-                              <Plus className="mr-1 h-3.5 w-3.5" />
-                              Record Expense
-                            </Button>
+                            <p className="text-muted-foreground text-xs">
+                              {ieSearch || ieStatusFilter !== 'all'
+                                ? 'No expenses match your filter.'
+                                : 'No expenses recorded yet.'}
+                            </p>
+                            {!ieSearch && ieStatusFilter === 'all' && (
+                              <Button size="sm" className="h-8 text-xs" onClick={openExpenseModal}>
+                                <Plus className="mr-1 h-3.5 w-3.5" />
+                                Record Expense
+                              </Button>
+                            )}
                           </TableCell>
                         </TableRow>
                       ) : (
-                        safeExpenseEntries.slice(0, 20).map((exp) => (
-                          <TableRow key={exp.id}>
-                            <TableCell className="font-mono text-xs">{exp.expense_no}</TableCell>
-                            <TableCell className="text-xs whitespace-nowrap">{exp.expense_date}</TableCell>
-                            <TableCell className="text-xs">
-                              {accountMap.get(exp.expense_account_id) || exp.expense_account_id}
-                            </TableCell>
-                            <TableCell className="text-xs font-medium">{exp.title}</TableCell>
-                            <TableCell className="text-xs whitespace-nowrap">{formatPaymentMethod(exp.payment_method)}</TableCell>
-                            <TableCell className="text-right font-medium tabular-nums whitespace-nowrap">
-                              {formatCurrency(exp.amount, activeCurrency)}
-                            </TableCell>
-                            <TableCell>{approvalBadge(exp.approval_status)}</TableCell>
-                          </TableRow>
-                        ))
+                        visibleExpenses.map((exp) => {
+                          const isPreLaunch = Boolean(exp.expense_date && exp.expense_date < resolvedLaunchDate);
+                          return (
+                            <TableRow key={exp.id}>
+                              <TableCell className="font-mono text-xs">{exp.expense_no}</TableCell>
+                              <TableCell className="text-xs whitespace-nowrap">
+                                <div className="flex items-center gap-1.5">
+                                  <span>{exp.expense_date}</span>
+                                  {isPreLaunch && (
+                                    <Badge variant="outline" className="text-[10px] py-0 px-1.5 border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
+                                      Pre-launch
+                                    </Badge>
+                                  )}
+                                </div>
+                              </TableCell>
+                              <TableCell className="text-xs">
+                                {accountMap.get(exp.expense_account_id) || exp.expense_account_id}
+                              </TableCell>
+                              <TableCell className="text-xs font-medium">
+                                {exp.title}
+                                {exp.description && (
+                                  <span className="block text-[11px] font-normal text-muted-foreground truncate max-w-[260px]">
+                                    {exp.description}
+                                  </span>
+                                )}
+                              </TableCell>
+                              <TableCell className="text-xs whitespace-nowrap">{formatPaymentMethod(exp.payment_method)}</TableCell>
+                              <TableCell className="text-right font-semibold text-rose-600 dark:text-rose-400 tabular-nums whitespace-nowrap">
+                                {formatCurrency(exp.amount, activeCurrency)}
+                              </TableCell>
+                              <TableCell>{approvalBadge(exp.approval_status)}</TableCell>
+                            </TableRow>
+                          );
+                        })
                       )}
                     </TableBody>
                   </Table>
                 </div>
+                {filteredExpenseEntries.length > 25 && (
+                  <div className="flex justify-center">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="text-xs"
+                      onClick={() => setShowAllExpenses((prev) => !prev)}
+                    >
+                      {showAllExpenses
+                        ? 'Show Latest 25'
+                        : `Show All (${filteredExpenseEntries.length})`}
+                    </Button>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+
+            {/* Other Income (Full Width) */}
+            <Card>
+              <CardHeader className="pb-3 flex flex-row items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <CardTitle className="text-base flex items-center gap-2">
+                    Other Income
+                    <Badge variant="secondary" className="text-[11px] font-semibold tabular-nums">
+                      {filteredIncomeEntries.length}
+                    </Badge>
+                  </CardTitle>
+                </div>
+                <Button variant="outline" size="sm" className="min-h-[36px] h-8 text-xs shrink-0" onClick={openIncomeModal}>
+                  <Plus className="mr-1 h-3.5 w-3.5" />
+                  Add Income
+                </Button>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="md:hidden space-y-2">
+                  {filteredIncomeEntries.length === 0 ? (
+                    <div className="py-6 text-center space-y-2">
+                      <p className="text-xs text-muted-foreground">
+                        {ieSearch ? 'No income entries match your search.' : 'No other income entries recorded yet.'}
+                      </p>
+                      {!ieSearch && (
+                        <Button variant="outline" size="sm" className="min-h-[40px] text-xs" onClick={openIncomeModal}>
+                          <Plus className="mr-1 h-3.5 w-3.5" />
+                          Record Income
+                        </Button>
+                      )}
+                    </div>
+                  ) : (
+                    visibleIncomes.map((inc) => {
+                      const isPreLaunch = Boolean(inc.income_date && inc.income_date < resolvedLaunchDate);
+                      return (
+                        <div key={inc.id} className="rounded-xl border p-3 flex items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono text-[11px] text-muted-foreground">{inc.income_no}</span>
+                              <span className="text-[11px] text-muted-foreground">&bull; {inc.income_date}</span>
+                              {isPreLaunch && (
+                                <Badge variant="outline" className="text-[10px] py-0 px-1.5 border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
+                                  Pre-launch
+                                </Badge>
+                              )}
+                            </div>
+                            <p className="font-semibold text-sm truncate mt-0.5">{inc.payer_name}</p>
+                            <p className="text-[11px] text-muted-foreground truncate">
+                              {accountMap.get(inc.income_account_id) || inc.income_account_id} &bull; {formatPaymentMethod(inc.payment_method)}
+                            </p>
+                          </div>
+                          <span className="font-bold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">
+                            {formatCurrency(inc.amount, activeCurrency)}
+                          </span>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+                <div className="hidden md:block rounded-md border overflow-x-auto overscroll-x-contain">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Voucher</TableHead>
+                        <TableHead>Date</TableHead>
+                        <TableHead>Category</TableHead>
+                        <TableHead>Payer</TableHead>
+                        <TableHead>Received In</TableHead>
+                        <TableHead className="text-right">Amount</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {filteredIncomeEntries.length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={6} className="py-6 text-center space-y-2">
+                            <p className="text-muted-foreground text-xs">
+                              {ieSearch ? 'No income entries match your search.' : 'No other income entries recorded yet.'}
+                            </p>
+                            {!ieSearch && (
+                              <Button variant="outline" size="sm" className="h-8 text-xs" onClick={openIncomeModal}>
+                                <Plus className="mr-1 h-3.5 w-3.5" />
+                                Record Income
+                              </Button>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      ) : (
+                        visibleIncomes.map((inc) => {
+                          const isPreLaunch = Boolean(inc.income_date && inc.income_date < resolvedLaunchDate);
+                          return (
+                            <TableRow key={inc.id}>
+                              <TableCell className="font-mono text-xs">{inc.income_no}</TableCell>
+                              <TableCell className="text-xs whitespace-nowrap">
+                                <div className="flex items-center gap-1.5">
+                                  <span>{inc.income_date}</span>
+                                  {isPreLaunch && (
+                                    <Badge variant="outline" className="text-[10px] py-0 px-1.5 border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
+                                      Pre-launch
+                                    </Badge>
+                                  )}
+                                </div>
+                              </TableCell>
+                              <TableCell className="text-xs">
+                                {accountMap.get(inc.income_account_id) || inc.income_account_id}
+                              </TableCell>
+                              <TableCell className="text-xs font-medium">{inc.payer_name}</TableCell>
+                              <TableCell className="text-xs whitespace-nowrap">{formatPaymentMethod(inc.payment_method)}</TableCell>
+                              <TableCell className="text-right font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">
+                                {formatCurrency(inc.amount, activeCurrency)}
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })
+                      )}
+                    </TableBody>
+                  </Table>
+                </div>
+                {filteredIncomeEntries.length > 25 && (
+                  <div className="flex justify-center">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="text-xs"
+                      onClick={() => setShowAllIncomes((prev) => !prev)}
+                    >
+                      {showAllIncomes
+                        ? 'Show Latest 25'
+                        : `Show All (${filteredIncomeEntries.length})`}
+                    </Button>
+                  </div>
+                )}
               </CardContent>
             </Card>
           </div>
@@ -2500,6 +2736,11 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
               <div className="space-y-1.5">
                 <Label htmlFor="inc-date">Date</Label>
                 <Input id="inc-date" type="date" max={todayStr} value={incDate} onChange={(e) => setIncDate(e.target.value)} required />
+                {incDate && incDate < resolvedLaunchDate && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                    Pre-launch date (before {resolvedLaunchDate}) — shown with Pre-launch badge.
+                  </p>
+                )}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="inc-amt">Amount ({activeCurrency})</Label>
@@ -2515,7 +2756,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
               </div>
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="inc-head">Income Head</Label>
+              <Label htmlFor="inc-head">Category</Label>
               <Select value={incAccountId || undefined} onValueChange={setIncAccountId}>
                 <SelectTrigger id="inc-head">
                   <SelectValue placeholder="Select income head" />
@@ -2603,6 +2844,11 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
               <div className="space-y-1.5">
                 <Label htmlFor="exp-date">Date</Label>
                 <Input id="exp-date" type="date" max={todayStr} value={expDate} onChange={(e) => setExpDate(e.target.value)} required />
+                {expDate && expDate < resolvedLaunchDate && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                    Pre-launch date (before {resolvedLaunchDate}) — shown with Pre-launch badge.
+                  </p>
+                )}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="exp-amt">Amount ({activeCurrency})</Label>
@@ -2618,7 +2864,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
               </div>
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="exp-head">Expense Head</Label>
+              <Label htmlFor="exp-head">Category</Label>
               <Select value={expAccountId || undefined} onValueChange={setExpAccountId}>
                 <SelectTrigger id="exp-head">
                   <SelectValue placeholder="Select expense head" />
@@ -2644,7 +2890,7 @@ export const CashBankVendorsPanel: React.FC<CashBankVendorsPanelProps> = ({
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <Label htmlFor="exp-method">Payment Method</Label>
+                <Label htmlFor="exp-method">Paid From</Label>
                 <Select value={expMethod} onValueChange={(v) => setExpMethod(v as ExpensePaymentMethod)}>
                   <SelectTrigger id="exp-method">
                     <SelectValue />

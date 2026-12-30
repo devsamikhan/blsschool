@@ -11,6 +11,7 @@ import { buildDefaultCoa, computeFinancialStatementsFromLedger } from '@/lib/acc
 import { getSupabaseClient } from '@/lib/supabase/client';
 import {
   getFinanceLaunchConfig,
+  isDateOnOrAfterLaunch,
 } from '@/lib/finance/launchConfig';
 import type { SaaSTenant, User } from '@/types';
 
@@ -104,6 +105,35 @@ export interface UseAccountingErpResult {
   fromDate: string;
   toDate: string;
   setDateRange: (fromDate: string, toDate: string) => void;
+  launchStartDate: string;
+  preLaunchCount: number;
+  showPreLaunch: boolean;
+  setShowPreLaunch: (show: boolean) => void;
+}
+
+function countPreLaunchEntries(bundle: ErpAccountingBundle, launchStartDate: string): number {
+  let count = 0;
+  for (const exp of bundle.expenseEntries ?? []) {
+    if (!isDateOnOrAfterLaunch(exp.expense_date || exp.created_at, { ...getFinanceLaunchConfig(null), launchStartDate })) {
+      count += 1;
+    }
+  }
+  for (const inc of bundle.incomeEntries ?? []) {
+    if (!isDateOnOrAfterLaunch(inc.income_date || inc.created_at, { ...getFinanceLaunchConfig(null), launchStartDate })) {
+      count += 1;
+    }
+  }
+  for (const bill of bundle.vendorBills ?? []) {
+    if (!isDateOnOrAfterLaunch(bill.bill_date || bill.created_at, { ...getFinanceLaunchConfig(null), launchStartDate })) {
+      count += 1;
+    }
+  }
+  for (const run of bundle.payrollRuns ?? []) {
+    if (!isDateOnOrAfterLaunch(run.run_date || run.created_at, { ...getFinanceLaunchConfig(null), launchStartDate })) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 /**
@@ -114,10 +144,18 @@ export function useAccountingErp(): UseAccountingErpResult {
   const { user, activeTenantId, activeTenant } = useAuth();
   const tenantId = activeTenantId?.trim() || DEFAULT_TENANT_ID;
   const launchConfig = getFinanceLaunchConfig(activeTenant);
+  const todayYmd = formatLocalYmd(new Date());
 
   const initialRange = getDefaultDateRange(launchConfig.launchStartDate);
   const [fromDate, setFromDate] = useState<string>(initialRange.fromDate);
   const [toDate, setToDate] = useState<string>(initialRange.toDate);
+  // Before launch day (e.g. Dec 30, 2026), default to showing pre-launch entries so newly
+  // saved expenses/income never vanish silently. Starting launch day (Jan 1, 2027), default
+  // to clean launch-cycle books with a 1-click toggle if pre-launch history exists.
+  const [showPreLaunch, setShowPreLaunch] = useState<boolean>(
+    () => todayYmd < launchConfig.launchStartDate
+  );
+  const [preLaunchCount, setPreLaunchCount] = useState<number>(0);
   const [bundle, setBundle] = useState<ErpAccountingBundle>(() => createEmptyBundle(tenantId));
   const [statements, setStatements] = useState<FinancialStatementsResponse>(() =>
     createEmptyStatements(initialRange.fromDate, initialRange.toDate)
@@ -144,30 +182,33 @@ export function useAccountingErp(): UseAccountingErpResult {
         const nextBundle = await fetchAccountingBundle(tenantId);
 
         if (seq !== requestSeqRef.current) return;
-        const filteredBundle = filterBundleByLaunch(tenantId, nextBundle);
-        // Include pre-launch collection dates (e.g. Dec 2026 payments for Jan 2027 challans)
-        // when viewing the period starting at launchStartDate so Total Income reconciles.
+        setPreLaunchCount(countPreLaunchEntries(nextBundle, launchConfig.launchStartDate));
+        const activeBundle = showPreLaunch
+          ? nextBundle
+          : filterBundleByLaunch(tenantId, nextBundle);
+        // Include pre-launch collection/entry dates (e.g. Dec 2026 payments for Jan 2027 challans
+        // or pre-launch expenses when showPreLaunch is active) so KPI totals always reconcile.
         let statementFromDate = fromDate;
-        if (fromDate <= launchConfig.launchStartDate) {
-          for (const je of filteredBundle.journalEntries) {
+        if (fromDate <= launchConfig.launchStartDate || showPreLaunch) {
+          for (const je of activeBundle.journalEntries) {
             const entryYmd = (je.entry_date || '').slice(0, 10);
             if (
               /^\d{4}-\d{2}-\d{2}$/.test(entryYmd) &&
               entryYmd < statementFromDate &&
-              entryYmd <= toDate
+              (showPreLaunch || entryYmd <= toDate)
             ) {
               statementFromDate = entryYmd;
             }
           }
         }
         const nextStatements = computeFinancialStatementsFromLedger(
-          filteredBundle.accounts,
-          filteredBundle.journalEntries,
-          filteredBundle.journalLines,
+          activeBundle.accounts,
+          activeBundle.journalEntries,
+          activeBundle.journalLines,
           statementFromDate,
           toDate
         );
-        setBundle(filteredBundle);
+        setBundle(activeBundle);
         setStatements(nextStatements);
       } catch (err) {
         if (seq !== requestSeqRef.current) return;
@@ -179,7 +220,7 @@ export function useAccountingErp(): UseAccountingErpResult {
         }
       }
     },
-    [tenantId, fromDate, toDate, launchConfig.launchStartDate]
+    [tenantId, fromDate, toDate, launchConfig.launchStartDate, showPreLaunch]
   );
 
   const refresh = useCallback(() => runRefresh({ silent: false }), [runRefresh]);
@@ -243,5 +284,9 @@ export function useAccountingErp(): UseAccountingErpResult {
     fromDate,
     toDate,
     setDateRange,
+    launchStartDate: launchConfig.launchStartDate,
+    preLaunchCount,
+    showPreLaunch,
+    setShowPreLaunch,
   };
 }

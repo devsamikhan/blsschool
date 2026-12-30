@@ -96,6 +96,8 @@ import { useResourceDelta, applyDeltaToList, type ResourceDeltaPayload } from '.
 import { assertTenantIsolation, normalizeTenantId } from '../../lib/saas/tenantManager';
 import {
   getEffectiveBillingCycle,
+  getSuggestedChallanCycle,
+  getUpcomingChallanCycles,
   getFinanceLaunchConfig,
   isFeeRecordOnOrAfterLaunch,
   isAnnualChargeActiveForCycle,
@@ -459,7 +461,15 @@ export function AccountantFees() {
   const { user, activeTenant } = useAuth();
   const normalizedRole = (user?.role || '').toLowerCase();
   const isVicePrincipal = normalizedRole === 'vice_principal';
-  const roleBasePath = isVicePrincipal ? 'vice_principal' : 'accountant';
+  const isAdmin = normalizedRole === 'admin';
+  const roleBasePath = isVicePrincipal
+    ? 'vice_principal'
+    : isAdmin
+      ? 'admin'
+      : 'accountant';
+  const erpFeesPath = isAdmin
+    ? '/admin/accounting-erp?tab=student_fees'
+    : '/accountant/erp?tab=student_fees';
   const targetTenantId = useMemo(
     () => normalizeTenantId(activeTenant?.id || user?.tenantId),
     [activeTenant?.id, user?.tenantId]
@@ -470,6 +480,14 @@ export function AccountantFees() {
   );
   const effectiveCycle = useMemo(
     () => getEffectiveBillingCycle(activeTenant),
+    [activeTenant]
+  );
+  const suggestedCycle = useMemo(
+    () => getSuggestedChallanCycle(activeTenant),
+    [activeTenant]
+  );
+  const upcomingCycles = useMemo(
+    () => getUpcomingChallanCycles(activeTenant, 3),
     [activeTenant]
   );
   const defaultAdvanceCycle = useMemo(
@@ -540,8 +558,9 @@ export function AccountantFees() {
   // Bulk Class / All-Classes Challan Modal
   const [isBulkOpen, setIsBulkOpen] = useState(false);
   const [bulkClassId, setBulkClassId] = useState('__ALL__');
-  const [bulkMonth, setBulkMonth] = useState<string>(() => effectiveCycle.month);
-  const [bulkYear, setBulkYear] = useState<string>(() => effectiveCycle.year);
+  const [bulkMonth, setBulkMonth] = useState<string>(() => suggestedCycle.month);
+  const [bulkYear, setBulkYear] = useState<string>(() => suggestedCycle.year);
+  const [bulkCustomDueDate, setBulkCustomDueDate] = useState<string>('');
   const [bulkDefaultFee, setBulkDefaultFee] = useState('2500');
   const [bulkIncludeAnnual, setBulkIncludeAnnual] = useState(false);
   const [bulkIncludeOther, setBulkIncludeOther] = useState(false);
@@ -621,15 +640,15 @@ export function AccountantFees() {
     const launchKey = `${launchConfig.startYear}-${launchConfig.startMonth}`;
     if (lastLaunchKeyRef.current === launchKey) return;
     lastLaunchKeyRef.current = launchKey;
-    setBulkMonth(effectiveCycle.month);
-    setBulkYear(effectiveCycle.year);
+    setBulkMonth(suggestedCycle.month);
+    setBulkYear(suggestedCycle.year);
     setAdvanceTargetMonth(defaultAdvanceCycle.month);
     setAdvanceTargetYear(defaultAdvanceCycle.year);
   }, [
     launchConfig.startYear,
     launchConfig.startMonth,
-    effectiveCycle.month,
-    effectiveCycle.year,
+    suggestedCycle.month,
+    suggestedCycle.year,
     defaultAdvanceCycle.month,
     defaultAdvanceCycle.year,
   ]);
@@ -638,9 +657,24 @@ export function AccountantFees() {
     const currentYear = new Date().getFullYear();
     const years = [currentYear - 1, currentYear, currentYear + 1, currentYear + 2].map(String);
     if (!years.includes(effectiveCycle.year)) years.push(effectiveCycle.year);
+    if (!years.includes(suggestedCycle.year)) years.push(suggestedCycle.year);
+    for (const c of upcomingCycles) {
+      if (!years.includes(c.year)) years.push(c.year);
+    }
     if (!years.includes(bulkYear)) years.push(bulkYear);
     return years.sort();
-  }, [bulkYear, effectiveCycle.year]);
+  }, [bulkYear, effectiveCycle.year, suggestedCycle.year, upcomingCycles]);
+
+  const bulkAnnualActiveForCycle = useMemo(
+    () => isAnnualChargeActiveForCycle(launchConfig, bulkMonth, bulkYear),
+    [launchConfig, bulkMonth, bulkYear]
+  );
+  const bulkOtherActiveForCycle = useMemo(
+    () => isOtherChargeActiveForCycle(launchConfig, bulkMonth, bulkYear),
+    [launchConfig, bulkMonth, bulkYear]
+  );
+  const effectiveBulkIncludeAnnual = bulkAnnualActiveForCycle && bulkIncludeAnnual;
+  const effectiveBulkIncludeOther = bulkOtherActiveForCycle && bulkIncludeOther;
 
   const fetchData = useCallback(async (silent = false) => {
     if (!silent) setIsLoading(true);
@@ -849,17 +883,17 @@ export function AccountantFees() {
         cls,
         studentFees: stuFees,
         referenceDate: billingRefDate,
-        includeAnnualCharges: bulkIncludeAnnual,
-        includeOtherCharges: bulkIncludeOther,
+        includeAnnualCharges: effectiveBulkIncludeAnnual,
+        includeOtherCharges: effectiveBulkIncludeOther,
         defaultLateFine: cls?.defaultLateFine ?? 300,
         fallbackMonthlyFee: fallbackFeeNum,
       });
 
-      if (bulkIncludeAnnual) {
+      if (effectiveBulkIncludeAnnual) {
         if (breakdown.annualSkippedReason) annualSkippedCount += 1;
         else if (breakdown.annualCharges > 0) annualToBillCount += 1;
       }
-      if (bulkIncludeOther) {
+      if (effectiveBulkIncludeOther) {
         if (breakdown.otherSkippedReason) otherSkippedCount += 1;
         else if (breakdown.otherCharges > 0) otherToBillCount += 1;
       }
@@ -894,7 +928,7 @@ export function AccountantFees() {
       estimatedAdvanceCredit,
       readyToPrintCount,
     };
-  }, [students, fees, classes, bulkClassId, bulkMonth, bulkYear, bulkDefaultFee, bulkIncludeAnnual, bulkIncludeOther]);
+  }, [students, fees, classes, bulkClassId, bulkMonth, bulkYear, bulkDefaultFee, effectiveBulkIncludeAnnual, effectiveBulkIncludeOther]);
 
   // Live recalculated fee breakdown inside Collect Modal (prevents lateFine double-counting!)
   const liveCollectBreakdown = useMemo(() => {
@@ -2401,21 +2435,42 @@ export function AccountantFees() {
       .filter((item): item is NonNullable<typeof item> => item !== null);
 
     const selectedCls = bulkClassId !== '__ALL__' ? classes.find((c) => c.id === bulkClassId) : undefined;
+    const customDueDate = /^\d{4}-\d{2}-\d{2}$/.test(bulkCustomDueDate.trim())
+      ? bulkCustomDueDate.trim()
+      : undefined;
+    const customDueDay = customDueDate
+      ? parseInt(customDueDate.slice(8, 10), 10) || undefined
+      : undefined;
     const schoolName =
-      typeof localStorage !== 'undefined'
-        ? localStorage.getItem('bls_school_name') || undefined
-        : undefined;
+      activeTenant?.schoolName ||
+      (typeof localStorage !== 'undefined'
+        ? (activeTenant?.id ? localStorage.getItem(`bls_school_name_${activeTenant.id}`) : null) ||
+          localStorage.getItem('bls_school_name') ||
+          undefined
+        : undefined);
     const options: Parameters<typeof printBulk3PartChallanSafely>[1] & {
       includeAnnualCharges?: boolean;
       includeOtherCharges?: boolean;
+      dueDateOverride?: string;
     } = {
       monthYear: `${bulkMonth} ${bulkYear}`,
-      dueDayOfMonth: selectedCls?.dueDayOfMonth ?? 8,
-      lateFine: selectedCls?.defaultLateFine ?? 300,
-      includeAnnualCharges: bulkIncludeAnnual,
-      includeOtherCharges: bulkIncludeOther,
+      ...(customDueDate
+        ? {
+            dueDateOverride: customDueDate,
+            ...(customDueDay ? { dueDayOfMonth: customDueDay } : {}),
+            ...(selectedCls ? { lateFine: selectedCls.defaultLateFine ?? 300 } : {}),
+          }
+        : selectedCls
+          ? {
+              dueDayOfMonth: selectedCls.dueDayOfMonth ?? 8,
+              lateFine: selectedCls.defaultLateFine ?? 300,
+            }
+          : {}),
+      includeAnnualCharges: effectiveBulkIncludeAnnual,
+      includeOtherCharges: effectiveBulkIncludeOther,
       includeAnnualAndOther: false,
       schoolName,
+      tenantId: activeTenant?.id,
       printedByName: user?.name,
       printedByRole: user?.role,
     };
@@ -2525,11 +2580,15 @@ export function AccountantFees() {
       }
 
       const fallbackFeeNum = sanitizeMoney(bulkDefaultFee) || 2500;
+      const customDueDate = /^\d{4}-\d{2}-\d{2}$/.test(bulkCustomDueDate.trim())
+        ? bulkCustomDueDate.trim()
+        : undefined;
       let advanceAppliedCount = 0;
 
       for (const cls of targetClasses) {
         const classStudents = studentsByClassId.get(cls.id) || [];
-        const dueDate = getDueDateForMonth(bulkMonth, bulkYear, cls.dueDayOfMonth ?? 8);
+        const dueDate =
+          customDueDate || getDueDateForMonth(bulkMonth, bulkYear, cls.dueDayOfMonth ?? 8);
         const clsLabel = `${cls.name} ${cls.section}`.trim();
 
         for (const stu of classStudents) {
@@ -2795,7 +2854,7 @@ export function AccountantFees() {
             }
           }
 
-          if (bulkIncludeAnnual) {
+          if (effectiveBulkIncludeAnnual) {
             const annualAmt = sanitizeMoney(stu.annualCharges ?? cls.defaultAnnualCharges ?? 0);
             if (hasAnnualChargeBilledForYear(stuFees, bulkYearStr)) {
               annualSkippedCount++;
@@ -2831,7 +2890,7 @@ export function AccountantFees() {
             }
           }
 
-          if (bulkIncludeOther) {
+          if (effectiveBulkIncludeOther) {
             const otherAmt = sanitizeMoney(stu.otherCharges ?? cls.defaultOtherCharges ?? 0);
             if (hasOtherChargeBilledForCycle(stuFees, bulkMonth, bulkYearStr)) {
               otherSkippedCount++;
@@ -4155,7 +4214,7 @@ export function AccountantFees() {
           </h1>
           {!isVicePrincipal && (
             <Link
-              to="/accountant/erp?tab=student_fees"
+              to={erpFeesPath}
               className="lg:hidden inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-xl text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 shrink-0 whitespace-nowrap"
             >
               <span>History</span>
@@ -4204,7 +4263,7 @@ export function AccountantFees() {
           </Button>
           {!isVicePrincipal && (
             <Link
-              to="/accountant/erp?tab=student_fees"
+              to={erpFeesPath}
               className="hidden lg:inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800 hover:bg-indigo-100/80 dark:hover:bg-indigo-950/70 transition-colors shrink-0 whitespace-nowrap"
             >
               <span>Fee History</span>
@@ -5740,6 +5799,44 @@ export function AccountantFees() {
             </select>
           </div>
 
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                Quick Cycle
+              </span>
+              {suggestedCycle.isAdvanceWindow && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 whitespace-nowrap">
+                  25th+ Advance Window
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {upcomingCycles.map((cycle) => {
+                const isSelected =
+                  bulkMonth.toLowerCase() === cycle.month.toLowerCase() &&
+                  String(bulkYear) === cycle.year;
+                return (
+                  <button
+                    key={cycle.label}
+                    type="button"
+                    onClick={() => {
+                      setBulkMonth(cycle.month);
+                      setBulkYear(cycle.year);
+                    }}
+                    className={cn(
+                      'min-h-[34px] px-3 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap',
+                      isSelected
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                    )}
+                  >
+                    {cycle.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label
@@ -5800,24 +5897,82 @@ export function AccountantFees() {
             </div>
           </div>
 
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="bulk-custom-due-date"
+                className="text-xs font-semibold text-slate-700 dark:text-slate-200"
+              >
+                Due Date Override <span className="font-normal text-slate-500 dark:text-slate-400">(optional)</span>
+              </label>
+              {bulkCustomDueDate && (
+                <button
+                  type="button"
+                  onClick={() => setBulkCustomDueDate('')}
+                  className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+                >
+                  Use Default (8th)
+                </button>
+              )}
+            </div>
+            <input
+              id="bulk-custom-due-date"
+              type="date"
+              value={bulkCustomDueDate}
+              onChange={(e) => setBulkCustomDueDate(e.target.value)}
+              className="w-full min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-sm font-semibold tabular-nums text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              {bulkCustomDueDate
+                ? `Custom due date active: ${bulkCustomDueDate}`
+                : `Default: 8th of ${bulkMonth} (or class rule)`}
+            </p>
+          </div>
+
           <div className="space-y-2">
-            <label className="flex items-center gap-2.5 min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={bulkIncludeAnnual}
-                onChange={(e) => setBulkIncludeAnnual(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
-              />
-              <span>Include Annual Charges (once/yr)</span>
+            <label
+              className={cn(
+                'flex items-center justify-between gap-2.5 min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200',
+                bulkAnnualActiveForCycle ? 'cursor-pointer' : 'opacity-65 cursor-not-allowed'
+              )}
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <input
+                  type="checkbox"
+                  checked={bulkAnnualActiveForCycle ? bulkIncludeAnnual : false}
+                  disabled={!bulkAnnualActiveForCycle}
+                  onChange={(e) => setBulkIncludeAnnual(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0 disabled:cursor-not-allowed"
+                />
+                <span className="truncate">Include Annual Charges (once/yr)</span>
+              </span>
+              {!bulkAnnualActiveForCycle && (
+                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-slate-200/80 dark:bg-slate-700 text-slate-600 dark:text-slate-300 whitespace-nowrap shrink-0">
+                  {formatScheduledChargeStatus(launchConfig.annualCharges)}
+                </span>
+              )}
             </label>
-            <label className="flex items-center gap-2.5 min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={bulkIncludeOther}
-                onChange={(e) => setBulkIncludeOther(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
-              />
-              <span>Include Other Charges (this cycle)</span>
+            <label
+              className={cn(
+                'flex items-center justify-between gap-2.5 min-h-[44px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200',
+                bulkOtherActiveForCycle ? 'cursor-pointer' : 'opacity-65 cursor-not-allowed'
+              )}
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <input
+                  type="checkbox"
+                  checked={bulkOtherActiveForCycle ? bulkIncludeOther : false}
+                  disabled={!bulkOtherActiveForCycle}
+                  onChange={(e) => setBulkIncludeOther(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0 disabled:cursor-not-allowed"
+                />
+                <span className="truncate">Include Other Charges (this cycle)</span>
+              </span>
+              {!bulkOtherActiveForCycle && (
+                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-slate-200/80 dark:bg-slate-700 text-slate-600 dark:text-slate-300 whitespace-nowrap shrink-0">
+                  {formatScheduledChargeStatus(launchConfig.otherCharges)}
+                </span>
+              )}
             </label>
           </div>
 
@@ -5847,11 +6002,11 @@ export function AccountantFees() {
                   </span>
                 )}
               </span>
-              {(bulkIncludeAnnual || bulkIncludeOther) && (
+              {(effectiveBulkIncludeAnnual || effectiveBulkIncludeOther) && (
                 <span>
-                  {bulkIncludeAnnual ? `Annual: ${bulkScopeStats.annualToBillCount}/${bulkScopeStats.annualSkippedCount} skip` : ''}
-                  {bulkIncludeAnnual && bulkIncludeOther ? ' • ' : ''}
-                  {bulkIncludeOther ? `Other: ${bulkScopeStats.otherToBillCount}/${bulkScopeStats.otherSkippedCount} skip` : ''}
+                  {effectiveBulkIncludeAnnual ? `Annual: ${bulkScopeStats.annualToBillCount}/${bulkScopeStats.annualSkippedCount} skip` : ''}
+                  {effectiveBulkIncludeAnnual && effectiveBulkIncludeOther ? ' • ' : ''}
+                  {effectiveBulkIncludeOther ? `Other: ${bulkScopeStats.otherToBillCount}/${bulkScopeStats.otherSkippedCount} skip` : ''}
                 </span>
               )}
             </div>

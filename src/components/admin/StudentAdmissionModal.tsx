@@ -68,7 +68,6 @@ import { updateUser } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import {
   getFinanceLaunchConfig,
-  isAnnualChargeActiveForCycle,
   isOtherChargeActiveForCycle,
   getEffectiveBillingCycle,
 } from '@/lib/finance/launchConfig';
@@ -158,7 +157,7 @@ export function StudentAdmissionModal({
   const [admissionEntryMode, setAdmissionEntryMode] = useState<'existing' | 'new'>(() =>
     todayLocalYmd() < launchConfig.launchStartDate ? 'existing' : 'new'
   );
-  const [skipInitialMonthlyChallan, setSkipInitialMonthlyChallan] = useState(false);
+  const [skipInitialMonthlyChallan, setSkipInitialMonthlyChallan] = useState(true);
   const [monthlyFee, setMonthlyFee] = useState('');
   const [admissionFee, setAdmissionFee] = useState('');
   const [annualCharges, setAnnualCharges] = useState('');
@@ -171,7 +170,10 @@ export function StudentAdmissionModal({
   const [confirmNotDuplicate, setConfirmNotDuplicate] = useState(false);
 
   const effectiveEntryCycle = useMemo(() => {
-    const parsedAdm = admissionDate ? new Date(admissionDate) : new Date();
+    const rawAdm = admissionDate?.trim();
+    const parsedAdm = rawAdm
+      ? new Date(rawAdm.includes('T') ? rawAdm : `${rawAdm}T12:00:00`)
+      : new Date();
     const safeDate = Number.isNaN(parsedAdm.getTime()) ? new Date() : parsedAdm;
     return getEffectiveBillingCycle(activeTenant, safeDate);
   }, [admissionDate, activeTenant]);
@@ -289,7 +291,7 @@ export function StudentAdmissionModal({
     setAdmissionEntryMode(
       todayLocalYmd() < launchConfig.launchStartDate ? 'existing' : 'new'
     );
-    setSkipInitialMonthlyChallan(false);
+    setSkipInitialMonthlyChallan(true);
     setMonthlyFee('');
     setAdmissionFee('');
     setAnnualCharges('');
@@ -409,6 +411,9 @@ export function StudentAdmissionModal({
       setAdmissionFee('0');
       setAnnualCharges('0');
       setOtherCharges('0');
+      setCollectInitialFeeNow(false);
+      setInitialFeeCollected('');
+      setSkipInitialMonthlyChallan(true);
     } else {
       setSkipInitialMonthlyChallan(false);
     }
@@ -494,7 +499,12 @@ export function StudentAdmissionModal({
     [pin]
   );
   const isPinValid = pinValidation.valid;
-  const isMonthlyValid = parsedMonthly > 0;
+  const rawMonthlyTrimmed = monthlyFee.trim();
+  const rawMonthlyNumeric = rawMonthlyTrimmed === '' ? 0 : Number(rawMonthlyTrimmed);
+  const isMonthlyNumericNonNegative = Number.isFinite(rawMonthlyNumeric) && rawMonthlyNumeric >= 0;
+  const isMonthlyValid = isProfileOnlyMode
+    ? isMonthlyNumericNonNegative
+    : isMonthlyNumericNonNegative && parsedMonthly > 0;
 
   const isSection1Valid =
     isNameValid &&
@@ -530,7 +540,11 @@ export function StudentAdmissionModal({
     }
     if (!isBFormValid) return 'Student B-Form / NADRA ID (13 digits, e.g. 38301-1234567-1) is required for admission.';
     if (!isFatherCnicValid) return 'Father CNIC must be exactly 13 digits when provided.';
-    if (!isMonthlyValid) return 'Monthly tuition fee must be greater than Rs. 0.';
+    if (!isMonthlyValid) {
+      return isProfileOnlyMode
+        ? 'Monthly tuition rate must be a valid non-negative number (Rs. 0 or higher).'
+        : 'Monthly tuition fee must be greater than Rs. 0.';
+    }
     return '';
   }, [
     isNameValid,
@@ -555,6 +569,7 @@ export function StudentAdmissionModal({
     isBFormValid,
     isFatherCnicValid,
     isMonthlyValid,
+    isProfileOnlyMode,
   ]);
 
   const docsVerifiedCount = useMemo(
@@ -899,7 +914,9 @@ export function StudentAdmissionModal({
 
       setCompletedResult(result);
       toast.success(
-        parsedCollected > 0
+        result.feeRecords.length === 0
+          ? `Added existing student ${result.student.name} (${result.student.regNo}) — no challan created.`
+          : parsedCollected > 0
           ? `Admitted ${result.student.name} & collected Rs. ${parsedCollected.toLocaleString()} (${result.initialVoucherNo})`
           : `Student ${result.student.name} admitted (${result.student.regNo})!`
       );
@@ -1090,7 +1107,7 @@ Welcome to the BLS School Community!`;
   const steps: { id: WizardStep; label: string; shortLabel: string; sub: string; icon: React.ReactNode }[] = [
     { id: 1, label: 'Profile & Photo', shortLabel: 'Profile', sub: 'Bio-data & Guardian', icon: <UserIcon className="h-3.5 w-3.5" /> },
     { id: 2, label: 'NADRA & Docs', shortLabel: 'NADRA', sub: `${docsVerifiedCount}/4 Verified`, icon: <ShieldCheck className="h-3.5 w-3.5" /> },
-    { id: 3, label: 'Fee & Counter', shortLabel: 'Fees', sub: `Rs. ${totalInitialPayable.toLocaleString()}`, icon: <Wallet className="h-3.5 w-3.5" /> },
+    { id: 3, label: 'Fee & Counter', shortLabel: 'Fees', sub: isProfileOnlyMode ? 'No Challan' : `Rs. ${totalInitialPayable.toLocaleString()}`, icon: <Wallet className="h-3.5 w-3.5" /> },
   ];
 
   const completedCollectedTotal = completedResult
@@ -1210,9 +1227,11 @@ Welcome to the BLS School Community!`;
             <span>
               {isSubmitting
                 ? 'Processing Admission...'
+                : isProfileOnlyMode
+                ? 'Add Existing Student (No Challan)'
                 : collectInitialFeeNow && parsedCollected > 0
                 ? `Save Admission & Receive Rs. ${parsedCollected.toLocaleString()}`
-                : 'Register Student'}
+                : 'Admit Student & Create Challan'}
             </span>
           </Button>
         )}
@@ -1227,7 +1246,9 @@ Welcome to the BLS School Community!`;
       title={completedResult ? 'Admission Registered Successfully!' : 'BLS Student Admission Wizard'}
       subtitle={
         completedResult
-          ? 'Student record, parent link & fee ledger created.'
+          ? completedResult.feeRecords.length === 0
+            ? 'Student profile & parent link saved. No fee challan was created.'
+            : 'Student record, parent link & fee ledger created.'
           : 'Profile, NADRA documents & fee setup.'
       }
       maxWidth="2xl"
@@ -1554,14 +1575,28 @@ Welcome to the BLS School Community!`;
 
                 <div className="space-y-2">
                   <h2 className="text-sm font-bold text-blue-800 border-b border-emerald-600 pb-1">
-                    4. ALLOCATED FEE STRUCTURE RATES
+                    {completedResult.feeRecords.length === 0
+                      ? '4. EXISTING STUDENT (DATA ENTRY) — NO INITIAL FEE / CHALLAN CHARGED'
+                      : '4. ALLOCATED FEE STRUCTURE RATES'}
                   </h2>
                   <div className="bg-slate-50 p-3 rounded-lg border border-slate-200 grid grid-cols-2 gap-y-1.5">
+                    {completedResult.feeRecords.length === 0 && (
+                      <>
+                        <span className="text-emerald-700 font-bold">Entry Mode:</span>
+                        <span className="font-bold text-emerald-700">
+                          Existing Student (Data Entry) — No Initial Fee / Challan Charged
+                        </span>
+                      </>
+                    )}
                     <span>Admission Fee (One-Time):</span>
                     <span className="font-bold">
                       Rs. {(completedResult.student.admissionFee || 0).toLocaleString()}
                     </span>
-                    <span>Base Monthly Tuition Fee:</span>
+                    <span>
+                      {completedResult.feeRecords.length === 0
+                        ? 'Monthly Tuition Rate (Profile Only):'
+                        : 'Base Monthly Tuition Fee:'}
+                    </span>
                     <span className="font-bold">
                       Rs. {(completedResult.student.monthlyFee || 0).toLocaleString()}
                     </span>
@@ -2238,9 +2273,9 @@ Welcome to the BLS School Community!`;
                         : 'bg-transparent border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-white/60 dark:hover:bg-slate-800/60'
                     )}
                   >
-                    <p className="text-xs font-extrabold">Existing Student (Data Entry)</p>
+                    <p className="text-xs font-extrabold">Existing Student (Data Only)</p>
                     <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                      Monthly fee only • Admission &amp; Annual Rs 0
+                      Student only • No fee, challan or expense
                     </p>
                   </button>
                   <button
@@ -2255,47 +2290,57 @@ Welcome to the BLS School Community!`;
                   >
                     <p className="text-xs font-extrabold">New Admission (Fresh Student)</p>
                     <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                      Admission + Annual + Monthly fee
+                      Admission + Annual + Monthly fee &amp; challan
                     </p>
                   </button>
                 </div>
                 {admissionEntryMode === 'existing' && (
-                  <label className="flex items-center gap-2.5 pt-1 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer min-h-[36px]">
-                    <input
-                      type="checkbox"
-                      checked={skipInitialMonthlyChallan}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setSkipInitialMonthlyChallan(checked);
-                        if (checked) {
-                          setCollectInitialFeeNow(false);
-                          setInitialFeeCollected('');
-                        }
-                      }}
-                      className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                    />
-                    <span>
-                      Profile only — do not create {effectiveEntryCycleLabel} challan now (generate later in Bulk Challans)
-                    </span>
-                  </label>
+                  <div className="space-y-2 pt-1">
+                    {isProfileOnlyMode && (
+                      <div className="flex items-start gap-2 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-3 py-2 text-xs text-emerald-900 dark:text-emerald-200">
+                        <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                        <p className="min-w-0 leading-snug">
+                          <strong>Data Entry Only:</strong> Only the student profile (and optional parent link) will be saved. <strong>NO fee challan, charge, or expense</strong> will be generated now.
+                        </p>
+                      </div>
+                    )}
+                    <label className="flex items-center gap-2.5 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer min-h-[36px]">
+                      <input
+                        type="checkbox"
+                        checked={!skipInitialMonthlyChallan}
+                        onChange={(e) => {
+                          const shouldGenerateChallan = e.target.checked;
+                          setSkipInitialMonthlyChallan(!shouldGenerateChallan);
+                          if (!shouldGenerateChallan) {
+                            setCollectInitialFeeNow(false);
+                            setInitialFeeCollected('');
+                          }
+                        }}
+                        className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                      />
+                      <span>
+                        Also generate {effectiveEntryCycleLabel} monthly challan now (optional)
+                      </span>
+                    </label>
+                  </div>
                 )}
               </div>
 
               <div className="grid grid-cols-1 min-[380px]:grid-cols-2 md:grid-cols-4 gap-3">
                 <div className="flex flex-col justify-between min-w-0">
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Monthly Fee (Rs.) *
+                    {isProfileOnlyMode ? 'Monthly Tuition Rate (Profile Only)' : 'Monthly Fee (Rs.) *'}
                   </label>
                   <input
                     type="number"
                     min={0}
-                    required
+                    required={!isProfileOnlyMode}
                     value={monthlyFee}
                     onChange={(e) => {
                       touchedFeeFieldsRef.current.monthlyFee = true;
                       setMonthlyFee(e.target.value);
                     }}
-                    placeholder="3000"
+                    placeholder={isProfileOnlyMode ? '0' : '3000'}
                     className="w-full min-h-[44px] h-11 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-base sm:text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>

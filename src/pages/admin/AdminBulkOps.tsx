@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import {
   Printer,
@@ -22,6 +23,8 @@ import { EVENTS, useEventListener } from '@/lib/events';
 import { computeChallanChargeBreakdown } from '@/lib/financeEngine';
 import {
   getEffectiveBillingCycle,
+  getSuggestedChallanCycle,
+  getUpcomingChallanCycles,
   getFinanceLaunchConfig,
   isAnnualChargeActiveForCycle,
   isOtherChargeActiveForCycle,
@@ -74,17 +77,26 @@ export function AdminBulkOps() {
     [activeTenant]
   );
 
-  const [month, setMonth] = useState(() => getEffectiveBillingCycle(activeTenant).month);
-  const [year, setYear] = useState(() => getEffectiveBillingCycle(activeTenant).year);
+  const suggestedCycle = useMemo(
+    () => getSuggestedChallanCycle(activeTenant),
+    [activeTenant]
+  );
+  const upcomingCycles = useMemo(
+    () => getUpcomingChallanCycles(activeTenant, 3),
+    [activeTenant]
+  );
+
+  const [month, setMonth] = useState(() => suggestedCycle.month);
+  const [year, setYear] = useState(() => suggestedCycle.year);
   const cycleTouchedRef = useRef(false);
 
   useEffect(() => {
     if (cycleTouchedRef.current) return;
-    const cycle = getEffectiveBillingCycle(activeTenant);
-    setMonth(cycle.month);
-    setYear(cycle.year);
-  }, [activeTenant, launchConfig.startMonth, launchConfig.startYear]);
+    setMonth(suggestedCycle.month);
+    setYear(suggestedCycle.year);
+  }, [suggestedCycle.month, suggestedCycle.year]);
   const [dueDayInput, setDueDayInput] = useState('8');
+  const [customDueDate, setCustomDueDate] = useState('');
   const [lateFineInput, setLateFineInput] = useState('300');
   const [includeAnnualCharges, setIncludeAnnualCharges] = useState(false);
   const [includeOtherCharges, setIncludeOtherCharges] = useState(false);
@@ -265,20 +277,33 @@ export function AdminBulkOps() {
       (activeTenant?.id ? localStorage.getItem(`bls_school_name_${activeTenant.id}`) : null) ||
       localStorage.getItem('bls_school_name') ||
       undefined;
+    const resolvedCustomDueDate = /^\d{4}-\d{2}-\d{2}$/.test(customDueDate.trim())
+      ? customDueDate.trim()
+      : undefined;
+    const customDueDay = resolvedCustomDueDate
+      ? parseInt(resolvedCustomDueDate.slice(8, 10), 10) || undefined
+      : undefined;
     const opts: BulkChallanPrintOptions & {
       includeAnnualCharges?: boolean;
       includeOtherCharges?: boolean;
+      dueDateOverride?: string;
     } = {
       monthYear: monthYearLabel,
-      ...(singleCls
+      ...(resolvedCustomDueDate
         ? {
-            dueDayOfMonth: singleCls.dueDayOfMonth ?? dueDayOfMonth,
-            lateFine: singleCls.defaultLateFine ?? lateFine,
+            dueDateOverride: resolvedCustomDueDate,
+            ...(customDueDay ? { dueDayOfMonth: customDueDay } : {}),
+            lateFine: singleCls ? (singleCls.defaultLateFine ?? lateFine) : lateFine,
           }
-        : {
-            dueDayOfMonth,
-            lateFine,
-          }),
+        : singleCls
+          ? {
+              dueDayOfMonth: singleCls.dueDayOfMonth ?? dueDayOfMonth,
+              lateFine: singleCls.defaultLateFine ?? lateFine,
+            }
+          : {
+              dueDayOfMonth,
+              lateFine,
+            }),
       includeAnnualCharges: effectiveIncludeAnnual,
       includeOtherCharges: effectiveIncludeOther,
       includeAnnualAndOther: false,
@@ -407,13 +432,19 @@ export function AdminBulkOps() {
           </div>
 
           {activeTab === 'challans' && (
-            <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full lg:w-auto shrink-0">
+            <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto shrink-0">
+              <Link
+                to="/admin/fees"
+                className="inline-flex items-center justify-center min-h-[44px] px-3.5 rounded-xl text-xs font-semibold border border-indigo-200 dark:border-indigo-800 bg-indigo-50/80 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/80 dark:hover:bg-indigo-950/70 transition-colors whitespace-nowrap w-full sm:w-auto"
+              >
+                Generate &amp; Single Challans →
+              </Link>
               <Button
                 type="button"
                 variant="outline"
                 disabled={allSchoolItems.length === 0}
                 onClick={() => void handleDownloadPythonClassChallans('All School Classes', allSchoolItems)}
-                className="min-h-[44px] px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 justify-center whitespace-nowrap tabular-nums"
+                className="min-h-[44px] flex-1 sm:flex-none px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 justify-center whitespace-nowrap tabular-nums"
               >
                 <FileDown className="h-4 w-4 shrink-0" />
                 <span>A4 PDF ({allSchoolItems.length})</span>
@@ -422,7 +453,7 @@ export function AdminBulkOps() {
                 type="button"
                 disabled={allSchoolItems.length === 0}
                 onClick={() => handlePrintClassChallans('All School Classes', allSchoolItems)}
-                className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm inline-flex items-center gap-1.5 justify-center whitespace-nowrap tabular-nums"
+                className="min-h-[44px] flex-1 sm:flex-none px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-sm inline-flex items-center gap-1.5 justify-center whitespace-nowrap tabular-nums"
               >
                 <Printer className="h-4 w-4 shrink-0" />
                 <span>Print All ({allSchoolItems.length})</span>
@@ -464,7 +495,44 @@ export function AdminBulkOps() {
 
           {/* Challan Batch Settings Strip */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-sm space-y-3 min-w-0">
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mr-1">
+                  Quick Cycle
+                </span>
+                {upcomingCycles.map((cycle) => {
+                  const isSelected =
+                    month.toLowerCase() === cycle.month.toLowerCase() &&
+                    resolvedYear === cycle.year;
+                  return (
+                    <button
+                      key={cycle.label}
+                      type="button"
+                      onClick={() => {
+                        cycleTouchedRef.current = true;
+                        setMonth(cycle.month);
+                        setYear(cycle.year);
+                      }}
+                      className={cn(
+                        'min-h-[34px] px-3 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap',
+                        isSelected
+                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                          : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                      )}
+                    >
+                      {cycle.label}
+                    </button>
+                  );
+                })}
+              </div>
+              {suggestedCycle.isAdvanceWindow && (
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 whitespace-nowrap">
+                  25th+ Advance Window
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 items-end">
               <div className="min-w-0">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1 flex items-center gap-1">
                   <Calendar className="h-3.5 w-3.5 text-slate-400 shrink-0" /> Month
@@ -523,6 +591,28 @@ export function AdminBulkOps() {
                 />
               </div>
               <div className="min-w-0">
+                <div className="flex items-center justify-between gap-1 mb-1">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 truncate">
+                    Custom Due Date
+                  </label>
+                  {customDueDate && (
+                    <button
+                      type="button"
+                      onClick={() => setCustomDueDate('')}
+                      className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline whitespace-nowrap shrink-0"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="date"
+                  value={customDueDate}
+                  onChange={(e) => setCustomDueDate(e.target.value)}
+                  className="w-full h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white tabular-nums focus:ring-2 focus:ring-emerald-500 outline-none"
+                />
+              </div>
+              <div className="min-w-0">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
                   Late Fine (Rs.)
                 </label>
@@ -538,7 +628,7 @@ export function AdminBulkOps() {
                   className="w-full h-11 min-h-[44px] rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3 text-sm sm:text-xs font-semibold text-slate-900 dark:text-white tabular-nums focus:ring-2 focus:ring-emerald-500 outline-none"
                 />
               </div>
-              <div className="col-span-2 lg:col-span-4 grid grid-cols-1 sm:grid-cols-3 gap-2 pt-0.5">
+              <div className="col-span-2 lg:col-span-5 grid grid-cols-1 sm:grid-cols-3 gap-2 pt-0.5">
                 <label
                   className={cn(
                     'flex items-center justify-between gap-2 min-h-[44px] px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 select-none transition-colors',

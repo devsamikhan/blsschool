@@ -909,7 +909,7 @@ export interface AdmitStudentInput {
   confirmExistingParentLink?: boolean;
   /** 'existing' = pre-launch / record migration (monthly only, optional skip challan); 'new' = fresh admission (admission + annual + monthly). */
   admissionEntryMode?: 'existing' | 'new';
-  /** When true (typically with admissionEntryMode === 'existing'), saves student profile without creating initial vouchers. */
+  /** Defaults to true when admissionEntryMode === 'existing' (profile only, zero challans/payments/journals/expenses). Pass false explicitly to opt in to creating the monthly challan. */
   skipInitialMonthlyChallan?: boolean;
 }
 
@@ -961,7 +961,7 @@ export const admitStudentWithInitialFees = async (
 
   const baseMonthly = validateFeeAmount(input.monthlyFee, 'monthlyFee');
   const isExistingEntry = input.admissionEntryMode === 'existing';
-  const skipInitialChallans = Boolean(isExistingEntry && input.skipInitialMonthlyChallan);
+  const skipInitialChallans = isExistingEntry && input.skipInitialMonthlyChallan !== false;
   const admDue = isExistingEntry ? 0 : validateFeeAmount(input.admissionFee, 'admissionFee');
   const annDue = isExistingEntry ? 0 : validateFeeAmount(input.annualCharges, 'annualCharges');
   const othDue = isExistingEntry ? 0 : validateFeeAmount(input.otherCharges, 'otherCharges');
@@ -1427,7 +1427,9 @@ export const admitStudentWithInitialFees = async (
         action: `Admitted ${savedStudent.name} (${assignedRegNo}) into ${resolvedClassName}${
           collected > 0
             ? ` — Initial Rs. ${collected.toLocaleString()} collected via ${mode.toUpperCase()} [${initialVoucherNo}]`
-            : ''
+            : skipInitialChallans
+              ? ' — Existing student data entry (no initial challan)'
+              : ''
         }`,
         user: recordedBy,
         role: input.recordedByRole || 'principal',

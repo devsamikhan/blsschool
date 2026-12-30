@@ -159,6 +159,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
       { name: 'Student ID Cards', href: '/admin/student-cards', icon: IdCard, moduleKey: 'pro_print', section: 'Campus' },
       { name: 'QR Attendance', href: '/admin/qr-attendance', icon: QrCode, moduleKey: 'attendance', section: 'Campus' },
       { name: 'Bulk Operations', href: '/admin/bulk', icon: Upload, section: 'Campus' },
+      { name: 'Fee Collection', href: '/admin/fees', icon: CreditCard, moduleKey: 'fees', section: 'System' },
       { name: 'Accounting & Inventory', href: '/admin/accounting-erp', icon: BookOpen, moduleKeys: ['fees', 'inventory'], section: 'System' },
       { name: 'School & DB Settings', href: '/admin/settings', icon: Settings, section: 'System' },
     ],

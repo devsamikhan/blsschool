@@ -2230,20 +2230,8 @@ export async function recordOtherIncome(
       (recentIncNos ?? []).map((r) => r.income_no as string | null)
     );
 
-    const je = await postJournalEntry(tenantId, {
-      entryDate: params.incomeDate,
-      sourceType: 'other_income',
-      sourceId: incomeId,
-      description: `Other Income ${incomeNo} - ${params.payerName}`,
-      reference: incomeNo,
-      createdBy: params.createdBy,
-      lines: [
-        { account_id: debitCoaId, debit: amount, credit: 0, description: params.description },
-        { account_id: params.incomeAccountId, debit: 0, credit: amount, description: params.description },
-      ],
-    });
-
-    const { data, error } = await supabase
+    // Insert income_entries FIRST so a failed write/permission check can never leave an orphaned Journal Entry
+    const { data: insertedRow, error } = await supabase
       .from('income_entries')
       .insert({
         id: incomeId,
@@ -2256,13 +2244,41 @@ export async function recordOtherIncome(
         bank_account_id: params.bankAccountId ?? null,
         payer_name: params.payerName,
         description: params.description,
-        journal_entry_id: je.id,
+        journal_entry_id: null,
         created_by: params.createdBy,
       })
       .select('*')
       .single();
 
-    if (error || !data) throw new Error(error?.message || 'Failed to record income entry.');
+    if (error || !insertedRow) throw new Error(error?.message || 'Failed to record income entry.');
+
+    let je: JournalEntry;
+    try {
+      je = await postJournalEntry(tenantId, {
+        entryDate: params.incomeDate,
+        sourceType: 'other_income',
+        sourceId: incomeId,
+        description: `Other Income ${incomeNo} - ${params.payerName}`,
+        reference: incomeNo,
+        createdBy: params.createdBy,
+        lines: [
+          { account_id: debitCoaId, debit: amount, credit: 0, description: params.description },
+          { account_id: params.incomeAccountId, debit: 0, credit: amount, description: params.description },
+        ],
+      });
+    } catch (jeErr) {
+      await supabase.from('income_entries').delete().eq('id', incomeId).eq('tenant_id', tenantId);
+      throw jeErr;
+    }
+
+    const { data: updatedRow } = await supabase
+      .from('income_entries')
+      .update({ journal_entry_id: je.id })
+      .eq('id', incomeId)
+      .eq('tenant_id', tenantId)
+      .select('*')
+      .single();
+    const data = updatedRow || { ...insertedRow, journal_entry_id: je.id };
     return data as IncomeEntry;
   }
 
@@ -2378,37 +2394,8 @@ export async function recordExpenseWithJournal(
       (recentExpNos ?? []).map((r) => r.expense_no as string | null)
     );
 
-    let journalEntryId: string | null = null;
-    if (approvalStatus === 'approved') {
-      const creditCoaId = await resolveCashOrBankCoaId(tenantId, params.paymentMethod, params.bankAccountId);
-      const je = await postJournalEntry(tenantId, {
-        entryDate: params.expenseDate,
-        sourceType: 'expense',
-        sourceId: expenseId,
-        description: `Expense ${expenseNo}: ${params.title}`,
-        reference: expenseNo,
-        createdBy: params.createdBy,
-        lines: [
-          {
-            account_id: params.expenseAccountId,
-            debit: amount,
-            credit: 0,
-            description: params.title,
-            vendor_id: params.vendorId ?? null,
-          },
-          {
-            account_id: creditCoaId,
-            debit: 0,
-            credit: amount,
-            description: params.title,
-            vendor_id: params.vendorId ?? null,
-          },
-        ],
-      });
-      journalEntryId = je.id;
-    }
-
-    const { data, error } = await supabase
+    // Insert expense_entries FIRST so a failed write/permission check can never leave an orphaned Journal Entry
+    const { data: insertedExp, error } = await supabase
       .from('expense_entries')
       .insert({
         id: expenseId,
@@ -2426,14 +2413,58 @@ export async function recordExpenseWithJournal(
         approval_status: approvalStatus,
         approved_by: approvalStatus === 'approved' ? params.createdBy : null,
         approved_at: approvalStatus === 'approved' ? now : null,
-        journal_entry_id: journalEntryId,
+        journal_entry_id: null,
         created_by: params.createdBy,
       })
       .select('*')
       .single();
 
-    if (error || !data) throw new Error(error?.message || 'Failed to record expense.');
-    return data as ExpenseEntry;
+    if (error || !insertedExp) throw new Error(error?.message || 'Failed to record expense.');
+
+    let journalEntryId: string | null = null;
+    if (approvalStatus === 'approved') {
+      try {
+        const creditCoaId = await resolveCashOrBankCoaId(tenantId, params.paymentMethod, params.bankAccountId);
+        const je = await postJournalEntry(tenantId, {
+          entryDate: params.expenseDate,
+          sourceType: 'expense',
+          sourceId: expenseId,
+          description: `Expense ${expenseNo}: ${params.title}`,
+          reference: expenseNo,
+          createdBy: params.createdBy,
+          lines: [
+            {
+              account_id: params.expenseAccountId,
+              debit: amount,
+              credit: 0,
+              description: params.title,
+              vendor_id: params.vendorId ?? null,
+            },
+            {
+              account_id: creditCoaId,
+              debit: 0,
+              credit: amount,
+              description: params.title,
+              vendor_id: params.vendorId ?? null,
+            },
+          ],
+        });
+        journalEntryId = je.id;
+      } catch (jeErr) {
+        await supabase.from('expense_entries').delete().eq('id', expenseId).eq('tenant_id', tenantId);
+        throw jeErr;
+      }
+      const { data: updatedExp } = await supabase
+        .from('expense_entries')
+        .update({ journal_entry_id: journalEntryId })
+        .eq('id', expenseId)
+        .eq('tenant_id', tenantId)
+        .select('*')
+        .single();
+      return (updatedExp || { ...insertedExp, journal_entry_id: journalEntryId }) as ExpenseEntry;
+    }
+
+    return insertedExp as ExpenseEntry;
   }
 
   const expenseNo = nextSequenceNo(

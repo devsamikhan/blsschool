@@ -1110,7 +1110,11 @@ interface NormalizedChallanEntry {
   otherCharges: number;
   annualAndOther: number;
   arrearsAmount: number;
+  unpaidMonths: string[];
   unpaidMonthsCount: number;
+  prevArrearsAmount: number;
+  prevUnpaidMonths: string[];
+  combinedWithArrears: number;
   appliedLateFine: number;
   paidAmount: number;
   receivedAmount: number;
@@ -1193,6 +1197,30 @@ function getPdfChallanStatusStyle(statusLower: string): {
   return { pillBg: SLATE_900, noteColor: SLATE_700, wmText: '', wmHex: '' };
 }
 
+function normalizePdfMonthList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((item) => safeStr(item, ''))
+    .filter(Boolean);
+}
+
+function formatPdfUnpaidMonthsSummary(months: string[]): string {
+  if (months.length === 0) return '';
+  if (months.length <= 3) return months.join(', ');
+  return `${months.slice(0, 2).join(', ')} +${months.length - 2} more`;
+}
+
+function pdfFormatDueDateLabel(rawDate: string): string {
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})/.exec(rawDate.trim());
+  if (ymd) {
+    const dt = new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]));
+    if (!Number.isNaN(dt.getTime())) {
+      return dt.toLocaleDateString('en-GB');
+    }
+  }
+  return rawDate.slice(0, 16);
+}
+
 function normalizeChallanPaymentHistory(rawList: unknown): NormalizedChallanPaymentItem[] {
   if (!Array.isArray(rawList) || rawList.length === 0) return [];
   const seen = new Set<string>();
@@ -1266,11 +1294,13 @@ function normalizeChallanEntry(
       : monthPart || new Date().toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
   const dueOrdinal = safeStr(raw.dueDayOrdinal);
   const dueDateRaw = safeStr(raw.dueDate);
-  const dueLabel = dueOrdinal
-    ? `${dueOrdinal} ${monthYear}`
-    : dueDateRaw
-      ? dueDateRaw.slice(0, 16)
-      : `08th ${monthYear}`;
+  const dueLabel = dueDateRaw && /^\d{4}-\d{2}-\d{2}/.test(dueDateRaw)
+    ? pdfFormatDueDateLabel(dueDateRaw)
+    : dueOrdinal
+      ? `${dueOrdinal} ${monthYear}`
+      : dueDateRaw
+        ? pdfFormatDueDateLabel(dueDateRaw)
+        : `08th ${monthYear}`;
   const status = safeStr(raw.status).toUpperCase();
 
   const grossMonthly = safeNum(raw.grossMonthly ?? raw.baseFee ?? raw.totalFee, 0);
@@ -1291,7 +1321,18 @@ function normalizeChallanEntry(
   const annualAndOther = annualCharges + otherCharges;
 
   const arrearsAmount = Math.max(0, safeNum(raw.arrearsAmount, 0));
-  const unpaidMonthsCount = Math.max(0, Math.floor(safeNum(raw.unpaidMonthsCount, 0)));
+  const unpaidMonths = normalizePdfMonthList(raw.unpaidMonths ?? raw.unpaid_months);
+  const unpaidMonthsCount = Math.max(
+    unpaidMonths.length,
+    Math.floor(safeNum(raw.unpaidMonthsCount ?? raw.unpaid_months_count, 0))
+  );
+  const prevArrearsAmount = Math.max(
+    0,
+    safeNum(raw.prevArrearsAmount ?? raw.prev_arrears_amount, 0)
+  );
+  const prevUnpaidMonths = normalizePdfMonthList(
+    raw.prevUnpaidMonths ?? raw.prev_unpaid_months
+  );
   const appliedLateFine = Math.max(0, safeNum(raw.appliedLateFine, 0));
   const lateFine = Math.max(0, safeNum(raw.standardLateFine ?? raw.lateFine, 0));
 
@@ -1338,6 +1379,12 @@ function normalizeChallanEntry(
   );
 
   const statusLower = status.toLowerCase();
+  const currentDueForCombo =
+    balance > 0 ? balance : statusLower === 'paid' ? 0 : totalPayable;
+  const combinedWithArrears = safeNum(
+    raw.combinedWithArrears ?? raw.combined_with_arrears,
+    prevArrearsAmount > 0 ? currentDueForCombo + prevArrearsAmount : currentDueForCombo
+  );
   const explicitDaysOverdue = raw.daysOverdue;
   const daysOverdue =
     statusLower === 'paid'
@@ -1385,7 +1432,11 @@ function normalizeChallanEntry(
     otherCharges,
     annualAndOther,
     arrearsAmount,
+    unpaidMonths,
     unpaidMonthsCount,
+    prevArrearsAmount,
+    prevUnpaidMonths,
+    combinedWithArrears,
     appliedLateFine,
     paidAmount: receivedAmount,
     receivedAmount,
@@ -1601,9 +1652,14 @@ function renderChallanColumn(
   const isPaid = entry.receivedAmount > 0;
   const hasDiscount = entry.discountAmount > 0 && entry.tuitionFee > 0;
   const hasTotalHelper = entry.arrearsAmount > 0 || entry.appliedLateFine > 0;
+  const unpaidMonthsSummary =
+    entry.unpaidMonths.length > 0
+      ? formatPdfUnpaidMonthsSummary(entry.unpaidMonths)
+      : `${entry.unpaidMonthsCount || 1}m`;
+  const prevUnpaidMonthsSummary = formatPdfUnpaidMonthsSummary(entry.prevUnpaidMonths);
   const totalHelperParts: string[] = [];
   if (entry.arrearsAmount > 0) {
-    totalHelperParts.push(`Incl. Arrears (${entry.unpaidMonthsCount || 1}m): ${fmtMoney(entry.arrearsAmount)}`);
+    totalHelperParts.push(`Prev. Arrears (${unpaidMonthsSummary}): ${fmtMoney(entry.arrearsAmount)}`);
   }
   if (entry.appliedLateFine > 0) {
     totalHelperParts.push(`Incl. Late Fine: ${fmtMoney(entry.appliedLateFine)}`);
@@ -1946,6 +2002,34 @@ function renderChallanColumn(
   });
 
   cy += 7;
+
+  // Explicit unpaid previous month notice / single-voucher memo strip
+  if (entry.arrearsAmount > 0 || entry.prevArrearsAmount > 0) {
+    const isBulkNotice = entry.arrearsAmount > 0;
+    const noticeText = isBulkNotice
+      ? `Previous Fee Unpaid: ${unpaidMonthsSummary} (${fmtMoney(entry.arrearsAmount)}) - please clear with this challan.`
+      : `Previous Unpaid Fee: ${prevUnpaidMonthsSummary || 'Prior Month(s)'} (${fmtMoney(entry.prevArrearsAmount)}) * Total w/ Arrears: ${fmtMoney(entry.combinedWithArrears)}`;
+    const wrappedNotice = wrapTextToWidth(noticeText, innerW - 16, 6.2, 'F2').slice(0, 2);
+    const noticeH = wrappedNotice.length > 1 ? 21 : 14.5;
+    page.drawRoundedRect(innerX, cy, innerW, noticeH, {
+      radius: 3.5,
+      fillHex: isBulkNotice ? '#FFF1F2' : '#FFFBEB',
+      strokeHex: isBulkNotice ? '#FECDD3' : '#FCD34D',
+      lineWidth: 0.6,
+    });
+    page.drawRect(innerX, cy, 3, noticeH, {
+      fillHex: isBulkNotice ? '#BE123C' : '#D97706',
+    });
+    wrappedNotice.forEach((line, idx) => {
+      page.drawText(line, innerX + 8, cy + 9.6 + idx * 8.2, {
+        font: 'F2',
+        size: 6.2,
+        colorHex: isBulkNotice ? '#9F1239' : '#92400E',
+        maxWidthPt: innerW - 14,
+      });
+    });
+    cy += noticeH + 5;
+  }
 
   // Compact Left-Aligned BLS Helpline strip + optional bankInfo
   const hasBankInfo = Boolean(entry.bankInfo);
@@ -2478,7 +2562,41 @@ export function generateClientA4ReceiptPdfBytes(payload: Record<string, unknown>
       colorHex: RED_DARK,
     });
   }
-  cy += highlightH + 22;
+  cy += highlightH + 14;
+
+  // Optional single-voucher memo strip for prior unpaid monthly invoices
+  const receiptPrevArrears = Math.max(
+    0,
+    safeNum(payload.prevArrearsAmount ?? payload.prev_arrears_amount, 0)
+  );
+  if (receiptPrevArrears > 0) {
+    const receiptPrevMonths = normalizePdfMonthList(
+      payload.prevUnpaidMonths ?? payload.prev_unpaid_months
+    );
+    const receiptPrevLabel = formatPdfUnpaidMonthsSummary(receiptPrevMonths) || 'Prior Month(s)';
+    const receiptCombined = safeNum(
+      payload.combinedWithArrears ?? payload.combined_with_arrears,
+      (balance > 0 ? balance : status === 'PAID' ? 0 : totalFee) + receiptPrevArrears
+    );
+    const memoText = `Previous Unpaid Fee: ${receiptPrevLabel} (${fmtMoney(receiptPrevArrears)}) * Total w/ Arrears: ${fmtMoney(receiptCombined)}`;
+    const memoH = 24;
+    page.drawRoundedRect(margin, cy, contentW, memoH, {
+      radius: 4,
+      fillHex: '#FFFBEB',
+      strokeHex: '#FCD34D',
+      lineWidth: 0.8,
+    });
+    page.drawRect(margin, cy, 4, memoH, { fillHex: '#D97706' });
+    page.drawText(memoText, margin + 12, cy + 15.2, {
+      font: 'F2',
+      size: 8.2,
+      colorHex: '#92400E',
+      maxWidthPt: contentW - 22,
+    });
+    cy += memoH + 12;
+  } else {
+    cy += 8;
+  }
 
   // Payment History (if provided)
   if (Array.isArray(payload.payments) && payload.payments.length > 0) {

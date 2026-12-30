@@ -3730,6 +3730,8 @@ export function UserManagement() {
         classes={classes}
         existingUsers={users}
         defaultClassId={admissionDefaultClassId}
+        recordedBy={authUser?.name}
+        recordedByRole={authUser?.role}
         onSuccess={() => fetchUsers()}
       />
 

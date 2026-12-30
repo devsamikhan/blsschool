@@ -679,6 +679,26 @@ def _extract_audit_info(payload: Dict[str, Any]) -> Dict[str, str]:
     }
 
 
+def _normalize_month_list(raw: Any) -> List[str]:
+    if not isinstance(raw, list):
+        return []
+    out: List[str] = []
+    for item in raw:
+        txt = _safe_str(item, "")
+        if txt:
+            out.append(txt)
+    return out
+
+
+def _format_unpaid_months_summary(months: Sequence[str]) -> str:
+    clean = [m for m in (_safe_str(x, "") for x in months) if m]
+    if not clean:
+        return ""
+    if len(clean) <= 3:
+        return ", ".join(clean)
+    return f"{', '.join(clean[:2])} +{len(clean) - 2} more"
+
+
 def _resolve_challan_numbers(payload: Dict[str, Any]) -> Dict[str, Any]:
     is_bulk_shape = (
         "totalWithinDue" in payload
@@ -709,7 +729,31 @@ def _resolve_challan_numbers(payload: Dict[str, Any]) -> Dict[str, Any]:
         other_charges = annual_and_other
 
     arrears_amount = max(0.0, _safe_num(payload.get("arrearsAmount"), 0.0))
-    unpaid_months_count = int(max(0.0, _safe_num(payload.get("unpaidMonthsCount"), 0.0)))
+    raw_unpaid_months = (
+        payload.get("unpaidMonths")
+        if payload.get("unpaidMonths") is not None
+        else payload.get("unpaid_months")
+    )
+    unpaid_months = _normalize_month_list(raw_unpaid_months)
+    raw_unpaid_count = (
+        payload.get("unpaidMonthsCount")
+        if payload.get("unpaidMonthsCount") is not None
+        else payload.get("unpaid_months_count")
+    )
+    unpaid_months_count = max(len(unpaid_months), int(max(0.0, _safe_num(raw_unpaid_count, 0.0))))
+
+    raw_prev_arrears = (
+        payload.get("prevArrearsAmount")
+        if payload.get("prevArrearsAmount") is not None
+        else payload.get("prev_arrears_amount")
+    )
+    prev_arrears_amount = max(0.0, _safe_num(raw_prev_arrears, 0.0))
+    raw_prev_months = (
+        payload.get("prevUnpaidMonths")
+        if payload.get("prevUnpaidMonths") is not None
+        else payload.get("prev_unpaid_months")
+    )
+    prev_unpaid_months = _normalize_month_list(raw_prev_months)
 
     paid_raw = payload.get("receivedAmount")
     if paid_raw is None:
@@ -814,6 +858,19 @@ def _resolve_challan_numbers(payload: Dict[str, Any]) -> Dict[str, Any]:
         is_overdue = status == "overdue" or applied_late > 0
         primary_payable = total_fee
 
+    current_due_for_combo = (
+        balance if balance > 0 else (0.0 if status == "paid" else primary_payable)
+    )
+    raw_combined = (
+        payload.get("combinedWithArrears")
+        if payload.get("combinedWithArrears") is not None
+        else payload.get("combined_with_arrears")
+    )
+    combined_with_arrears = _safe_num(
+        raw_combined,
+        current_due_for_combo + prev_arrears_amount if prev_arrears_amount > 0 else current_due_for_combo,
+    )
+
     return {
         "is_bulk_shape": is_bulk_shape,
         "base_fee": base_fee,
@@ -823,7 +880,11 @@ def _resolve_challan_numbers(payload: Dict[str, Any]) -> Dict[str, Any]:
         "other_charges": other_charges,
         "annual_and_other": annual_and_other,
         "arrears_amount": arrears_amount,
+        "unpaid_months": unpaid_months,
         "unpaid_months_count": unpaid_months_count,
+        "prev_arrears_amount": prev_arrears_amount,
+        "prev_unpaid_months": prev_unpaid_months,
+        "combined_with_arrears": combined_with_arrears,
         "applied_late": applied_late,
         "standard_late": standard_late,
         "paid": paid,
@@ -1117,10 +1178,16 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
         bal_bg = "#F1F5F9"
 
     has_discount = nums["concession"] > 0 and nums["tuition_fee"] > 0
+    unpaid_months_summary = (
+        _format_unpaid_months_summary(nums["unpaid_months"])
+        or f"{nums['unpaid_months_count'] or 1}m"
+    )
+    prev_unpaid_summary = _format_unpaid_months_summary(nums["prev_unpaid_months"])
     total_helpers: List[str] = []
     if nums["arrears_amount"] > 0:
-        cnt = nums["unpaid_months_count"] or 1
-        total_helpers.append(f"Incl. Arrears ({cnt}m): {_fmt_money(nums['arrears_amount'], currency)}")
+        total_helpers.append(
+            f"Prev. Arrears ({unpaid_months_summary}): {_fmt_money(nums['arrears_amount'], currency)}"
+        )
     if nums["applied_late"] > 0:
         total_helpers.append(f"Incl. Late Fine: {_fmt_money(nums['applied_late'], currency)}")
     total_helper_str = " • ".join(total_helpers)
@@ -1556,6 +1623,29 @@ def _render_single_challan_page(item_data: Dict[str, Any]) -> Image.Image:
 
         y = table_top + total_table_h + 12
 
+        # Explicit unpaid previous month notice / single-voucher memo strip
+        if nums["arrears_amount"] > 0 or nums["prev_arrears_amount"] > 0:
+            is_bulk_notice = nums["arrears_amount"] > 0
+            notice_text = (
+                f"Previous Fee Unpaid: {unpaid_months_summary} ({_fmt_money(nums['arrears_amount'], currency)}) — please clear with this challan."
+                if is_bulk_notice
+                else f"Previous Unpaid Fee: {prev_unpaid_summary or 'Prior Month(s)'} ({_fmt_money(nums['prev_arrears_amount'], currency)}) • Total w/ Arrears: {_fmt_money(nums['combined_with_arrears'], currency)}"
+            )
+            f_notice = _load_font(12, bold=True)
+            notice_lines = _wrap_text(draw, notice_text, f_notice, inner_w - 30, max_lines=2)
+            notice_h = 42 if len(notice_lines) > 1 else 30
+            fill_bg = "#FFF1F2" if is_bulk_notice else "#FFFBEB"
+            border_c = "#FECDD3" if is_bulk_notice else "#FCD34D"
+            accent_c = "#BE123C" if is_bulk_notice else "#D97706"
+            text_c = "#9F1239" if is_bulk_notice else "#92400E"
+            draw.rounded_rectangle([ix0, y, ix1, y + notice_h], radius=7, fill=fill_bg, outline=border_c, width=1)
+            draw.rectangle([ix0, y, ix0 + 6, y + notice_h], fill=accent_c)
+            ny = y + 8
+            for nl in notice_lines:
+                draw.text((ix0 + 16, ny), nl, fill=text_c, font=f_notice)
+                ny += 16
+            y += notice_h + 10
+
         # Compact Left-Aligned BLS Helpline Strip + optional bankInfo
         hl_lbl = "BLS HELPLINE:"
         hl_lbl_w = _text_width(draw, hl_lbl, f_helpline_lbl)
@@ -1901,7 +1991,27 @@ def generate_a4_receipt_pdf(payload: Dict[str, Any]) -> bytes:
         draw.text((x0 + 24, wy), wl, fill=SLATE_700, font=f_words)
         wy += 20
 
-    y += sum_h + 26
+    y += sum_h + 18
+
+    # Optional single-voucher memo strip for prior unpaid monthly invoices
+    if nums["prev_arrears_amount"] > 0:
+        prev_lbl = _format_unpaid_months_summary(nums["prev_unpaid_months"]) or "Prior Month(s)"
+        memo_text = (
+            f"Previous Unpaid Fee: {prev_lbl} ({_fmt_money(nums['prev_arrears_amount'], currency)})"
+            f" • Total w/ Arrears: {_fmt_money(nums['combined_with_arrears'], currency)}"
+        )
+        memo_h = 52
+        draw.rounded_rectangle([x0, y, x1, y + memo_h], radius=8, fill="#FFFBEB", outline="#FCD34D", width=2)
+        draw.rectangle([x0, y, x0 + 8, y + memo_h], fill="#D97706")
+        draw.text(
+            (x0 + 20, y + 16),
+            _truncate_text(draw, memo_text, f_val, inner_w - 36),
+            fill="#92400E",
+            font=f_val,
+        )
+        y += memo_h + 16
+    else:
+        y += 8
 
     # Remarks box
     rem_h = 74

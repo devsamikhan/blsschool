@@ -5,6 +5,8 @@ import {
   calculateMultiMonthArrears,
   calculateStudentAdvanceWallet,
   convertNumberToWords,
+  getMonthYearSortKey,
+  getStudentPreviousDuesInvoices,
   hasAnnualChargeBilledForYear,
   hasOtherChargeBilledForCycle,
   isAdvanceFeeRecord,
@@ -12,6 +14,12 @@ import {
   roundMoney,
   sanitizeMoney,
 } from '../financeEngine';
+import {
+  DEFAULT_FINANCE_LAUNCH_CONFIG,
+  type FinanceLaunchConfig,
+  isFeeRecordOnOrAfterLaunch,
+  resolveMonthNumber,
+} from '../finance/launchConfig';
 import { printHtmlContentSafely, type PrintBridgeResult } from './printBridge';
 import {
   BUNDLED_DEFAULT_LOGO_PATH,
@@ -422,9 +430,94 @@ function getChallanStatusPalette(statusLower: string): {
   };
 }
 
+const SHORT_MONTH_LABELS = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+] as const;
+
+/**
+ * Formats a month + year pair into a concise label such as `"Jan 2027"`.
+ * Accepts either `(month, year)` or a combined string like `"January 2027"`.
+ */
+export function formatShortMonthYear(
+  month: string | number | undefined | null,
+  year?: string | number | undefined | null
+): string {
+  const rawMonth = String(month ?? '').trim();
+  const rawYear = String(year ?? '').trim();
+  const combinedMatch = /^([A-Za-z]+|\d{1,2})\s+(\d{4})$/.exec(rawMonth);
+  const monthToken = combinedMatch ? combinedMatch[1] : rawMonth;
+  const yearToken = combinedMatch ? combinedMatch[2] : rawYear;
+  const monthNum = resolveMonthNumber(monthToken);
+  const shortMonth =
+    monthNum !== null
+      ? SHORT_MONTH_LABELS[monthNum - 1]
+      : monthToken
+        ? monthToken.slice(0, 3)
+        : '';
+
+  if (shortMonth && yearToken) return `${shortMonth} ${yearToken}`;
+  return shortMonth || yearToken || '';
+}
+
+/**
+ * Formats a list of unpaid month labels compactly (truncating beyond 3 months,
+ * e.g. `Jan 2027, Feb 2027 +2 more`).
+ */
+export function formatUnpaidMonthsSummary(months: string[] | undefined | null): string {
+  const clean = Array.isArray(months)
+    ? months.map((m) => String(m || '').trim()).filter(Boolean)
+    : [];
+  if (clean.length === 0) return '';
+  if (clean.length <= 3) return clean.join(', ');
+  return `${clean.slice(0, 2).join(', ')} +${clean.length - 2} more`;
+}
+
+function parseLocalIsoDate(raw?: string): Date | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const ymdMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
+  if (ymdMatch) {
+    const y = Number(ymdMatch[1]);
+    const m = Number(ymdMatch[2]) - 1;
+    const d = Number(ymdMatch[3]);
+    const dt = new Date(y, m, d);
+    if (
+      !Number.isNaN(dt.getTime()) &&
+      dt.getFullYear() === y &&
+      dt.getMonth() === m &&
+      dt.getDate() === d
+    ) {
+      return dt;
+    }
+    return null;
+  }
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate());
+}
+
+function formatLocalDueDate(raw?: string): string {
+  const parsed = parseLocalIsoDate(raw);
+  if (!parsed) return '';
+  return parsed.toLocaleDateString('en-GB');
+}
+
+function toLocalYmdString(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 export interface BulkChallanPrintOptions {
   monthYear: string;
   dueDayOfMonth?: number;
+  /** Optional explicit YYYY-MM-DD due date override from Bulk Challans modal. */
+  dueDateOverride?: string;
+  /** Optional tenant finance launch config (defaults to 2027-01-01). */
+  launchConfig?: FinanceLaunchConfig;
   lateFine?: number;
   /** Backwards-compatible flag to include both annualCharges and otherCharges on bulk monthly challans. Default false. */
   includeAnnualAndOther?: boolean;
@@ -468,6 +561,7 @@ interface ResolvedChallanData {
   issueDate: string;
   monthYear: string;
   dueDayOrdinal: string;
+  dueDateIso: string;
   displayDueLabel: string;
   studentId: string;
   regNo: string;
@@ -485,7 +579,11 @@ interface ResolvedChallanData {
   otherCharges: number;
   annualAndOther: number;
   arrearsAmount: number;
+  unpaidMonths: string[];
   unpaidMonthsCount: number;
+  prevArrearsAmount: number;
+  prevUnpaidMonths: string[];
+  combinedWithArrears: number;
   appliedLateFine: number;
   lateFine: number;
   totalPayable: number;
@@ -645,7 +743,13 @@ function resolveChallanData(
 ): ResolvedChallanData {
   const { student, cls, studentFees, singleFee } = item;
   const monthYear = options.monthYear;
-  const dueDayOfMonth = options.dueDayOfMonth ?? 8;
+  const launchConfig = options.launchConfig ?? DEFAULT_FINANCE_LAUNCH_CONFIG;
+  const launchKey = launchConfig.startYear * 100 + launchConfig.startMonth;
+  const cleanDueDateOverride = (options.dueDateOverride || '').trim();
+  const parsedDueOverride = parseLocalIsoDate(cleanDueDateOverride);
+  const dueDayOfMonth = parsedDueOverride
+    ? parsedDueOverride.getDate()
+    : options.dueDayOfMonth ?? cls?.dueDayOfMonth ?? 8;
   const dueDayOrdinal = formatOrdinalDay(dueDayOfMonth);
   const regNo = resolveStudentRegNo({
     student,
@@ -673,7 +777,11 @@ function resolveChallanData(
   let annualCharges = 0;
   let otherCharges = 0;
   let arrearsAmount = 0;
+  let unpaidMonths: string[] = [];
   let unpaidMonthsCount = 0;
+  let prevArrearsAmount = 0;
+  let prevUnpaidMonths: string[] = [];
+  let combinedWithArrears = 0;
   let appliedLateFine = 0;
   let lateFine = sanitizeMoney(options.lateFine ?? cls?.defaultLateFine ?? 300);
   let totalPayable = 0;
@@ -750,6 +858,26 @@ function resolveChallanData(
         ? Math.max(0, sanitizeMoney(singleFee.balance))
         : Math.max(0, totalPayable - receivedAmount);
     lateFine = appliedLateFine > 0 ? appliedLateFine : sanitizeMoney(options.lateFine ?? cls?.defaultLateFine ?? 300);
+
+    // Informational memo only: never fold prior unpaid months into this single invoice's totalPayable/signedBalance
+    const launchFilteredFees = studentFees.filter(
+      (f) => f && !f.isDeleted && isFeeRecordOnOrAfterLaunch(f, launchConfig)
+    );
+    const prevDueRows = getStudentPreviousDuesInvoices(
+      launchFilteredFees,
+      singleFee.id,
+      singleFee.month,
+      singleFee.year
+    );
+    prevArrearsAmount = roundMoney(prevDueRows.reduce((sum, row) => sum + row.balance, 0));
+    prevUnpaidMonths = prevDueRows
+      .map((row) => formatShortMonthYear(row.fee.month, row.fee.year))
+      .filter(Boolean);
+    const singleStatusLower = (status || '').toLowerCase();
+    const currentPayable =
+      balance > 0 ? balance : singleStatusLower === 'paid' ? 0 : totalPayable;
+    combinedWithArrears =
+      prevArrearsAmount > 0 ? roundMoney(currentPayable + prevArrearsAmount) : currentPayable;
   } else {
     const includeAnnual = options.includeAnnualCharges ?? options.includeAnnualAndOther ?? false;
     const includeOther = options.includeOtherCharges ?? options.includeAnnualAndOther ?? false;
@@ -777,17 +905,37 @@ function resolveChallanData(
         ? sanitizeMoney(student.otherCharges ?? cls?.defaultOtherCharges ?? 0)
         : 0;
 
+    // Strictly filter to real invoiced unpaid records on/after launch (ZERO phantom unbilled months)
+    const launchFilteredFees = studentFees.filter(
+      (f) => f && !f.isDeleted && isFeeRecordOnOrAfterLaunch(f, launchConfig)
+    );
     const arrearsInfo = calculateMultiMonthArrears(
       student.admissionDate || student.createdAt,
       tuitionFee,
-      studentFees,
+      launchFilteredFees,
       referenceDate
     );
-    arrearsAmount = arrearsInfo.arrearsAmount;
-    unpaidMonthsCount = arrearsInfo.unpaidMonths.length;
+    const realBilledRows = arrearsInfo.arrearsBreakdown
+      .filter((row) => {
+        if (row.isEstimatedUnbilled || row.amount <= 0) return false;
+        const parts = row.monthLabel.trim().split(/\s+/);
+        const rowKey = getMonthYearSortKey(parts[0], parts[1]);
+        return rowKey >= launchKey;
+      })
+      .sort((a, b) => {
+        const pa = a.monthLabel.trim().split(/\s+/);
+        const pb = b.monthLabel.trim().split(/\s+/);
+        return getMonthYearSortKey(pa[0], pa[1]) - getMonthYearSortKey(pb[0], pb[1]);
+      });
+
+    arrearsAmount = roundMoney(realBilledRows.reduce((sum, row) => sum + row.amount, 0));
+    unpaidMonths = realBilledRows
+      .map((row) => formatShortMonthYear(row.monthLabel))
+      .filter(Boolean);
+    unpaidMonthsCount = unpaidMonths.length;
 
     const matchedCycle = findMatchingCycleFee(studentFees, monthYear);
-    receivedAmount = matchedCycle ? sanitizeMoney(matchedCycle.paid ?? 0) : 0;
+    receivedAmount = matchedCycle ? resolveReceivedAmount(matchedCycle) : 0;
     totalPayable = tuitionFee + annualCharges + otherCharges + arrearsAmount;
     balance = Math.max(0, totalPayable - receivedAmount);
     status = matchedCycle?.status ? matchedCycle.status.toUpperCase() : '';
@@ -808,22 +956,31 @@ function resolveChallanData(
   const challanNo = useSingle
     ? resolveChallanReference(singleFee, regNo)
     : `CHL-${regNo}`;
-  const displayDueLabel =
-    useSingle && singleFee!.dueDate
-      ? new Date(singleFee!.dueDate).toLocaleDateString('en-GB')
-      : `${dueDayOrdinal} ${monthYear}`;
   const matchedCycleForMeta = useSingle ? singleFee : findMatchingCycleFee(studentFees, monthYear);
-  const dueDateIsoForOverdue = matchedCycleForMeta?.dueDate
-    ? matchedCycleForMeta.dueDate
-    : (() => {
-        const y = referenceDate.getFullYear();
-        const m = String(referenceDate.getMonth() + 1).padStart(2, '0');
-        const d = String(Math.min(31, Math.max(1, Math.floor(dueDayOfMonth) || 8))).padStart(2, '0');
-        return `${y}-${m}-${d}`;
-      })();
+  const dueDateIsoForOverdue = cleanDueDateOverride
+    ? parsedDueOverride
+      ? toLocalYmdString(parsedDueOverride)
+      : cleanDueDateOverride
+    : matchedCycleForMeta?.dueDate
+      ? matchedCycleForMeta.dueDate
+      : (() => {
+          const y = referenceDate.getFullYear();
+          const m = referenceDate.getMonth();
+          const maxDay = new Date(y, m + 1, 0).getDate();
+          const d = Math.min(maxDay, Math.max(1, Math.floor(dueDayOfMonth) || 8));
+          return `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        })();
+  const displayDueLabel = cleanDueDateOverride
+    ? formatLocalDueDate(cleanDueDateOverride) || `${dueDayOrdinal} ${monthYear}`
+    : matchedCycleForMeta?.dueDate
+      ? formatLocalDueDate(matchedCycleForMeta.dueDate) || `${dueDayOrdinal} ${monthYear}`
+      : `${dueDayOrdinal} ${monthYear}`;
   const statusLower = (status || '').toLowerCase();
   const daysOverdue =
     statusLower === 'paid' ? 0 : computeDaysOverdue(dueDateIsoForOverdue);
+  if (!useSingle && daysOverdue === 0) {
+    appliedLateFine = 0;
+  }
   const paymentHistory = extractLastFivePayments(studentFees, singleFee);
   const latestPoolPayments =
     singlePayments && singlePayments.length > 0 ? singlePayments : [];
@@ -873,6 +1030,7 @@ function resolveChallanData(
     issueDate,
     monthYear,
     dueDayOrdinal,
+    dueDateIso: dueDateIsoForOverdue,
     displayDueLabel,
     studentId: student.id,
     regNo,
@@ -890,7 +1048,11 @@ function resolveChallanData(
     otherCharges,
     annualAndOther,
     arrearsAmount,
+    unpaidMonths,
     unpaidMonthsCount,
+    prevArrearsAmount,
+    prevUnpaidMonths,
+    combinedWithArrears,
     appliedLateFine,
     lateFine,
     totalPayable: totalWithinDue,
@@ -960,6 +1122,11 @@ export function buildBulk3PartChallanHtml(
       const isStatusPaid = statusLower === 'paid';
       const hasDiscount = data.discountAmount > 0 && data.tuitionFee > 0;
       const hasHelperLines = data.arrearsAmount > 0 || data.appliedLateFine > 0;
+      const unpaidMonthsSummary =
+        data.unpaidMonths.length > 0
+          ? formatUnpaidMonthsSummary(data.unpaidMonths)
+          : `${data.unpaidMonthsCount || 1}m`;
+      const prevUnpaidMonthsSummary = formatUnpaidMonthsSummary(data.prevUnpaidMonths);
       const showAfterDue =
         !isStatusPaid &&
         data.balance > 0 &&
@@ -1088,7 +1255,7 @@ export function buildBulk3PartChallanHtml(
                         hasHelperLines
                           ? `<div class="sub-note-dark">${
                               data.arrearsAmount > 0
-                                ? `Incl. Prev. Arrears (${data.unpaidMonthsCount}m): Rs ${data.arrearsAmount.toLocaleString()}`
+                                ? `Prev. Arrears (${escapeHtml(unpaidMonthsSummary)}): Rs ${data.arrearsAmount.toLocaleString()}`
                                 : ''
                             }${
                               data.arrearsAmount > 0 && data.appliedLateFine > 0 ? ' &bull; ' : ''
@@ -1134,6 +1301,14 @@ export function buildBulk3PartChallanHtml(
                   </tr>
                 </tbody>
               </table>
+
+              ${
+                data.arrearsAmount > 0
+                  ? `<div class="arrears-notice-strip">Previous Fee Unpaid: <strong>${escapeHtml(unpaidMonthsSummary)}</strong> (Rs ${data.arrearsAmount.toLocaleString()}) &mdash; please clear with this challan.</div>`
+                  : data.prevArrearsAmount > 0
+                    ? `<div class="arrears-notice-strip memo">Previous Unpaid Fee: <strong>${escapeHtml(prevUnpaidMonthsSummary || 'Prior Month(s)')}</strong> (Rs ${data.prevArrearsAmount.toLocaleString()}) &bull; Total w/ Arrears: <strong>Rs ${data.combinedWithArrears.toLocaleString()}</strong></div>`
+                    : ''
+              }
 
               <div class="helpline-bar" style="border-left-color:${copy.color};">
                 <div class="helpline-main">
@@ -1482,6 +1657,23 @@ export function buildBulk3PartChallanHtml(
           .balance-val { font-size: 11.5px; font-weight: 900; }
           .muted-val { color: #64748b; }
           .right { text-align: right !important; }
+          .arrears-notice-strip {
+            background: #fff1f2;
+            border: 1px solid #fecdd3;
+            border-left: 4px solid #be123c;
+            border-radius: 5px;
+            padding: 3.5px 7px;
+            margin-bottom: 5px;
+            font-size: 7.5px;
+            line-height: 1.25;
+            color: #9f1239;
+          }
+          .arrears-notice-strip.memo {
+            background: #fffbeb;
+            border-color: #fcd34d;
+            border-left-color: #d97706;
+            color: #92400e;
+          }
           .helpline-bar {
             background: #f8fafc;
             border: 1px solid #cbd5e1;
@@ -1632,6 +1824,7 @@ export function buildBulkChallanPythonPayload(
   });
   const monthYear = options.monthYear;
   const dueDayOfMonth = options.dueDayOfMonth ?? 8;
+  const dueDateOverride = (options.dueDateOverride || '').trim();
   const referenceDate = parseMonthYearToDate(monthYear);
   const issueDate = new Date().toLocaleDateString('en-GB');
 
@@ -1643,6 +1836,7 @@ export function buildBulkChallanPythonPayload(
       issueDate: data.issueDate,
       monthYear: data.monthYear,
       dueDayOrdinal: data.dueDayOrdinal,
+      dueDate: data.dueDateIso,
       studentId: data.studentId,
       regNo: data.regNo,
       studentName: data.studentName,
@@ -1661,7 +1855,11 @@ export function buildBulkChallanPythonPayload(
       otherCharges: data.otherCharges,
       annualAndOther: data.annualAndOther,
       arrearsAmount: data.arrearsAmount,
+      unpaidMonths: data.unpaidMonths,
       unpaidMonthsCount: data.unpaidMonthsCount,
+      prevArrearsAmount: data.prevArrearsAmount,
+      prevUnpaidMonths: data.prevUnpaidMonths,
+      combinedWithArrears: data.combinedWithArrears,
       appliedLateFine: data.appliedLateFine,
       lateFine: data.lateFine,
       totalPayable: data.totalPayable,
@@ -1692,6 +1890,7 @@ export function buildBulkChallanPythonPayload(
     ...(options.schoolLogoDataUrl ? { logoDataUrl: options.schoolLogoDataUrl, schoolLogoDataUrl: options.schoolLogoDataUrl } : {}),
     monthYear,
     dueDayOfMonth,
+    ...(dueDateOverride ? { dueDateOverride } : {}),
     orientation: 'landscape',
     paperSize: 'A4',
     printedBy,
@@ -1787,6 +1986,10 @@ export interface OfficialFeeMessageParams {
   schoolPhone?: string;
   /** Unapplied student Advance Wallet Credit when the main voucher itself is settled at Rs 0. */
   advanceCredit?: number;
+  /** Optional informational prior unpaid monthly arrears amount (never folded into single voucher total). */
+  prevArrearsAmount?: number;
+  /** Optional short labels for prior unpaid monthly arrears (e.g. ["Jan 2027"]). */
+  prevUnpaidMonths?: string[];
   /** Strip WhatsApp bold `*` markers for clean mobile SMS delivery. */
   plainText?: boolean;
 }
@@ -1853,6 +2056,17 @@ export function buildOfficialFeeMessage(params: OfficialFeeMessageParams): strin
     if (params.lateFine && params.lateFine > 0) {
       lines.push(`• After Due (+Rs ${Math.round(params.lateFine).toLocaleString()} Fine): Rs ${Math.round(remainingDueAfterPaid + params.lateFine).toLocaleString()}`);
     }
+  }
+
+  const prevArrears = roundMoney(sanitizeMoney(params.prevArrearsAmount));
+  if (prevArrears > 0) {
+    const monthsText =
+      formatUnpaidMonthsSummary(params.prevUnpaidMonths) || 'prior month(s)';
+    const formatRs = (amt: number) =>
+      `Rs ${Math.round(sanitizeMoney(amt)).toLocaleString()}`;
+    lines.push(
+      `Note: Previous unpaid fee — ${monthsText} (${formatRs(prevArrears)}) is also pending.`
+    );
   }
 
   lines.push('', getChallanStatusNote(statusLower));

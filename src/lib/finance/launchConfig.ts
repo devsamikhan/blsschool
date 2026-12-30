@@ -245,6 +245,97 @@ export function getEffectiveBillingCycle(
 }
 
 /**
+ * Returns the suggested default billing cycle for challan generation/printing,
+ * applying the 25th-of-month advance window rule:
+ *   - If `now >= launchStartDate` and `now.getDate() >= 25`, advances 1 calendar month
+ *     (e.g., Jan 25 2027 -> Feb 2027, Dec 25 2027 -> Jan 2028) with `isAdvanceWindow: true`.
+ *   - If `now < launchStartDate` (e.g., Dec 30 2026), clamps to the launch month (Jan 2027)
+ *     and reports `isAdvanceWindow: now.getDate() >= 25`.
+ */
+export function getSuggestedChallanCycle(
+  tenant?: Pick<SaaSTenant, 'metadata'> | null,
+  now: Date = new Date()
+): {
+  month: string;
+  monthNumber: number;
+  monthIndex: number;
+  year: string;
+  yearNumber: number;
+  isAdvanceWindow: boolean;
+} {
+  const config = getFinanceLaunchConfig(tenant);
+  const effective = getEffectiveBillingCycle(tenant, now);
+  const isAdvanceWindow = now.getDate() >= 25;
+  const nowYmd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+
+  if (nowYmd >= config.launchStartDate && isAdvanceWindow) {
+    const nextMonthIndex = (effective.monthIndex + 1) % 12;
+    const nextMonthNumber = nextMonthIndex + 1;
+    const nextYearNumber = effective.yearNumber + (effective.monthIndex === 11 ? 1 : 0);
+    return {
+      month: getMonthNameFromNumber(nextMonthNumber),
+      monthNumber: nextMonthNumber,
+      monthIndex: nextMonthIndex,
+      year: String(nextYearNumber),
+      yearNumber: nextYearNumber,
+      isAdvanceWindow: true,
+    };
+  }
+
+  return {
+    ...effective,
+    isAdvanceWindow,
+  };
+}
+
+/**
+ * Returns the next `count` upcoming billing cycles starting from `getEffectiveBillingCycle`
+ * (e.g., on Dec 30 2026 -> `['Jan 2027', 'Feb 2027', 'Mar 2027']`).
+ */
+export function getUpcomingChallanCycles(
+  tenant?: Pick<SaaSTenant, 'metadata'> | null,
+  count: number = 3,
+  now: Date = new Date()
+): Array<{
+  month: string;
+  monthNumber: number;
+  monthIndex: number;
+  year: string;
+  yearNumber: number;
+  label: string;
+}> {
+  const safeCount = Math.max(0, Math.floor(count));
+  const start = getEffectiveBillingCycle(tenant, now);
+  const cycles: Array<{
+    month: string;
+    monthNumber: number;
+    monthIndex: number;
+    year: string;
+    yearNumber: number;
+    label: string;
+  }> = [];
+
+  for (let i = 0; i < safeCount; i += 1) {
+    const absoluteMonth = start.monthIndex + i;
+    const monthIndex = absoluteMonth % 12;
+    const monthNumber = monthIndex + 1;
+    const yearNumber = start.yearNumber + Math.floor(absoluteMonth / 12);
+    const month = getMonthNameFromNumber(monthNumber);
+    const year = String(yearNumber);
+    cycles.push({
+      month,
+      monthNumber,
+      monthIndex,
+      year,
+      yearNumber,
+      label: `${month.slice(0, 3)} ${year}`,
+    });
+  }
+
+  return cycles;
+}
+
+/**
  * Returns true when a YYYY-MM-DD or ISO timestamp string is on or after launchStartDate.
  */
 export function isDateOnOrAfterLaunch(
