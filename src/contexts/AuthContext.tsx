@@ -636,7 +636,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
           // Check campus lifecycle status & sync cloud database
           const resolvedTenant = await refreshTenantConfig();
-          if (parsed.role !== 'superadmin' && resolvedTenant) {
+          if (effectiveParsed.role !== 'superadmin' && resolvedTenant) {
             const effectiveStatus = getEffectiveTenantStatus(resolvedTenant);
             if (effectiveStatus === 'suspended' || effectiveStatus === 'archived') {
               setIsLoading(false);
@@ -644,7 +644,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             }
           }
 
-          if (parsed.role !== 'superadmin' || isImpersonatingOnBoot) {
+          if (effectiveParsed.role !== 'superadmin' || isImpersonatingOnBoot) {
             await reactiveStore.initSupabaseCloudSync().catch(() => {});
           }
 
@@ -717,12 +717,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             // Offline fallback — local session stays active
           }
 
-          if (!sessionInvalidated && (parsed.role !== 'superadmin' || isImpersonatingOnBoot)) {
+          if (!sessionInvalidated && (effectiveParsed.role !== 'superadmin' || isImpersonatingOnBoot)) {
             syncEngine.start(parsed.id, resolvedSessionTenantId);
             tauriP2PEngine.init(
               {
                 id: parsed.id,
-                role: parsed.role,
+                role: effectiveParsed.role,
                 schoolId: parsed.schoolId || 'SCH001',
                 tenantId: resolvedSessionTenantId,
                 name: parsed.name,

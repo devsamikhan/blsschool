@@ -245,7 +245,7 @@ export function isFeeOverdue(
 /**
  * Parses a signed payment amount (supporting negative refund entries) while rejecting NaN/Infinity.
  */
-function parseSignedPaymentAmount(val: unknown, maxAbs: number = 1e12): number {
+export function parseSignedPaymentAmount(val: unknown, maxAbs: number = 1e12): number {
   const n = typeof val === 'number' ? val : Number(val);
   if (!Number.isFinite(n)) return 0;
   return Math.max(-maxAbs, Math.min(maxAbs, n));
@@ -1698,7 +1698,18 @@ export function calculateDailyClosingState(
 }
 
 export function generateAtomicVoucherNo(
-  prefix: 'BLS-REC' | 'BLS-EXP' | 'BLS-TRN' | 'BLS-SAL' | 'BLS-ADV' | 'BLS-FAM' | 'BLS-EXIT',
+  prefix:
+    | 'BLS-REC'
+    | 'BLS-EXP'
+    | 'BLS-TRN'
+    | 'BLS-SAL'
+    | 'BLS-ADV'
+    | 'BLS-FAM'
+    | 'BLS-EXIT'
+    | 'BLS-ANN'
+    | 'BLS-ADM'
+    | 'BLS-OTH'
+    | 'BLS-ARR',
   existingCount: number
 ): string {
   const year = new Date().getFullYear();

@@ -1,0 +1,26 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "tenants": {
+      "$tenantId": {
+        "sync_ticks": {
+          ".read": "auth != null && (auth.token.bls_role == 'superadmin' || auth.token.tenant_id == $tenantId)",
+          ".write": false
+        },
+        "presence": {
+          "$userId": {
+            ".read": "auth != null && (auth.token.bls_role == 'superadmin' || auth.token.tenant_id == $tenantId)",
+            ".write": "auth != null && auth.uid == $userId && (auth.token.bls_role == 'superadmin' || auth.token.tenant_id == $tenantId)"
+          }
+        },
+        "signals": {
+          "$userId": {
+            ".read": "auth != null && auth.uid == $userId",
+            ".write": "auth != null && (auth.token.bls_role == 'superadmin' || auth.token.tenant_id == $tenantId)"
+          }
+        }
+      }
+    }
+  }
+}

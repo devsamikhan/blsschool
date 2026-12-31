@@ -1,0 +1,20 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /profile-photos/{tenantId}/{role}/{fileName} {
+      // Public read matches existing Supabase public profile-photos bucket
+      allow read: if true;
+      // Scoped write: same-tenant staff or superadmin, <= 512 KB, JPEG/PNG/WebP only
+      allow write: if request.auth != null
+        && (request.auth.token.bls_role == 'superadmin'
+            || (request.auth.token.tenant_id == tenantId
+                && request.auth.token.bls_role in ['admin', 'principal', 'vice_principal', 'accountant', 'teacher']))
+        && request.resource.size <= 512 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

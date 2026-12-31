@@ -59,6 +59,9 @@ import {
   calculateDailyClosingState,
   formatRs,
   isAdvanceFeeRecord,
+  parseSignedPaymentAmount,
+  resolveReceivedAmount,
+  roundMoney,
   sanitizeMoney,
   todayLocalYmd,
   buildWhatsAppReminderMessage,
@@ -316,20 +319,25 @@ export function AccountantDashboard() {
     () => (totalProjected > 0 ? Math.min(100, (totalCollectedBillable / totalProjected) * 100) : 0),
     [totalProjected, totalCollectedBillable]
   );
+  const resolveFeeBalance = useCallback((f: FeeRecord): number => {
+    const totalFee = roundMoney(sanitizeMoney(f.totalFee));
+    const appliedPaid = roundMoney(Math.min(totalFee, resolveReceivedAmount(f)));
+    return Math.max(0, roundMoney(totalFee - appliedPaid));
+  }, []);
   const totalPending = useMemo(
-    () => billableFees.reduce((sum, f) => sum + sanitizeMoney(f.balance), 0),
-    [billableFees]
+    () => roundMoney(billableFees.reduce((sum, f) => sum + resolveFeeBalance(f), 0)),
+    [billableFees, resolveFeeBalance]
   );
   const overdueAlerts = useMemo(
     () =>
       getOverdueRecords(billableFees, todayStr).sort(
-        (a, b) => sanitizeMoney(b.balance) - sanitizeMoney(a.balance)
+        (a, b) => resolveFeeBalance(b) - resolveFeeBalance(a)
       ),
-    [billableFees, todayStr]
+    [billableFees, todayStr, resolveFeeBalance]
   );
   const overdueArrearsTotal = useMemo(
-    () => overdueAlerts.reduce((sum, f) => sum + sanitizeMoney(f.balance), 0),
-    [overdueAlerts]
+    () => roundMoney(overdueAlerts.reduce((sum, f) => sum + resolveFeeBalance(f), 0)),
+    [overdueAlerts, resolveFeeBalance]
   );
 
   // 7-Day Inflow vs Outflow Trend Data (Recharts)
@@ -356,7 +364,7 @@ export function AccountantDashboard() {
         const k = toLocalYmd(p.date);
         const bucket = dayMap.get(k);
         if (bucket) {
-          bucket.inflow += sanitizeMoney(p.amount);
+          bucket.inflow = roundMoney(bucket.inflow + parseSignedPaymentAmount(p.amount));
         }
       }
     }
@@ -365,7 +373,7 @@ export function AccountantDashboard() {
       const k = toLocalYmd(exp.date || exp.createdAt);
       const bucket = dayMap.get(k);
       if (bucket) {
-        bucket.outflow += sanitizeMoney(exp.amount);
+        bucket.outflow = roundMoney(bucket.outflow + sanitizeMoney(exp.amount));
       }
     }
 
@@ -373,11 +381,11 @@ export function AccountantDashboard() {
     let totalOut = 0;
     const rows = days.map((d) => {
       const b = dayMap.get(d.key)!;
-      totalIn += b.inflow;
-      totalOut += b.outflow;
+      totalIn = roundMoney(totalIn + b.inflow);
+      totalOut = roundMoney(totalOut + b.outflow);
       return { day: d.label, fullDate: d.key, inflow: b.inflow, outflow: b.outflow };
     });
-    return { rows, totalIn, totalOut, net: totalIn - totalOut };
+    return { rows, totalIn, totalOut, net: roundMoney(totalIn - totalOut) };
   }, [fees, expenses]);
 
   const sortedClosings = useMemo(
@@ -442,7 +450,7 @@ export function AccountantDashboard() {
             unposted += 1;
           }
         }
-      } else if (sanitizeMoney(fee.paid) > 0) {
+      } else if (resolveReceivedAmount(fee) > 0) {
         if (!isLegacyFeePostedToGl(fee, postedKeys, restoreKeys)) {
           unposted += 1;
         }

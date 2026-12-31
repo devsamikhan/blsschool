@@ -133,6 +133,7 @@ async fn get_network_topology(state: State<'_, AppState>) -> Result<NetworkTopol
 async fn start_lan_discovery(
     role: String,
     school_id: Option<String>,
+    tenant_id: Option<String>,
     name: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
@@ -140,7 +141,19 @@ async fn start_lan_discovery(
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         db::get_or_create_device_id(&conn)
     };
-    let sch_id = school_id.unwrap_or_else(|| "SCH001".to_string());
+    let sch_id = school_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            tenant_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "SCH001".to_string());
     state.daemon_mgr.boot_role_daemons(dev_id, sch_id, name, role).await;
     Ok("LAN Discovery Daemon Started".to_string())
 }

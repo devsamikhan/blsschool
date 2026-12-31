@@ -1361,22 +1361,34 @@ export async function issueFeeInvoice(
       amount: it.amount,
       account_id: it.account_id,
     }));
-    await supabase.from('fee_invoice_items').insert(itemRows);
+    const { error: itemsErr } = await supabase.from('fee_invoice_items').insert(itemRows);
+    if (itemsErr) {
+      await supabase.from('fee_invoices').delete().eq('id', invoiceId).eq('tenant_id', tenantId);
+      throw new Error(itemsErr.message || 'Failed to create fee invoice items.');
+    }
 
-    const je = await postJournalEntry(tenantId, {
-      entryDate: params.issueDate,
-      sourceType: 'fee_invoice',
-      sourceId: invoiceId,
-      description: `Fee Invoice ${invoiceNo} - ${params.studentName}`,
-      reference: invoiceNo,
-      createdBy: params.createdBy,
-      lines: journalLines,
-    });
+    let je: PostJournalEntryResult;
+    try {
+      je = await postJournalEntry(tenantId, {
+        entryDate: params.issueDate,
+        sourceType: 'fee_invoice',
+        sourceId: invoiceId,
+        description: `Fee Invoice ${invoiceNo} - ${params.studentName}`,
+        reference: invoiceNo,
+        createdBy: params.createdBy,
+        lines: journalLines,
+      });
+    } catch (jeErr) {
+      await supabase.from('fee_invoice_items').delete().eq('invoice_id', invoiceId).eq('tenant_id', tenantId);
+      await supabase.from('fee_invoices').delete().eq('id', invoiceId).eq('tenant_id', tenantId);
+      throw jeErr;
+    }
 
     const { data: updated } = await supabase
       .from('fee_invoices')
       .update({ journal_entry_id: je.id })
       .eq('id', invoiceId)
+      .eq('tenant_id', tenantId)
       .select('*')
       .single();
 
@@ -2901,20 +2913,8 @@ export async function createVendorBill(
       (recentBills ?? []).map((r) => r.bill_no as string | null)
     );
 
-    const je = await postJournalEntry(tenantId, {
-      entryDate: params.billDate,
-      sourceType: 'vendor_bill',
-      sourceId: billId,
-      description: `Vendor Bill ${billNo}: ${params.description}`,
-      reference: billNo,
-      createdBy: params.createdBy,
-      lines: [
-        { account_id: params.expenseAccountId, debit: totalAmount, credit: 0, description: params.description, vendor_id: params.vendorId },
-        { account_id: apCoaId, debit: 0, credit: totalAmount, description: params.description, vendor_id: params.vendorId },
-      ],
-    });
-
-    const { data, error } = await supabase
+    // Insert vendor_bills FIRST so a failed JE post can never leave an orphaned Journal Entry
+    const { data: insertedBill, error } = await supabase
       .from('vendor_bills')
       .insert({
         id: billId,
@@ -2929,14 +2929,42 @@ export async function createVendorBill(
         paid_amount: 0,
         balance_amount: totalAmount,
         status: 'unpaid',
-        journal_entry_id: je.id,
+        journal_entry_id: null,
         created_by: params.createdBy,
       })
       .select('*')
       .single();
 
-    if (error || !data) throw new Error(error?.message || 'Failed to create vendor bill.');
-    return data as VendorBill;
+    if (error || !insertedBill) throw new Error(error?.message || 'Failed to create vendor bill.');
+
+    let je: PostJournalEntryResult;
+    try {
+      je = await postJournalEntry(tenantId, {
+        entryDate: params.billDate,
+        sourceType: 'vendor_bill',
+        sourceId: billId,
+        description: `Vendor Bill ${billNo}: ${params.description}`,
+        reference: billNo,
+        createdBy: params.createdBy,
+        lines: [
+          { account_id: params.expenseAccountId, debit: totalAmount, credit: 0, description: params.description, vendor_id: params.vendorId },
+          { account_id: apCoaId, debit: 0, credit: totalAmount, description: params.description, vendor_id: params.vendorId },
+        ],
+      });
+    } catch (jeErr) {
+      await supabase.from('vendor_bills').delete().eq('id', billId).eq('tenant_id', tenantId);
+      throw jeErr;
+    }
+
+    const { data: updatedBill } = await supabase
+      .from('vendor_bills')
+      .update({ journal_entry_id: je.id })
+      .eq('id', billId)
+      .eq('tenant_id', tenantId)
+      .select('*')
+      .single();
+
+    return (updatedBill || { ...insertedBill, journal_entry_id: je.id }) as VendorBill;
   }
 
   const bundle = getOrInitLocalBundle(tenantId);
@@ -3048,19 +3076,7 @@ export async function payVendorBill(
       (recentVpays ?? []).map((r) => r.payment_no as string | null)
     );
 
-    const je = await postJournalEntry(tenantId, {
-      entryDate: params.paymentDate,
-      sourceType: 'vendor_payment',
-      sourceId: payId,
-      description: `Vendor Payment ${paymentNo} for ${bill.bill_no}`,
-      reference: params.reference || paymentNo,
-      createdBy: params.createdBy,
-      lines: [
-        { account_id: apCoaId, debit: amount, credit: 0, description: `Payment for ${bill.bill_no}`, vendor_id: params.vendorId },
-        { account_id: creditCoaId, debit: 0, credit: amount, description: `Payment for ${bill.bill_no}`, vendor_id: params.vendorId },
-      ],
-    });
-
+    // Insert vendor_payments FIRST so a failed JE post can never leave an orphaned Journal Entry
     const { data: insertedPay, error: payErr } = await supabase
       .from('vendor_payments')
       .insert({
@@ -3074,13 +3090,40 @@ export async function payVendorBill(
         payment_method: params.paymentMethod,
         bank_account_id: params.bankAccountId ?? null,
         reference: params.reference ?? '',
-        journal_entry_id: je.id,
+        journal_entry_id: null,
         created_by: params.createdBy,
       })
       .select('*')
       .single();
 
     if (payErr || !insertedPay) throw new Error(payErr?.message || 'Failed to record vendor payment.');
+
+    let je: PostJournalEntryResult;
+    try {
+      je = await postJournalEntry(tenantId, {
+        entryDate: params.paymentDate,
+        sourceType: 'vendor_payment',
+        sourceId: payId,
+        description: `Vendor Payment ${paymentNo} for ${bill.bill_no}`,
+        reference: params.reference || paymentNo,
+        createdBy: params.createdBy,
+        lines: [
+          { account_id: apCoaId, debit: amount, credit: 0, description: `Payment for ${bill.bill_no}`, vendor_id: params.vendorId },
+          { account_id: creditCoaId, debit: 0, credit: amount, description: `Payment for ${bill.bill_no}`, vendor_id: params.vendorId },
+        ],
+      });
+    } catch (jeErr) {
+      await supabase.from('vendor_payments').delete().eq('id', payId).eq('tenant_id', tenantId);
+      throw jeErr;
+    }
+
+    const { data: updatedPay } = await supabase
+      .from('vendor_payments')
+      .update({ journal_entry_id: je.id })
+      .eq('id', payId)
+      .eq('tenant_id', tenantId)
+      .select('*')
+      .single();
 
     const nextPaid = roundMoney(bill.paid_amount + amount);
     const nextBalance = roundMoney(Math.max(0, bill.balance_amount - amount));
@@ -3094,7 +3137,7 @@ export async function payVendorBill(
       .eq('id', params.billId)
       .eq('tenant_id', tenantId);
 
-    return insertedPay as VendorPayment;
+    return (updatedPay || { ...insertedPay, journal_entry_id: je.id }) as VendorPayment;
   }
 
   const bundle = getOrInitLocalBundle(tenantId);
@@ -3380,7 +3423,7 @@ export async function completeBankReconciliation(
     return data as BankReconciliation;
   }
 
-  const localStatus = (isDiscrepancy ? 'discrepancy' : 'completed') as BankReconciliation['status'];
+  const localStatus: BankReconciliation['status'] = isDiscrepancy ? 'draft' : 'completed';
   const rec: BankReconciliation = {
     id: recId,
     tenant_id: tenantId,
@@ -3578,16 +3621,7 @@ export async function runMonthlyPayroll(
       (recentRunNos ?? []).map((r) => r.run_no as string | null)
     );
 
-    const je = await postJournalEntry(tenantId, {
-      entryDate: params.runDate,
-      sourceType: 'payroll_accrual',
-      sourceId: runId,
-      description: `Payroll Accrual ${runNo} (${params.payrollMonth})`,
-      reference: runNo,
-      createdBy: params.createdBy,
-      lines: payrollLines,
-    });
-
+    // Insert payroll_runs + payroll_items FIRST so a failed JE post can never leave an orphaned Journal Entry
     const { data: runRow, error: runErr } = await supabase
       .from('payroll_runs')
       .insert({
@@ -3599,9 +3633,9 @@ export async function runMonthlyPayroll(
         total_gross: totalGross,
         total_deductions: totalDeductions,
         total_net: totalNet,
-        status: 'posted',
+        status: 'draft',
         payment_method: null,
-        journal_entry_id: je.id,
+        journal_entry_id: null,
         payment_journal_entry_id: null,
         approved_by: params.createdBy,
         created_by: params.createdBy,
@@ -3624,9 +3658,38 @@ export async function runMonthlyPayroll(
       advance_recovery: it.advance_recovery,
       net_salary: it.net_salary,
     }));
-    await supabase.from('payroll_items').insert(itemRows);
+    const { error: itemsErr } = await supabase.from('payroll_items').insert(itemRows);
+    if (itemsErr) {
+      await supabase.from('payroll_runs').delete().eq('id', runId).eq('tenant_id', tenantId);
+      throw new Error(itemsErr.message || 'Failed to create payroll items.');
+    }
 
-    return runRow as PayrollRun;
+    let je: PostJournalEntryResult;
+    try {
+      je = await postJournalEntry(tenantId, {
+        entryDate: params.runDate,
+        sourceType: 'payroll_accrual',
+        sourceId: runId,
+        description: `Payroll Accrual ${runNo} (${params.payrollMonth})`,
+        reference: runNo,
+        createdBy: params.createdBy,
+        lines: payrollLines,
+      });
+    } catch (jeErr) {
+      await supabase.from('payroll_items').delete().eq('payroll_run_id', runId).eq('tenant_id', tenantId);
+      await supabase.from('payroll_runs').delete().eq('id', runId).eq('tenant_id', tenantId);
+      throw jeErr;
+    }
+
+    const { data: updatedRun } = await supabase
+      .from('payroll_runs')
+      .update({ journal_entry_id: je.id, status: 'posted' })
+      .eq('id', runId)
+      .eq('tenant_id', tenantId)
+      .select('*')
+      .single();
+
+    return (updatedRun || { ...runRow, journal_entry_id: je.id, status: 'posted' }) as PayrollRun;
   }
 
   const bundle = getOrInitLocalBundle(tenantId);
@@ -3958,19 +4021,7 @@ export async function postAssetDepreciation(
 
     const depAmount = computeMonthlyAmount(asset);
 
-    const je = await postJournalEntry(tenantId, {
-      entryDate: `${cleanPeriod}-28`,
-      sourceType: 'depreciation',
-      sourceId: depId,
-      description: `Depreciation (${cleanPeriod}) - ${asset.name}`,
-      reference: asset.asset_code,
-      createdBy: postedBy,
-      lines: [
-        { account_id: depExpCoaId, debit: depAmount, credit: 0, description: `Depreciation ${asset.name}` },
-        { account_id: accumDepCoaId, debit: 0, credit: depAmount, description: `Accumulated dep ${asset.name}` },
-      ],
-    });
-
+    // Insert depreciation_entries FIRST so a failed JE post can never leave an orphaned Journal Entry
     const { data: depRow, error: depErr } = await supabase
       .from('depreciation_entries')
       .insert({
@@ -3979,12 +4030,39 @@ export async function postAssetDepreciation(
         asset_id: assetId,
         period_month: cleanPeriod,
         amount: depAmount,
-        journal_entry_id: je.id,
+        journal_entry_id: null,
       })
       .select('*')
       .single();
 
     if (depErr || !depRow) throw new Error(depErr?.message || 'Failed to record depreciation entry.');
+
+    let je: PostJournalEntryResult;
+    try {
+      je = await postJournalEntry(tenantId, {
+        entryDate: `${cleanPeriod}-28`,
+        sourceType: 'depreciation',
+        sourceId: depId,
+        description: `Depreciation (${cleanPeriod}) - ${asset.name}`,
+        reference: asset.asset_code,
+        createdBy: postedBy,
+        lines: [
+          { account_id: depExpCoaId, debit: depAmount, credit: 0, description: `Depreciation ${asset.name}` },
+          { account_id: accumDepCoaId, debit: 0, credit: depAmount, description: `Accumulated dep ${asset.name}` },
+        ],
+      });
+    } catch (jeErr) {
+      await supabase.from('depreciation_entries').delete().eq('id', depId).eq('tenant_id', tenantId);
+      throw jeErr;
+    }
+
+    const { data: updatedDep } = await supabase
+      .from('depreciation_entries')
+      .update({ journal_entry_id: je.id })
+      .eq('id', depId)
+      .eq('tenant_id', tenantId)
+      .select('*')
+      .single();
 
     await supabase
       .from('assets')
@@ -3994,7 +4072,7 @@ export async function postAssetDepreciation(
       .eq('id', assetId)
       .eq('tenant_id', tenantId);
 
-    return depRow as DepreciationEntry;
+    return (updatedDep || { ...depRow, journal_entry_id: je.id }) as DepreciationEntry;
   }
 
   const bundle = getOrInitLocalBundle(tenantId);

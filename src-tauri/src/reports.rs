@@ -149,10 +149,40 @@ pub fn generate_academic_report(conn: &Connection) -> Result<AcademicSummaryRepo
     })
 }
 
+// `fee_records` in db.rs has no `payload` or `is_deleted` column, so filter soft-deletes using
+// `status != 'deleted'` and the latest matching `sync_changelog` entry (if any).
+const ACTIVE_FEE_RECORD_PREDICATE: &str = "LOWER(COALESCE(f.status, '')) != 'deleted'
+AND NOT EXISTS (
+    SELECT 1
+    FROM sync_changelog sc
+    WHERE sc.entity_type IN ('fee_records', 'feeRecords')
+      AND sc.entity_id = f.id
+      AND sc.id = (
+          SELECT sc2.id
+          FROM sync_changelog sc2
+          WHERE sc2.entity_type IN ('fee_records', 'feeRecords')
+            AND sc2.entity_id = f.id
+          ORDER BY sc2.lamport_clock DESC, sc2.timestamp DESC, sc2.rowid DESC
+          LIMIT 1
+      )
+      AND (
+          UPPER(sc.mutation_type) = 'DELETE'
+          OR (
+              json_valid(sc.payload_json)
+              AND (
+                  LOWER(COALESCE(CAST(json_extract(sc.payload_json, '$.isDeleted') AS TEXT), '')) IN ('1', 'true')
+                  OR LOWER(COALESCE(CAST(json_extract(sc.payload_json, '$.is_deleted') AS TEXT), '')) IN ('1', 'true')
+              )
+          )
+      )
+)";
+
 pub fn generate_financial_report(conn: &Connection) -> Result<FinancialAuditReport, String> {
-    let mut stmt = conn
-        .prepare("SELECT total_fee, paid, balance, status FROM fee_records")
-        .map_err(|e| e.to_string())?;
+    let query = format!(
+        "SELECT f.total_fee, f.paid, f.balance, f.status FROM fee_records f WHERE {}",
+        ACTIVE_FEE_RECORD_PREDICATE
+    );
+    let mut stmt = conn.prepare(&query).map_err(|e| e.to_string())?;
 
     let fee_rows = stmt
         .query_map([], |row| {
@@ -264,12 +294,14 @@ pub fn generate_student_card(
         )
         .unwrap_or(0);
 
+    let student_fee_query = format!(
+        "SELECT COALESCE(SUM(f.total_fee), 0), COALESCE(SUM(f.paid), 0) FROM fee_records f WHERE f.student_id = ?1 AND {}",
+        ACTIVE_FEE_RECORD_PREDICATE
+    );
     let (fee_due, fee_paid): (f64, f64) = conn
-        .query_row(
-            "SELECT COALESCE(SUM(total_fee), 0), COALESCE(SUM(paid), 0) FROM fee_records WHERE student_id = ?1",
-            params![student_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+        .query_row(&student_fee_query, params![student_id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
         .unwrap_or((0.0, 0.0));
 
     let completion_rate = if hw_assigned > 0 {
@@ -300,4 +332,134 @@ pub fn generate_student_card(
         total_fee_paid: fee_paid,
         fee_status,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setup_reports_test_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE users (
+                id TEXT PRIMARY KEY,
+                school_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                role TEXT NOT NULL,
+                password TEXT NOT NULL,
+                class_id TEXT,
+                status TEXT DEFAULT 'active',
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE classes (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                section TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE homework (
+                id TEXT PRIMARY KEY,
+                class_id TEXT NOT NULL
+            );
+            CREATE TABLE submissions (
+                id TEXT PRIMARY KEY,
+                student_id TEXT NOT NULL
+            );
+            CREATE TABLE fee_records (
+                id TEXT PRIMARY KEY,
+                student_id TEXT NOT NULL,
+                student_name TEXT NOT NULL,
+                class_id TEXT NOT NULL,
+                fee_type TEXT NOT NULL,
+                month TEXT NOT NULL,
+                year TEXT NOT NULL,
+                total_fee REAL NOT NULL,
+                paid REAL DEFAULT 0,
+                balance REAL NOT NULL,
+                status TEXT DEFAULT 'pending',
+                due_date TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE sync_changelog (
+                id TEXT PRIMARY KEY,
+                entity_type TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                mutation_type TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                device_id TEXT NOT NULL,
+                lamport_clock INTEGER NOT NULL,
+                timestamp TEXT NOT NULL,
+                is_synced INTEGER DEFAULT 0
+            );
+            ",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn excludes_soft_deleted_fee_records_from_reports() {
+        let conn = setup_reports_test_db();
+        conn.execute(
+            "INSERT INTO classes (id, name, section, updated_at) VALUES ('c1', 'Grade 5', 'A', '2027-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO users (id, school_id, name, role, password, class_id, status, updated_at) VALUES ('s1', 'BLS-1', 'Ali', 'student', '', 'c1', 'active', '2027-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        // Active fee
+        conn.execute(
+            "INSERT INTO fee_records VALUES ('f-active', 's1', 'Ali', 'c1', 'monthly', 'January', '2027', 3000, 1000, 2000, 'partial', '2027-01-10', '2027-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        // Soft-deleted via status
+        conn.execute(
+            "INSERT INTO fee_records VALUES ('f-status-del', 's1', 'Ali', 'c1', 'monthly', 'February', '2027', 4000, 0, 4000, 'deleted', '2027-02-10', '2027-01-02T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        // Soft-deleted via sync_changelog payload isDeleted=true
+        conn.execute(
+            "INSERT INTO fee_records VALUES ('f-log-del', 's1', 'Ali', 'c1', 'monthly', 'March', '2027', 5000, 0, 5000, 'pending', '2027-03-10', '2027-01-03T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sync_changelog VALUES ('m1', 'feeRecords', 'f-log-del', 'UPDATE', '{\"isDeleted\":true}', 'dev1', 10, '2027-01-03T01:00:00Z', 1)",
+            [],
+        )
+        .unwrap();
+        // Soft-deleted then restored via newer lamport clock
+        conn.execute(
+            "INSERT INTO fee_records VALUES ('f-restored', 's1', 'Ali', 'c1', 'monthly', 'April', '2027', 2000, 2000, 0, 'paid', '2027-04-10', '2027-01-04T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sync_changelog VALUES ('m2', 'fee_records', 'f-restored', 'UPDATE', '{\"isDeleted\":true}', 'dev1', 11, '2027-01-04T01:00:00Z', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sync_changelog VALUES ('m3', 'fee_records', 'f-restored', 'UPDATE', '{\"isDeleted\":false}', 'dev1', 12, '2027-01-04T02:00:00Z', 1)",
+            [],
+        )
+        .unwrap();
+
+        let fin = generate_financial_report(&conn).unwrap();
+        assert_eq!(fin.records_count, 2);
+        assert_eq!(fin.total_invoiced, 5000.0);
+        assert_eq!(fin.total_collected, 3000.0);
+        assert_eq!(fin.total_pending, 2000.0);
+
+        let card = generate_student_card(&conn, "s1").unwrap();
+        assert_eq!(card.total_fee_due, 5000.0);
+        assert_eq!(card.total_fee_paid, 3000.0);
+        assert_eq!(card.fee_status, "Partial Payment");
+    }
 }

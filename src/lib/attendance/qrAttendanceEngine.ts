@@ -140,6 +140,33 @@ export const ATTENDANCE_CLOSED_MESSAGE =
   'Attendance is only open from 05:00 AM to 09:30 AM PKT (Asia/Karachi). Outside these hours, attendance is automatically closed.';
 
 /**
+ * Resolves calendar date (`YYYY-MM-DD`) strictly in Pakistan Standard Time
+ * (`Asia/Karachi`, UTC+5, no DST) so UTC/misconfigured devices never drift
+ * between 00:00 and 05:00 PKT.
+ */
+export function todayPktYmd(date: Date = new Date()): string {
+  const ref = date instanceof Date && !Number.isNaN(date.getTime()) ? date : new Date();
+  try {
+    const formatted = new Intl.DateTimeFormat('en-CA', {
+      timeZone: ATTENDANCE_TIMEZONE,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(ref);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(formatted)) {
+      return formatted;
+    }
+  } catch {
+    // Fallback to fixed UTC+5 offset (Pakistan has no Daylight Saving Time)
+  }
+  const shifted = new Date(ref.getTime() + 5 * 60 * 60 * 1000);
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
  * Resolves hour/minute strictly in Pakistan Standard Time (`Asia/Karachi`, UTC+5, no DST)
  * so wrong device timezones (e.g., UTC) never shift the morning attendance window.
  */
@@ -227,7 +254,7 @@ export function checkAttendanceDateRestriction(params: {
   }
 
   const refDate = params.now instanceof Date && !Number.isNaN(params.now.getTime()) ? params.now : new Date();
-  const today = todayLocalYmd(refDate);
+  const today = todayPktYmd(refDate);
   const isAuthorizedOverride = canOverrideAttendanceRestrictions(
     params.actorRole,
     params.allowOverride,
@@ -783,7 +810,7 @@ export async function applyQrAttendanceScan(
     existingAttendance,
     actor,
     allowedClassIds,
-    date = todayLocalYmd(),
+    date = todayPktYmd(),
     markTime,
     now,
     autoCreateMissingRecord = true,
@@ -802,10 +829,15 @@ export async function applyQrAttendanceScan(
     overrideReason
   );
 
-  // Allow callers that pass `now` purely as a mocked time-of-day clock alongside real `todayLocalYmd()`
-  const realToday = todayLocalYmd();
+  // Allow callers that pass `now` purely as a mocked time-of-day clock alongside real `todayPktYmd()`/`todayLocalYmd()`
+  const realToday = todayPktYmd();
+  const realLocalToday = todayLocalYmd();
   const refDateForDateCheck =
-    now && date === realToday && todayLocalYmd(now) !== realToday ? undefined : now;
+    now &&
+    (date === realToday || date === realLocalToday) &&
+    todayPktYmd(now) !== realToday
+      ? undefined
+      : now;
 
   const dateCheck = checkAttendanceDateRestriction({
     date,
@@ -1099,7 +1131,7 @@ export async function revertQrAttendanceScan(
   const {
     studentId,
     classId,
-    date = todayLocalYmd(),
+    date = todayPktYmd(),
     existingAttendance = [],
     actor,
     allowedClassIds,
@@ -1168,7 +1200,7 @@ export async function finalizeQrAttendanceRegisters(
     students,
     existingAttendance,
     actor,
-    date = todayLocalYmd(),
+    date = todayPktYmd(),
     sendAbsenteeNotifications = true,
     allowedClassIds,
     holidays,
@@ -1223,7 +1255,7 @@ export async function finalizeQrAttendanceRegisters(
     if (notif.createdAt) {
       const parsed = new Date(notif.createdAt);
       if (!Number.isNaN(parsed.getTime())) {
-        return todayLocalYmd(parsed) === targetYmd;
+        return todayPktYmd(parsed) === targetYmd;
       }
     }
     return false;
@@ -1461,7 +1493,7 @@ export async function autoStageAttendanceAfterCutoff(
     return { stagedCount: 0, stagedClassIds: [], updatedRecords: [] };
   }
 
-  const targetDate = date || todayLocalYmd(refDate);
+  const targetDate = date || todayPktYmd(refDate);
   const nowIso = refDate.toISOString();
   const activeStudents = students.filter(isActiveEnrolledStudent);
 
@@ -1536,7 +1568,7 @@ export async function approveClassAttendanceAndNotifyParents(
 ): Promise<ApproveClassAttendanceResult> {
   const {
     classIds,
-    date = todayLocalYmd(),
+    date = todayPktYmd(),
     classList,
     students,
     existingAttendance,

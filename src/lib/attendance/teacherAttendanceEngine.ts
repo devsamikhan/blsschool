@@ -2,8 +2,11 @@ import type { AttendanceRecord, StudentAttendance, User } from '@/types';
 import {
   extractQrCandidateCodes,
   formatCheckInTime,
+  todayPktYmd,
 } from '@/lib/attendance/qrAttendanceEngine';
 import type { TeacherLeaveSummary } from '@/lib/accounting/teacherPayrollEngine';
+
+export { todayPktYmd };
 
 /**
  * Reserved virtual class_id inside `public.attendance_records` for Teaching Staff QR attendance.
@@ -14,14 +17,6 @@ export const TEACHER_ATTENDANCE_CLASS_ID = '__TEACHER_ATTENDANCE__';
 export const TEACHER_ATTENDANCE_CLASS_NAME = 'Teaching Staff';
 
 export type TeacherAttendanceStatus = 'present' | 'late' | 'leave' | 'absent';
-
-function getLocalTodayYmd(now?: Date): string {
-  const d = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
 
 export function isValidCalendarYmd(dateYmd: string): boolean {
   if (typeof dateYmd !== 'string') return false;
@@ -44,7 +39,7 @@ export function isValidCalendarYmd(dateYmd: string): boolean {
 export function isFutureAttendanceDate(dateYmd: string, now?: Date): boolean {
   const clean = (dateYmd || '').trim();
   if (!isValidCalendarYmd(clean)) return false;
-  return clean > getLocalTodayYmd(now);
+  return clean > todayPktYmd(now);
 }
 
 function getRecordSortKey(record: AttendanceRecord): { ts: number; locked: number; id: string } {
@@ -94,13 +89,38 @@ export function canAccessTeacherAttendance(role?: string | null): boolean {
   );
 }
 
-export function buildTeacherQrIndex(users: User[]): Map<string, User> {
-  const index = new Map<string, User>();
+export interface TeacherQrIndexMap extends Map<string, User> {
+  duplicateKeys: Set<string>;
+  collisionsByKey: Map<string, User[]>;
+}
+
+export function buildTeacherQrIndex(users: User[]): TeacherQrIndexMap {
+  const index = new Map<string, User>() as TeacherQrIndexMap;
+  const duplicateKeys = new Set<string>();
+  const collisionsByKey = new Map<string, User[]>();
+  index.duplicateKeys = duplicateKeys;
+  index.collisionsByKey = collisionsByKey;
+
   const register = (raw: string | undefined, teacher: User) => {
     const clean = (raw || '').trim().toUpperCase();
     if (!clean) return;
-    if (!index.has(clean)) {
+    if (duplicateKeys.has(clean)) {
+      const list = collisionsByKey.get(clean) || [];
+      if (!list.some((item) => item.id === teacher.id)) {
+        list.push(teacher);
+      }
+      collisionsByKey.set(clean, list);
+      return;
+    }
+    const existing = index.get(clean);
+    if (!existing) {
       index.set(clean, teacher);
+      return;
+    }
+    if (existing.id !== teacher.id) {
+      duplicateKeys.add(clean);
+      collisionsByKey.set(clean, [existing, teacher]);
+      index.delete(clean);
     }
   };
 
@@ -117,7 +137,8 @@ export interface ResolvedTeacherQrResult {
   teacher: User | null;
   matchedCode: string;
   candidates: string[];
-  reason?: 'invalid_qr' | 'not_found' | 'not_teacher';
+  reason?: 'invalid_qr' | 'not_found' | 'not_teacher' | 'collision';
+  collidingTeachers?: User[];
 }
 
 export function resolveActiveTeacherByQrCode(
@@ -132,6 +153,15 @@ export function resolveActiveTeacherByQrCode(
   const teacherIndex = buildTeacherQrIndex(users);
   for (const candidate of candidates) {
     const key = candidate.trim().toUpperCase();
+    if (teacherIndex.duplicateKeys.has(key)) {
+      return {
+        teacher: null,
+        matchedCode: key,
+        candidates,
+        reason: 'collision',
+        collidingTeachers: teacherIndex.collisionsByKey.get(key) || [],
+      };
+    }
     const matched = teacherIndex.get(key);
     if (matched) {
       return { teacher: matched, matchedCode: key, candidates };

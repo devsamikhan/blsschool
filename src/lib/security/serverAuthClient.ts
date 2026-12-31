@@ -29,17 +29,63 @@ export interface ServerActivationBundle {
   key_version?: string;
 }
 
+export const SERVER_JWT_STORAGE_KEY = 'bls_server_jwt_v1';
+
 let inMemoryServerJwt: string | null = null;
 let inMemoryJwtExpiresAt = 0;
 
+function readPersistedServerJwt(): { token: string; expiresAt: number } | null {
+  try {
+    if (typeof sessionStorage === 'undefined') return null;
+    const raw = sessionStorage.getItem(SERVER_JWT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { token?: unknown; expiresAt?: unknown };
+    const token = typeof parsed?.token === 'string' ? parsed.token.trim() : '';
+    const expiresAt = Number(parsed?.expiresAt ?? 0);
+    if (!token) return null;
+    if (Number.isFinite(expiresAt) && expiresAt > 0 && Date.now() >= expiresAt - 30_000) {
+      sessionStorage.removeItem(SERVER_JWT_STORAGE_KEY);
+      return null;
+    }
+    return { token, expiresAt: Number.isFinite(expiresAt) ? expiresAt : 0 };
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedServerJwt(token: string | null, expiresAt: number): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    if (!token) {
+      sessionStorage.removeItem(SERVER_JWT_STORAGE_KEY);
+      return;
+    }
+    sessionStorage.setItem(SERVER_JWT_STORAGE_KEY, JSON.stringify({ token, expiresAt }));
+  } catch {
+    // Ignore storage quota/access errors
+  }
+}
+
 export function setInMemoryServerJwt(token: string | null, expiresAt = 0): void {
-  inMemoryServerJwt = token && token.trim() ? token.trim() : null;
-  inMemoryJwtExpiresAt = inMemoryServerJwt ? expiresAt : 0;
+  const clean = token && token.trim() ? token.trim() : null;
+  inMemoryServerJwt = clean;
+  inMemoryJwtExpiresAt = clean ? expiresAt : 0;
+  writePersistedServerJwt(clean, inMemoryJwtExpiresAt);
+}
+
+export function clearServerJwt(): void {
+  setInMemoryServerJwt(null);
 }
 
 export function getInMemoryServerJwt(): string | null {
-  if (!inMemoryServerJwt) return null;
+  if (!inMemoryServerJwt) {
+    const restored = readPersistedServerJwt();
+    if (!restored) return null;
+    inMemoryServerJwt = restored.token;
+    inMemoryJwtExpiresAt = restored.expiresAt;
+  }
   if (inMemoryJwtExpiresAt > 0 && Date.now() >= inMemoryJwtExpiresAt - 30_000) {
+    setInMemoryServerJwt(null);
     return null;
   }
   return inMemoryServerJwt;

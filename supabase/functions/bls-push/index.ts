@@ -30,6 +30,18 @@ interface PushRequestBody {
   url?: string;
 }
 
+// IMPORTANT: Configure BLS_PUSH_SECRET and/or BLS_JWT_SECRET (or SUPABASE_JWT_SECRET)
+// in Supabase Edge Function secrets BEFORE deploying/enforcing this function live.
+// This function fails closed with HTTP 401 when caller authentication is missing or invalid.
+const STAFF_SEND_ROLES = new Set([
+  "superadmin",
+  "admin",
+  "principal",
+  "vice_principal",
+  "accountant",
+  "teacher",
+]);
+
 function jsonResponse(body: Record<string, unknown>, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -39,6 +51,88 @@ function jsonResponse(body: Record<string, unknown>, status = 200): Response {
       "Cache-Control": "no-store",
     },
   });
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ba = enc.encode(a);
+  const bb = enc.encode(b);
+  if (ba.length !== bb.length) {
+    let diff = 1;
+    for (let i = 0; i < ba.length; i++) diff |= ba[i] ^ ba[i];
+    return diff === 0 && false;
+  }
+  let diff = 0;
+  for (let i = 0; i < ba.length; i++) diff |= ba[i] ^ bb[i];
+  return diff === 0;
+}
+
+function base64UrlDecodeToBytes(input: string): Uint8Array {
+  const padded = input.replace(/-/g, "+").replace(/_/g, "/").padEnd(
+    Math.ceil(input.length / 4) * 4,
+    "="
+  );
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+async function verifyHs256Jwt(
+  token: string,
+  secret: string
+): Promise<Record<string, unknown> | null> {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+  let header: Record<string, unknown>;
+  try {
+    header = JSON.parse(
+      new TextDecoder().decode(base64UrlDecodeToBytes(headerB64))
+    ) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  if (header.alg !== "HS256") return null;
+
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const expectedSig = new Uint8Array(
+    await crypto.subtle.sign(
+      "HMAC",
+      key,
+      new TextEncoder().encode(`${headerB64}.${payloadB64}`)
+    )
+  );
+  if (!timingSafeEqualStr(base64UrlEncode(expectedSig), sigB64)) return null;
+
+  try {
+    const payload = JSON.parse(
+      new TextDecoder().decode(base64UrlDecodeToBytes(payloadB64))
+    ) as Record<string, unknown>;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const exp = Number(payload.exp ?? 0);
+    const iat = Number(payload.iat ?? 0);
+    if (!Number.isFinite(exp) || exp <= nowSec) return null;
+    if (!Number.isFinite(iat) || iat <= 0 || iat > nowSec + 60) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeSafeRelativeUrl(raw?: string): string {
+  if (typeof raw !== "string") return "/parent/dashboard";
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//") && !trimmed.startsWith("/\\")) {
+    return trimmed;
+  }
+  return "/parent/dashboard";
 }
 
 function base64UrlEncode(input: Uint8Array | string): string {
@@ -139,6 +233,34 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ ok: false, error: "Method not allowed" }, 405);
   }
 
+  // Authenticate caller: accept either constant-time x-bls-push-secret OR verified HS256 JWT.
+  // Fails closed with HTTP 401 when secrets are missing or verification fails.
+  const expectedPushSecret = (Deno.env.get("BLS_PUSH_SECRET") || "").trim();
+  const providedPushSecret = (req.headers.get("x-bls-push-secret") || "").trim();
+  const secretAuthenticated = Boolean(
+    expectedPushSecret &&
+      providedPushSecret &&
+      timingSafeEqualStr(providedPushSecret, expectedPushSecret)
+  );
+
+  let jwtClaims: Record<string, unknown> | null = null;
+  if (!secretAuthenticated) {
+    const authHeader = (req.headers.get("authorization") || "").trim();
+    const bearerMatch = /^Bearer\s+(.+)$/i.exec(authHeader);
+    const jwtSecret = (
+      Deno.env.get("BLS_JWT_SECRET") ||
+      Deno.env.get("SUPABASE_JWT_SECRET") ||
+      ""
+    ).trim();
+    if (bearerMatch && jwtSecret) {
+      jwtClaims = await verifyHs256Jwt(bearerMatch[1].trim(), jwtSecret);
+    }
+  }
+
+  if (!secretAuthenticated && !jwtClaims) {
+    return jsonResponse({ ok: false, error: "Unauthorized" }, 401);
+  }
+
   const supabaseUrl = Deno.env.get("SUPABASE_URL") || "";
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
   if (!supabaseUrl || !serviceRoleKey) {
@@ -158,6 +280,16 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ ok: false, error: "tenantId is required" }, 400);
   }
 
+  const jwtSub = jwtClaims ? String(jwtClaims.sub || "").trim() : "";
+  const jwtRole = jwtClaims
+    ? String(jwtClaims.bls_role || jwtClaims.role || "").trim().toLowerCase()
+    : "";
+  const jwtTenantId = jwtClaims ? String(jwtClaims.tenant_id || "").trim() : "";
+
+  if (jwtClaims && jwtRole !== "superadmin" && jwtTenantId !== tenantId) {
+    return jsonResponse({ ok: false, error: "Forbidden: tenant mismatch" }, 403);
+  }
+
   const sb = createClient(supabaseUrl, serviceRoleKey, {
     auth: { persistSession: false },
   });
@@ -169,6 +301,9 @@ Deno.serve(async (req: Request) => {
     const platform = body.platform === "android" || body.platform === "ios" ? body.platform : "web";
     if (!userId || !token || token.length < 20) {
       return jsonResponse({ ok: false, error: "Valid userId and token are required" }, 400);
+    }
+    if (jwtClaims && (!jwtSub || userId !== jwtSub)) {
+      return jsonResponse({ ok: false, error: "Forbidden: userId mismatch" }, 403);
     }
 
     const rowId = `pt-${platform}-${crypto.randomUUID()}`;
@@ -200,15 +335,22 @@ Deno.serve(async (req: Request) => {
     if (!token) {
       return jsonResponse({ ok: false, error: "token is required" }, 400);
     }
-    await sb
+    let q = sb
       .from("device_push_tokens")
       .update({ is_active: false, updated_at: new Date().toISOString() })
       .eq("tenant_id", tenantId)
       .eq("token", token);
+    if (jwtClaims && jwtRole !== "superadmin" && jwtRole !== "admin" && jwtSub) {
+      q = q.eq("user_id", jwtSub);
+    }
+    await q;
     return jsonResponse({ ok: true, unregistered: true });
   }
 
   // 3. Send background FCM push notification
+  if (jwtClaims && !STAFF_SEND_ROLES.has(jwtRole)) {
+    return jsonResponse({ ok: false, error: "Forbidden: insufficient role to send push notifications" }, 403);
+  }
   const title = (body.title || "").trim();
   const messageBody = (body.body || "").trim();
   if (!title || !messageBody) {
@@ -278,7 +420,7 @@ Deno.serve(async (req: Request) => {
   }
 
   const fcmUrl = `https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`;
-  const targetUrl = body.url || "/parent/dashboard";
+  const targetUrl = sanitizeSafeRelativeUrl(body.url);
   const isUrgent = Boolean(body.urgent || body.type === "absent" || body.type === "fee");
   let sent = 0;
   let failed = 0;

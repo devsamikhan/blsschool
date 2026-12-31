@@ -592,6 +592,8 @@ describe('Student ID Card (Real QR) & QR Auto-Attendance System', () => {
       id: 'stu-nopass',
       schoolId: 'STU999',
       regNo: 'BLS-2026-9999',
+      fatherName: 'Muhammad Tariq',
+      fatherCnic: '38302-1234567-1',
       phone: '+923007778899',
       whatsappPhone: '+923007778899',
       password: '',
@@ -606,6 +608,8 @@ describe('Student ID Card (Real QR) & QR Auto-Attendance System', () => {
       id: 'stu-nopass-2',
       schoolId: 'STU998',
       regNo: 'BLS-2026-9998',
+      fatherName: 'Muhammad Tariq',
+      fatherCnic: '38302-1234567-1',
       phone: '+923007778899',
       whatsappPhone: '+923007778899',
       password: '',
@@ -615,12 +619,29 @@ describe('Student ID Card (Real QR) & QR Auto-Attendance System', () => {
       parentAccessPassword: '',
       tenantId: 'bls-test-campus',
     };
-    reactiveStore.setCollection('users', [noPasswordStudent, siblingNoPass], 'bls-test-campus', false);
+    const unrelatedSamePhone: User = {
+      ...SAMPLE_STUDENTS[2],
+      id: 'stu-unrelated',
+      schoolId: 'STU997',
+      regNo: 'BLS-2026-9997',
+      fatherName: 'Different Father',
+      fatherCnic: '38302-9999999-9',
+      phone: '+923007778899',
+      whatsappPhone: '+923007778899',
+      password: '',
+      passwordHash: '',
+      pin: '',
+      pinHash: '',
+      parentAccessPassword: '',
+      tenantId: 'bls-test-campus',
+    };
+    reactiveStore.setCollection('users', [noPasswordStudent, siblingNoPass, unrelatedSamePhone], 'bls-test-campus', false);
 
-    // Phone + Child RegNo works with zero password
+    // Phone + Child RegNo works with zero password and links verified siblings only
     const parentSession = await loginUser('03007778899', 'BLS-2026-9999');
     expect(parentSession.role).toBe('parent');
     expect(parentSession.studentIds).toEqual(expect.arrayContaining(['stu-nopass', 'stu-nopass-2']));
+    expect(parentSession.studentIds).not.toContain('stu-unrelated');
 
     // Mismatched phone + RegNo must still be rejected
     await expect(loginUser('03001111111', 'BLS-2026-9999')).rejects.toThrow();

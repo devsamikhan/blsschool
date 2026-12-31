@@ -102,7 +102,7 @@ export function validateJournalLines(lines: readonly JournalLineInput[]): Journa
 }
 
 // ============================================================================
-// 2. Default Chart of Accounts Builder (21 Standard School ERP Accounts)
+// 2. Default Chart of Accounts Builder (23 Standard School ERP Accounts)
 // ============================================================================
 
 interface DefaultCoaSpec {
@@ -117,11 +117,13 @@ const DEFAULT_COA_SPECS: readonly DefaultCoaSpec[] = [
   { code: '1110', name: 'Cash in Hand', account_type: 'asset', normal_balance: 'debit', description: 'Physical cash counter wallet' },
   { code: '1120', name: 'Bank Account (Main)', account_type: 'asset', normal_balance: 'debit', description: 'Primary school bank account' },
   { code: '1130', name: 'Student Accounts Receivable', account_type: 'asset', normal_balance: 'debit', description: 'Outstanding student fee dues' },
+  { code: '1150', name: 'Staff Salary Advances', account_type: 'asset', normal_balance: 'debit', description: 'Recoverable staff & teacher salary advances' },
   { code: '1210', name: 'Fixed Assets & Equipment', account_type: 'asset', normal_balance: 'debit', description: 'Computers, furniture, lab & building equipment' },
   { code: '1219', name: 'Accumulated Depreciation', account_type: 'asset', normal_balance: 'credit', description: 'Contra-asset accumulated depreciation' },
   { code: '2110', name: 'Salaries Payable', account_type: 'liability', normal_balance: 'credit', description: 'Accrued staff & teacher salaries payable' },
   { code: '2120', name: 'Student Advances', account_type: 'liability', normal_balance: 'credit', description: 'Unallocated / advance student fee deposits' },
   { code: '2130', name: 'Accounts Payable (Vendors)', account_type: 'liability', normal_balance: 'credit', description: 'Unpaid supplier bills & payables' },
+  { code: '2140', name: 'Payroll Deductions Clearing', account_type: 'liability', normal_balance: 'credit', description: 'Withheld payroll deductions & statutory clearing' },
   { code: '3100', name: 'School Capital & Accumulated Surplus', account_type: 'equity', normal_balance: 'credit', description: 'Owner/trust capital & retained surplus' },
   { code: '4100', name: 'Tuition Fee Income', account_type: 'income', normal_balance: 'credit', description: 'Monthly & term tuition fee revenue' },
   { code: '4200', name: 'Admission Fee Income', account_type: 'income', normal_balance: 'credit', description: 'New student admission & registration fees' },
@@ -138,7 +140,7 @@ const DEFAULT_COA_SPECS: readonly DefaultCoaSpec[] = [
 ];
 
 /**
- * Returns the 21 standard default Chart of Accounts heads for a tenant.
+ * Returns the 23 standard default Chart of Accounts heads for a tenant.
  */
 export function buildDefaultCoa(tenantId: string): ChartOfAccount[] {
   const now = new Date().toISOString();

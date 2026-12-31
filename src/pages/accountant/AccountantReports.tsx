@@ -23,6 +23,7 @@ import {
   computeDualWalletStats,
   formatRs,
   isAdvanceFeeRecord,
+  resolveReceivedAmount,
   roundMoney,
   sanitizeMoney,
   todayLocalYmd,
@@ -199,8 +200,9 @@ export function AccountantReports() {
 
     for (const f of scopedBillableFees) {
       if (f.isDeleted) continue;
-      const paid = sanitizeMoney(f.paid);
-      const balance = sanitizeMoney(f.balance);
+      const totalFee = roundMoney(sanitizeMoney(f.totalFee));
+      const paid = roundMoney(Math.min(totalFee, resolveReceivedAmount(f)));
+      const balance = Math.max(0, roundMoney(totalFee - paid));
       if (f.status === 'paid') {
         paidCount += 1;
         paidTotal += paid;
@@ -237,7 +239,11 @@ export function AccountantReports() {
       scopedBillableFees.reduce((s, f) => s + sanitizeMoney(f.totalFee), 0)
     );
     const totalPending = roundMoney(
-      scopedBillableFees.reduce((s, f) => s + sanitizeMoney(f.balance), 0)
+      scopedBillableFees.reduce((s, f) => {
+        const totalFee = roundMoney(sanitizeMoney(f.totalFee));
+        const paid = roundMoney(Math.min(totalFee, resolveReceivedAmount(f)));
+        return s + Math.max(0, roundMoney(totalFee - paid));
+      }, 0)
     );
     const cashBankCollected = computeDualWalletStats(scopedBillableFees, []).totalIncome;
     let advanceSettled = 0;
@@ -271,7 +277,13 @@ export function AccountantReports() {
       const clsFees = billableFees.filter((f) => f.classId === cls.id);
       const billed = clsFees.reduce((s, f) => s + sanitizeMoney(f.totalFee), 0);
       const collected = computeDualWalletStats(clsFees, []).totalIncome;
-      const pending = clsFees.reduce((s, f) => s + sanitizeMoney(f.balance), 0);
+      const pending = roundMoney(
+        clsFees.reduce((s, f) => {
+          const totalFee = roundMoney(sanitizeMoney(f.totalFee));
+          const paid = roundMoney(Math.min(totalFee, resolveReceivedAmount(f)));
+          return s + Math.max(0, roundMoney(totalFee - paid));
+        }, 0)
+      );
       const rate = billed > 0 ? Math.max(0, Math.min(100, Math.round((collected / billed) * 100))) : 0;
       return {
         classId: cls.id,
@@ -338,7 +350,11 @@ export function AccountantReports() {
       }
     >();
     for (const f of billableFees) {
-      if (f.isDeleted || !f.studentId || sanitizeMoney(f.balance) <= 0) continue;
+      if (f.isDeleted || !f.studentId) continue;
+      const totalFee = roundMoney(sanitizeMoney(f.totalFee));
+      const paid = roundMoney(Math.min(totalFee, resolveReceivedAmount(f)));
+      const balance = Math.max(0, roundMoney(totalFee - paid));
+      if (balance <= 0) continue;
       const stu = studentsById.get(f.studentId);
       const rawPhone = stu?.whatsappPhone || stu?.phone || '';
       const normalizedPhone = formatPkPhone(rawPhone) || rawPhone || 'N/A';
@@ -357,7 +373,7 @@ export function AccountantReports() {
         hasStudentProfile: Boolean(stu),
         hasLinkedParent: linkedParentStudentIds.has(f.studentId),
       };
-      current.grossDue = roundMoney(current.grossDue + sanitizeMoney(f.balance));
+      current.grossDue = roundMoney(current.grossDue + balance);
       current.unpaidCount += 1;
       byStudent.set(f.studentId, current);
     }

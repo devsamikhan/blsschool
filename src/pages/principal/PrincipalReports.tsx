@@ -253,7 +253,12 @@ export function PrincipalReports() {
         if (entry.total <= 0) return;
         const pct = Math.min(100, Math.max(0, (entry.obtained / entry.total) * 100));
         pcts.push(pct);
-        if (entry.standing === 'PROMOTED' || pct >= 40) promoted += 1;
+        // NEEDS BUSINESS DECISION: confirm unified pass threshold (33% vs 40% vs 50% standing rule).
+        if (entry.standing) {
+          if (entry.standing === 'PROMOTED') promoted += 1;
+        } else if (pct >= 40) {
+          promoted += 1;
+        }
       });
 
       const avgPct =

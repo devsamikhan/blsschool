@@ -1008,32 +1008,6 @@ export const admitStudentWithInitialFees = async (
   if (requestedRegNo && userIndex.usedIds.has(requestedRegNo.toUpperCase())) {
     throw new Error(`Registration No "${requestedRegNo}" is already in use in this campus.`);
   }
-  const yy = resolveRegYear2Digit(new Date());
-  const atomicRegNo = !requestedRegNo
-    ? await allocateAtomicCampusIdentifier({
-        tenantId: activeTenantId,
-        kind: 'student_reg',
-        prefix: `BLS-${yy}-`,
-        pad: 4,
-      })
-    : null;
-  const assignedRegNo = requestedRegNo
-    ? requestedRegNo
-    : atomicRegNo && !userIndex.usedIds.has(atomicRegNo.toUpperCase())
-      ? atomicRegNo
-      : allocateNextRegNoFromIndex(userIndex, classLabelForReg, new Date());
-  userIndex.usedIds.add(assignedRegNo.toUpperCase());
-  const atomicStudentSchoolId = await allocateAtomicCampusIdentifier({
-    tenantId: activeTenantId,
-    kind: 'school_id_student',
-    prefix: ROLE_ID_PREFIXES.student || 'STU',
-    pad: 3,
-  });
-  const studentSchoolId =
-    atomicStudentSchoolId && !userIndex.usedIds.has(atomicStudentSchoolId.toUpperCase())
-      ? atomicStudentSchoolId
-      : allocateNextSchoolIdFromIndex(userIndex, 'student');
-  userIndex.usedIds.add(studentSchoolId.toUpperCase());
 
   const resolvedClassName = targetClass
     ? `${targetClass.name} (${targetClass.section})`
@@ -1052,7 +1026,8 @@ export const admitStudentWithInitialFees = async (
   const callPhone = formatPkPhone(input.phone);
   const resolvedWhatsappPhone = formatPkPhone(input.whatsappPhone) || callPhone;
 
-  // Atomic in-flight & duplicate admission guard (prevents double-clicks / duplicate admissions)
+  // Atomic in-flight & duplicate admission guard (MUST run before allocating server RegNo/SchoolID counters
+  // so rejected duplicate admissions or double-clicks never burn sequence numbers).
   const normLockName = input.name.trim().toLowerCase().replace(/\s+/g, ' ');
   const normLockFather = input.fatherName.trim().toLowerCase().replace(/\s+/g, ' ');
   const admissionLockKey = `${activeTenantId}::${normLockName}::${normLockFather}`;
@@ -1170,6 +1145,34 @@ export const admitStudentWithInitialFees = async (
   const createdFeeRecords: FeeRecord[] = [];
 
   try {
+    // Allocate server RegNo/SchoolID only after validation, in-flight lock, and duplicate guard pass
+    const yy = resolveRegYear2Digit(now);
+    const atomicRegNo = !requestedRegNo
+      ? await allocateAtomicCampusIdentifier({
+          tenantId: activeTenantId,
+          kind: 'student_reg',
+          prefix: `BLS-${yy}-`,
+          pad: 4,
+        })
+      : null;
+    const assignedRegNo = requestedRegNo
+      ? requestedRegNo
+      : atomicRegNo && !userIndex.usedIds.has(atomicRegNo.toUpperCase())
+        ? atomicRegNo
+        : allocateNextRegNoFromIndex(userIndex, classLabelForReg, now);
+    userIndex.usedIds.add(assignedRegNo.toUpperCase());
+    const atomicStudentSchoolId = await allocateAtomicCampusIdentifier({
+      tenantId: activeTenantId,
+      kind: 'school_id_student',
+      prefix: ROLE_ID_PREFIXES.student || 'STU',
+      pad: 3,
+    });
+    const studentSchoolId =
+      atomicStudentSchoolId && !userIndex.usedIds.has(atomicStudentSchoolId.toUpperCase())
+        ? atomicStudentSchoolId
+        : allocateNextSchoolIdFromIndex(userIndex, 'student');
+    userIndex.usedIds.add(studentSchoolId.toUpperCase());
+
     // 1. Create Student User with all BLS-Cash-Record fields
     const savedStudent = await createUserWithRelations({
       name: input.name.trim(),
@@ -1463,18 +1466,38 @@ export const admitStudentWithInitialFees = async (
     // Compensating rollback in reverse order: feeRecords -> parent -> student
     for (const fee of [...createdFeeRecords].reverse()) {
       if (fee?.id) {
-        await deleteFeeRecord(fee.id).catch(() => {});
+        await deleteFeeRecord(fee.id).catch((rollbackErr) => {
+          console.error(
+            `[DataManager] Compensating rollback failed for feeRecord "${fee.id}":`,
+            rollbackErr
+          );
+        });
       }
     }
     if (createdParentId) {
-      await deleteUser(createdParentId).catch(() => {});
+      await deleteUser(createdParentId).catch((rollbackErr) => {
+        console.error(
+          `[DataManager] Compensating rollback failed for created parent "${createdParentId}" (actor may lack users.archive permission):`,
+          rollbackErr
+        );
+      });
     } else if (updatedParentSnapshot) {
       await updateUser(updatedParentSnapshot.id, {
         studentIds: updatedParentSnapshot.studentIds,
-      }).catch(() => {});
+      }).catch((rollbackErr) => {
+        console.error(
+          `[DataManager] Compensating rollback failed while restoring parent "${updatedParentSnapshot.id}" studentIds:`,
+          rollbackErr
+        );
+      });
     }
     if (createdStudentId) {
-      await deleteUser(createdStudentId).catch(() => {});
+      await deleteUser(createdStudentId).catch((rollbackErr) => {
+        console.error(
+          `[DataManager] Compensating rollback failed for created student "${createdStudentId}" (actor may lack users.archive permission):`,
+          rollbackErr
+        );
+      });
     }
     throw err;
   } finally {

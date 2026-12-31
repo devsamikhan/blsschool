@@ -27,7 +27,13 @@ import {
   extractPairVoucher,
   todayLocalYmd,
 } from '@/lib/financeEngine';
-import { getTenantConfig, incrementTenantAiUsage, saveTenantConfig } from '@/lib/saas/tenantManager';
+import {
+  getActiveTenantId,
+  getTenantConfig,
+  incrementTenantAiUsage,
+  normalizeTenantId,
+  saveTenantConfig,
+} from '@/lib/saas/tenantManager';
 import {
   ActivityLogEntry,
   Announcement,
@@ -1102,7 +1108,16 @@ class AgentPolicyEngine {
       case 'NET-03':
       case 'NET-04':
       case 'NET-05': {
-        const outboxRaw = typeof localStorage !== 'undefined' ? localStorage.getItem('bls_supabase_outbox_v1') : null;
+        const activeTenantId = normalizeTenantId(getActiveTenantId());
+        const tenantOutboxKey = `bls_supabase_outbox_v1_${activeTenantId}`;
+        const tenantOutboxRaw =
+          typeof localStorage !== 'undefined' ? localStorage.getItem(tenantOutboxKey) : null;
+        const outboxRaw =
+          tenantOutboxRaw !== null
+            ? tenantOutboxRaw
+            : typeof localStorage !== 'undefined'
+              ? localStorage.getItem('bls_supabase_outbox_v1')
+              : null;
         let outboxCount = 0;
         if (outboxRaw) {
           try {
@@ -1118,7 +1133,7 @@ class AgentPolicyEngine {
           agentName: agent.name,
           maskedInputPreview,
           summary: `Cloud Sync (${agent.id}): Supabase & Firebase synced | Offline Outbox Queue: ${outboxCount} item(s).`,
-          data: { offlineOutboxCount: outboxCount, mode: 'supabase+firebase' },
+          data: { offlineOutboxCount: outboxCount, mode: 'supabase+firebase', tenantId: activeTenantId },
           executedAt,
         };
       }

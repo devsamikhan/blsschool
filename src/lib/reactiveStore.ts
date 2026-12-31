@@ -869,7 +869,7 @@ class ReactiveStore {
   public mutateBatch<T extends { id?: string; tenantId?: string }>(
     rawResource: string,
     ops: Array<{ mutationType: 'INSERT' | 'UPDATE' | 'DELETE'; item: T }>,
-    options?: { superadminContext?: boolean; skipCloudEcho?: boolean }
+    options?: { superadminContext?: boolean; skipCloudEcho?: boolean; skipP2P?: boolean }
   ): T[] {
     if (!ops || ops.length === 0) return [];
     const resource = normalizeResource(rawResource);
@@ -908,7 +908,14 @@ class ReactiveStore {
 
     const committedAll: T[] = [];
     const allDeltas: DeltaMutation[] = [];
+    const p2pOps: Array<{
+      resource: string;
+      targetId: string;
+      mutationType: 'INSERT' | 'UPDATE' | 'DELETE';
+      committedItem: any;
+    }> = [];
     const shouldPushCloud = !options?.skipCloudEcho && ALL_SYNCED_RESOURCES.includes(resource);
+    const shouldBroadcastP2P = !options?.skipP2P;
     const nowIso = new Date().toISOString();
 
     for (const [targetTenantId, tenantOps] of opsByTenant) {
@@ -948,6 +955,15 @@ class ReactiveStore {
         allDeltas.push(batchDelta);
         tenantDeltas.push(batchDelta);
 
+        if (shouldBroadcastP2P) {
+          p2pOps.push({
+            resource,
+            targetId: String(committedItem.id),
+            mutationType,
+            committedItem,
+          });
+        }
+
         if (shouldPushCloud) {
           void pushMutationToSupabase(resource, mutationType, committedItem).catch(() => {});
         }
@@ -977,6 +993,23 @@ class ReactiveStore {
     if (allDeltas.length > 0) {
       try {
         this.syncChannel?.postMessage({ type: 'REACTIVE_DELTA_BATCH', deltas: allDeltas });
+      } catch { /* ignore */ }
+    }
+
+    if (p2pOps.length > 0) {
+      try {
+        import('./p2p/tauriP2P')
+          .then(({ tauriP2PEngine }) => {
+            for (const op of p2pOps) {
+              tauriP2PEngine.recordLocalMutation(
+                op.resource,
+                op.targetId,
+                op.mutationType,
+                op.committedItem
+              );
+            }
+          })
+          .catch(() => { /* ignore */ });
       } catch { /* ignore */ }
     }
 
@@ -1033,11 +1066,11 @@ class ReactiveStore {
         const launchCfg = getFinanceLaunchConfig(getTenantRecordById(activeTenantId));
         if (purgePreLaunchFinancialCachesOnce(activeTenantId, launchCfg)) {
           for (const res of ['feeRecords', 'expenses', 'dailyClosings', 'parentNotifications']) {
-            const storageKey = this.getStorageKey(res, activeTenantId);
-            this.memoryCache.delete(storageKey);
-            this.idIndex.delete(storageKey);
-            this.recordMeta.delete(storageKey);
-            this.pendingPersist.delete(storageKey);
+            const cacheKey = this.getCacheKey(res, activeTenantId);
+            this.memoryCache.delete(cacheKey);
+            this.idIndex.delete(cacheKey);
+            this.recordMeta.delete(cacheKey);
+            this.pendingPersist.delete(cacheKey);
           }
           if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
             this.dispatchResourceEvent('feeRecords');

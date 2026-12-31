@@ -434,22 +434,22 @@ describe('<CommandPalette /> RBAC, tenant isolation, live search, and scoped rec
     totalFee: 5000,
     paid: 0,
     balance: 5000,
-    dueDate: '2026-05-10',
+    dueDate: '2027-01-10',
     status: 'pending',
-    month: 'May',
-    year: '2026',
+    month: 'January',
+    year: '2027',
     payments: [
       {
         id: 'p1',
         amount: 1000,
-        date: '2026-05-01',
+        date: '2027-01-01',
         method: 'cash',
         receiptNo: 'RCP-7788',
         receivedBy: 'Admin',
       },
     ],
-    voucherNo: 'VCH-2026-009',
-    createdAt: '2026-05-01T00:00:00.000Z',
+    voucherNo: 'VCH-2027-009',
+    createdAt: '2027-01-01T00:00:00.000Z',
     tenantId: 'tenant_alpha',
   };
 
@@ -463,13 +463,13 @@ describe('<CommandPalette /> RBAC, tenant isolation, live search, and scoped rec
     totalFee: 6000,
     paid: 0,
     balance: 6000,
-    dueDate: '2026-05-10',
+    dueDate: '2027-01-10',
     status: 'pending',
-    month: 'May',
-    year: '2026',
+    month: 'January',
+    year: '2027',
     payments: [],
     voucherNo: 'VCH-BETA-999',
-    createdAt: '2026-05-01T00:00:00.000Z',
+    createdAt: '2027-01-01T00:00:00.000Z',
     tenantId: 'tenant_beta',
   };
 
@@ -547,12 +547,12 @@ describe('<CommandPalette /> RBAC, tenant isolation, live search, and scoped rec
     expect(screen.getByRole('option', { name: /Ayesha Siddiqui/i })).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: /Zoya TenantBeta/i })).toBeNull();
 
-    // Fee voucher search finds VCH-2026-009 in alpha, NEVER VCH-BETA-999 in beta
-    fireEvent.change(input, { target: { value: 'VCH-2026-009' } });
+    // Fee voucher search finds VCH-2027-009 in alpha, NEVER VCH-BETA-999 in beta
+    fireEvent.change(input, { target: { value: 'VCH-2027-009' } });
     const voucherGroup = screen.getByRole('group', { name: 'Fee Vouchers' });
     const voucherOptions = within(voucherGroup).getAllByRole('option');
     expect(voucherOptions[0].textContent).toContain('Ayesha Siddiqui');
-    expect(voucherOptions[0].textContent).toContain('VCH-2026-009');
+    expect(voucherOptions[0].textContent).toContain('VCH-2027-009');
 
     fireEvent.change(input, { target: { value: 'VCH-BETA-999' } });
     expect(screen.queryByRole('group', { name: 'Fee Vouchers' })).toBeNull();
@@ -675,7 +675,7 @@ describe('<CommandPalette /> RBAC, tenant isolation, live search, and scoped rec
     expect(screen.getByRole('option', { name: /Ayesha Siddiqui/i })).toBeInTheDocument();
 
     // Fees module disabled on noFeesAlpha => Fee Vouchers must NOT appear
-    fireEvent.change(input, { target: { value: 'VCH-2026-009' } });
+    fireEvent.change(input, { target: { value: 'VCH-2027-009' } });
     expect(screen.queryByRole('group', { name: 'Fee Vouchers' })).toBeNull();
   });
 

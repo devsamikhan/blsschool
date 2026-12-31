@@ -26,14 +26,16 @@ describe('SaaS LMS Complete Double-Entry Accounting ERP Tests', () => {
     localStorage.clear();
   });
 
-  it('1. Seeds 21 default COA heads with separate Income (4xxx) and Expense (5xxx) heads', () => {
+  it('1. Seeds 23 default COA heads with separate Income (4xxx), Expense (5xxx), and Payroll clearing heads', () => {
     const coa = buildDefaultCoa('bls-esakhel-main');
-    expect(coa.length).toBe(21);
+    expect(coa.length).toBe(23);
     const codes = new Set(coa.map((c) => c.code));
     expect(codes.has('1110')).toBe(true);
     expect(codes.has('1120')).toBe(true);
     expect(codes.has('1130')).toBe(true);
+    expect(codes.has('1150')).toBe(true);
     expect(codes.has('2120')).toBe(true);
+    expect(codes.has('2140')).toBe(true);
     expect(codes.has('4100')).toBe(true);
     expect(codes.has('5200')).toBe(true);
     expect(codes.has('5300')).toBe(true);

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   tauriInvoke: vi.fn(),
+  shellOpen: vi.fn(),
   saveAndSharePdf: vi.fn(),
   printHtml: vi.fn(),
   isNativePlatform: vi.fn(() => false),
@@ -11,6 +12,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: mocks.tauriInvoke,
+}));
+
+vi.mock('@tauri-apps/plugin-shell', () => ({
+  open: mocks.shellOpen,
 }));
 
 vi.mock('sonner', () => ({
@@ -78,7 +83,7 @@ describe('Native Windows EXE & Android APK PDF Delivery Bridge', () => {
 
   it('routes Windows Tauri EXE PDFs directly to external browser via save_and_open_pdf (openInBrowser: true) and preserves WhatsApp share folder flow', async () => {
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
-    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    mocks.shellOpen.mockResolvedValue(undefined);
     mocks.tauriInvoke.mockResolvedValue({
       file_path: 'C:\\Users\\Test\\Downloads\\BLS-Reports\\BLS_Challan.pdf',
       filename: 'BLS_Challan.pdf',
@@ -151,10 +156,8 @@ describe('Native Windows EXE & Android APK PDF Delivery Bridge', () => {
       openInBrowser: false,
       openFolder: true,
     });
-    expect(openSpy).toHaveBeenCalledWith(
-      expect.stringContaining('https://web.whatsapp.com/send?phone=923001234567'),
-      '_blank',
-      'noopener,noreferrer'
+    expect(mocks.shellOpen).toHaveBeenCalledWith(
+      expect.stringContaining('https://web.whatsapp.com/send?phone=923001234567')
     );
   });
 

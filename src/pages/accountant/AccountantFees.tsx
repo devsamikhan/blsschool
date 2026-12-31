@@ -66,6 +66,7 @@ import {
   shareA4PdfViaWhatsApp,
 } from '@/lib/pdf/pythonPrintClient';
 import {
+  fetchAccountingBundle,
   hasActivePostedJournalForSource,
   reverseOperationalSourceJournals,
 } from '@/lib/accounting/erpService';
@@ -550,6 +551,7 @@ export function AccountantFees() {
   const [useAdvanceCredit, setUseAdvanceCredit] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submitLockRef = useRef(false);
+  const exitSettlementLockRef = useRef(false);
   const [isSharingPdf, setIsSharingPdf] = useState(false);
 
   // Post-Payment Receipt Success Modal
@@ -3312,11 +3314,20 @@ export function AccountantFees() {
 
   const handleExitSettlement = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (exitSettlementLockRef.current) return;
     const stu = students.find((s) => s.id === exitStudentId);
     if (!stu) return;
 
     const stuPending = fees.filter((f) => f.studentId === stu.id && f.balance > 0);
-    const slcAmt = Math.max(0, Number(exitSlcFee) || 0);
+    const hasActiveExitSlc = fees.some(
+      (f) =>
+        !f.isDeleted &&
+        f.studentId === stu.id &&
+        (f.month === 'Exit Clearance / SLC' ||
+          (f.description || '').includes('School Leaving Certificate (SLC) Exit Settlement'))
+    );
+    const slcAmt = hasActiveExitSlc ? 0 : Math.max(0, Number(exitSlcFee) || 0);
+    exitSettlementLockRef.current = true;
     try {
       setIsSubmitting(true);
       const exitVoucher = generateAtomicVoucherNo('BLS-EXIT', allFeesRaw.length);
@@ -3452,6 +3463,7 @@ export function AccountantFees() {
     } catch {
       toast.error('Exit settlement failed.');
     } finally {
+      exitSettlementLockRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -3535,6 +3547,37 @@ export function AccountantFees() {
     }
     const restored = await restoreFeeRecord(row.id);
     if (!hasPosted) {
+      let existingKeys = new Set<string>();
+      let restoreSeq = 0;
+      try {
+        const bundleForSeq = await fetchAccountingBundle(tenantId);
+        existingKeys = new Set(
+          bundleForSeq.journalEntries
+            .map((je) => je.idempotency_key)
+            .filter((k): k is string => Boolean(k))
+        );
+        restoreSeq = bundleForSeq.journalEntries.filter(
+          (je) =>
+            je.source_id === restored.id &&
+            (je.source_type === 'fee_payment' ||
+              je.source_type === 'fee_advance' ||
+              je.source_type === 'fee_advance_applied') &&
+            je.status === 'reversed'
+        ).length;
+      } catch (seqErr) {
+        console.warn('[AccountantFees] Could not fetch restore sequence, falling back to timestamp:', seqErr);
+        restoreSeq = Date.now();
+      }
+      const nextRestoreKey = (base: string): string => {
+        let seq = restoreSeq;
+        let candidate = `${base}-r${seq}`;
+        while (existingKeys.has(candidate)) {
+          seq += 1;
+          candidate = `${base}-r${seq}`;
+        }
+        existingKeys.add(candidate);
+        return candidate;
+      };
       if (restored.payments && restored.payments.length > 0) {
         for (const p of restored.payments) {
           const pAmt = Number(p.amount);
@@ -3550,7 +3593,7 @@ export function AccountantFees() {
               receiptNo: p.receiptNo || restored.voucherNo || restored.id,
               paymentDate: (p.date || restored.createdAt || '').slice(0, 10) || todayLocalYmd(),
               receivedBy: p.receivedBy || user?.name || 'Accountant',
-              idempotencyKey: `op-fee-restore-${p.id}-${restored.id}-1`,
+              idempotencyKey: nextRestoreKey(`op-fee-restore-${p.id}-${restored.id}`),
             },
             `Restored ${p.receiptNo || restored.voucherNo || restored.id}`
           );
@@ -3567,7 +3610,7 @@ export function AccountantFees() {
               receiptNo: restored.voucherNo || restored.id,
               paymentDate: (restored.createdAt || '').slice(0, 10) || todayLocalYmd(),
               receivedBy: restored.recordedBy || user?.name || 'Accountant',
-              idempotencyKey: `op-fee-restore-${restored.id}-1`,
+              idempotencyKey: nextRestoreKey(`op-fee-restore-${restored.id}`),
             },
             `Restored ${restored.voucherNo || restored.id}`
           );

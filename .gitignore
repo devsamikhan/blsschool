@@ -35,6 +35,9 @@ android/local.properties
 *.jks
 *.keystore
 google-services.json
+config/firebase/staging/web-config.json
+service-account*.json
+*-firebase-adminsdk-*.json
 
 # Local reference backup folder
 bls-cash-record (2)

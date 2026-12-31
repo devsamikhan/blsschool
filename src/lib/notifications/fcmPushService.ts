@@ -81,6 +81,16 @@ async function syncTokenToBackend(params: {
 }
 
 let activeNativeListenersInitialized = false;
+let activePushUser: { id: string; role: string; tenantId: string } | null = null;
+let webOnMessageUnsubscribe: (() => void) | null = null;
+
+/**
+ * Allows only safe same-origin relative redirect paths (blocks `//evil.com`, `/\\evil.com`, javascript:, https://).
+ */
+export function isSafePushRedirectUrl(url?: string | null): boolean {
+  if (typeof url !== 'string') return false;
+  return url.startsWith('/') && !url.startsWith('//') && !url.startsWith('/\\');
+}
 
 /**
  * Registers the current device for high-priority background FCM notifications.
@@ -95,6 +105,7 @@ export async function registerDevicePushToken(user: Pick<User, 'id' | 'role' | '
     return { registered: false, platform: 'none', reason: 'no_user' };
   }
   const tenantId = user.tenantId || getActiveTenantId();
+  activePushUser = { id: user.id, role: user.role || 'parent', tenantId };
 
   // 1. Native Android (Capacitor Push Notifications + FCM)
   if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
@@ -121,10 +132,12 @@ export async function registerDevicePushToken(user: Pick<User, 'id' | 'role' | '
       if (!activeNativeListenersInitialized) {
         activeNativeListenersInitialized = true;
         await PushNotifications.addListener('registration', (token) => {
+          const currentUser = activePushUser;
+          if (!currentUser?.id) return;
           void syncTokenToBackend({
-            tenantId,
-            userId: user.id,
-            userRole: user.role || 'parent',
+            tenantId: currentUser.tenantId,
+            userId: currentUser.id,
+            userRole: currentUser.role,
             platform: 'android',
             token: token.value,
           });
@@ -148,7 +161,7 @@ export async function registerDevicePushToken(user: Pick<User, 'id' | 'role' | '
         });
         await PushNotifications.addListener('pushNotificationActionPerformed', (action) => {
           const url = action.notification?.data?.url || '/parent/dashboard';
-          if (typeof window !== 'undefined' && url.startsWith('/')) {
+          if (typeof window !== 'undefined' && isSafePushRedirectUrl(url)) {
             window.location.assign(url);
           }
         });
@@ -199,7 +212,11 @@ export async function registerDevicePushToken(user: Pick<User, 'id' | 'role' | '
       return { registered: false, platform: 'web', reason: 'empty_token' };
     }
 
-    onMessage(messaging, (payload) => {
+    if (webOnMessageUnsubscribe) {
+      webOnMessageUnsubscribe();
+      webOnMessageUnsubscribe = null;
+    }
+    webOnMessageUnsubscribe = onMessage(messaging, (payload) => {
       triggerParentPushNotification({
         title: payload.notification?.title || payload.data?.title || 'BLS School Notice',
         message: payload.notification?.body || payload.data?.body || '',
@@ -233,6 +250,11 @@ export async function registerDevicePushToken(user: Pick<User, 'id' | 'role' | '
  * never leak notifications to the next signed-in user.
  */
 export async function unregisterDevicePushToken(tenantId?: string | null): Promise<void> {
+  activePushUser = null;
+  if (webOnMessageUnsubscribe) {
+    webOnMessageUnsubscribe();
+    webOnMessageUnsubscribe = null;
+  }
   const token = getSavedToken();
   if (!token) return;
   saveToken(null);

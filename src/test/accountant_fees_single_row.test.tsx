@@ -418,7 +418,7 @@ describe('AccountantFees single-row-per-student aggregation', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText('Student Fee Collection & Ledger')).toBeInTheDocument();
+      expect(screen.getByText('Student Fee Collection')).toBeInTheDocument();
     });
 
     // Desktop table should contain exactly 2 rows (1 for Ali Hassan Shah, 1 for orphan Arfa Eman)

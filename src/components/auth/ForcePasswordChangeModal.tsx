@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import type { User } from '@/types';
 import { Button } from '@/components/ui/button';
 import { changeOwnPassword, recordActivityLog } from '@/lib/api';
+import { changePasswordOnServer, isServerAuthEnabled } from '@/lib/security/serverAuthClient';
+import { setSupabaseAccessToken } from '@/lib/supabase/client';
 import { createSealedSessionToken } from '@/contexts/AuthContext';
 import { Cookies } from '@/lib/CookieManager';
 import { dispatchCustomEvent, EVENTS } from '@/lib/events';
@@ -68,6 +70,19 @@ export function ForcePasswordChangeModal({
 
     setIsSubmitting(true);
     try {
+      if (isServerAuthEnabled()) {
+        const serverResult = await changePasswordOnServer(trimmedNew);
+        if (!serverResult.ok) {
+          throw new Error(
+            serverResult.error ||
+              'Failed to update password on server. Please sign in again and retry.'
+          );
+        }
+        if (serverResult.token) {
+          setSupabaseAccessToken(serverResult.token);
+        }
+      }
+
       const updated = await changeOwnPassword(user.id, trimmedNew, { deferEvent: true });
 
       // Rotate the active tab's sealed session token so sessionRevokedBefore invalidates

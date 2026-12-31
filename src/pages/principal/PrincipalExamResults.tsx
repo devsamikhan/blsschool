@@ -295,18 +295,26 @@ export function PrincipalExamResults() {
 
   const computeStudentAttendancePct = useCallback(
     (studentId: string, classId?: string): number => {
-      let totalDays = 0;
-      let presentDays = 0;
+      const byDate = new Map<string, 'present' | 'absent' | 'late' | 'leave'>();
       attendanceRecords.forEach((rec) => {
+        if (!rec?.date) return;
+        if (rec.classId === '__TEACHER_ATTENDANCE__') return;
+        // Filter to approved registers when approvalStatus is set; keep legacy records without it working.
+        if (rec.approvalStatus && rec.approvalStatus !== 'approved') return;
         if (classId && rec.classId && rec.classId !== classId) return;
         const entry = (rec.records || []).find((r) => r.studentId === studentId);
         if (!entry) return;
-        totalDays += 1;
-        if (entry.status === 'present' || entry.status === 'late') {
+        byDate.set(rec.date, entry.status);
+      });
+      const totalDays = byDate.size;
+      if (totalDays === 0) return 0;
+      let presentDays = 0;
+      byDate.forEach((status) => {
+        if (status === 'present' || status === 'late') {
           presentDays += 1;
         }
       });
-      return totalDays > 0 ? Math.round((presentDays / totalDays) * 100) : 0;
+      return Math.round((presentDays / totalDays) * 100);
     },
     [attendanceRecords]
   );

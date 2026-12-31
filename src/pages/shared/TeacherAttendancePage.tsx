@@ -536,6 +536,10 @@ export function TeacherAttendancePage() {
   const handleBulkMarkUnmarkedPresent = useCallback(async () => {
     if (!ensureWindowOpen()) return;
     const existingRecord = latestDayRecordRef.current;
+    if (existingRecord && existingRecord.isLocked === true) {
+      toast.error('Teacher attendance register for this date is locked. Unlock it before making changes.');
+      return;
+    }
     const unmarkedTeachers = latestTeachersRef.current.filter(
       (t) => !findTeacherDayEntry(existingRecord, t.id)
     );
@@ -562,7 +566,11 @@ export function TeacherAttendancePage() {
       if (!workingRecord) return;
 
       let saved: AttendanceRecord;
-      if (existingRecord && existingRecord.isLocked === false) {
+      if (existingRecord) {
+        if (existingRecord.isLocked === true) {
+          toast.error('Teacher attendance register for this date is locked. Unlock it before making changes.');
+          return;
+        }
         saved = await updateAttendance(existingRecord.id, {
           records: workingRecord.records,
           markedBy: workingRecord.markedBy,
@@ -594,8 +602,12 @@ export function TeacherAttendancePage() {
       teacher: User,
       status: TeacherAttendanceStatus,
       scanMethod: 'qr' | 'usb' | 'manual' = 'manual'
-    ): Promise<{ updatedRecord: AttendanceRecord; entry?: StudentAttendance }> => {
+    ): Promise<{ updatedRecord: AttendanceRecord; entry?: StudentAttendance } | null> => {
       const existingRecord = latestDayRecordRef.current;
+      if (existingRecord && existingRecord.isLocked === true) {
+        toast.error('Teacher attendance register for this date is locked. Unlock it before making changes.');
+        return null;
+      }
       const updated = buildUpdatedTeacherAttendanceRecord({
         existingRecord,
         tenantId,
@@ -608,7 +620,11 @@ export function TeacherAttendancePage() {
       });
 
       let saved: AttendanceRecord;
-      if (existingRecord && existingRecord.isLocked === false) {
+      if (existingRecord) {
+        if (existingRecord.isLocked === true) {
+          toast.error('Teacher attendance register for this date is locked. Unlock it before making changes.');
+          return null;
+        }
         saved = await updateAttendance(existingRecord.id, {
           records: updated.records,
           markedBy: updated.markedBy,
@@ -635,7 +651,8 @@ export function TeacherAttendancePage() {
     if (!ensureWindowOpen()) return;
     setSavingTeacherId(teacher.id);
     try {
-      await persistTeacherStatus(teacher, status, 'manual');
+      const result = await persistTeacherStatus(teacher, status, 'manual');
+      if (!result) return;
       toast.success(`${teacher.name} marked ${STATUS_META[status].label}.`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to save attendance.');
@@ -710,7 +727,13 @@ export function TeacherAttendancePage() {
       try {
         if (!resolved.teacher) {
           playWarningFeedback(soundModeRef.current);
-          if (resolved.reason === 'not_teacher') {
+          if (resolved.reason === 'collision') {
+            setLastScanBanner({
+              tone: 'error',
+              headline: `Duplicate Teacher ID (${resolved.matchedCode})`,
+              detail: 'Multiple active teachers share this ID. Resolve duplicate IDs before scanning.',
+            });
+          } else if (resolved.reason === 'not_teacher') {
             setLastScanBanner({
               tone: 'warning',
               headline: `Not a Teacher ID (${resolved.matchedCode})`,
@@ -760,7 +783,9 @@ export function TeacherAttendancePage() {
           return;
         }
 
-        const { entry } = await persistTeacherStatus(teacher, 'present', method);
+        const savedResult = await persistTeacherStatus(teacher, 'present', method);
+        if (!savedResult) return;
+        const { entry } = savedResult;
         playWelcomeFeedback(teacher.name, soundModeRef.current);
         pushRecentScan({
           teacherId: teacher.id,

@@ -588,6 +588,32 @@ function assertWriteRoleAllowed(resource: string, context?: WriteRoleContext): v
   }
 
   if (activeUser.role === 'parent' || activeUser.role === 'student') {
+    if (
+      activeUser.role === 'parent' &&
+      normalized === 'parentNotifications' &&
+      context?.method === 'PATCH'
+    ) {
+      const allowedStudentIds = Array.isArray(activeUser.studentIds) ? activeUser.studentIds : [];
+      const payloadKeys =
+        context.payload && typeof context.payload === 'object' ? Object.keys(context.payload) : [];
+      const allowedReadFields = new Set(['isRead', 'readAt', 'updatedAt']);
+      const onlyMutatesReadState =
+        payloadKeys.length > 0 && payloadKeys.every((k) => allowedReadFields.has(k));
+      if (!onlyMutatesReadState) {
+        throw new Error(
+          'Access denied: parent accounts can only update read state on parentNotifications.'
+        );
+      }
+      const targetId = String(context.resourceId || context.payload?.id || '');
+      const existingNotif = reactiveStore
+        .getCollection<ParentNotification>('parentNotifications', activeTenantId)
+        .find((n) => n.id === targetId && assertTenantIsolation(n.tenantId, activeTenantId));
+      if (!existingNotif || !allowedStudentIds.includes(existingNotif.studentId)) {
+        throw new Error('Access denied: Notification does not belong to your linked students.');
+      }
+      return;
+    }
+
     if (activeUser.role === 'parent' && normalized === 'submissions' && context?.method) {
       const allowedStudentIds = Array.isArray(activeUser.studentIds) ? activeUser.studentIds : [];
       const targetId = String(context.resourceId || context.payload?.id || '');
@@ -2840,25 +2866,72 @@ export const loginUser = async (
           const activeStudentIdSet = new Set(
             rawUsers.filter(isActiveStudentRecord).map((s) => s.id)
           );
+          const extractCnicDigits = (raw?: string): string => String(raw || '').replace(/\D/g, '');
+          const PLACEHOLDER_FATHER_NAMES = new Set([
+            '',
+            'n/a',
+            'na',
+            'none',
+            'nil',
+            'null',
+            'unknown',
+            'not provided',
+            'not available',
+            'father',
+            'guardian',
+            'parent',
+            'mr',
+            'mr.',
+            '-',
+            '--',
+            '---',
+            '.',
+            'tbd',
+            'pending',
+          ]);
+          const normalizeFatherNameKey = (raw?: string): string => {
+            const norm = String(raw || '')
+              .trim()
+              .toLowerCase()
+              .replace(/\s+/g, ' ');
+            if (!norm || norm.length < 2 || PLACEHOLDER_FATHER_NAMES.has(norm)) return '';
+            return norm;
+          };
+          const primaryCnic = extractCnicDigits(primaryStudent.fatherCnic);
+          const primaryHousehold = primaryStudent.householdId?.trim() || '';
+          const primaryFatherName = normalizeFatherNameKey(primaryStudent.fatherName);
+          const matchesVerifiedFamilyIdentity = (candidate: User): boolean => {
+            const candCnic = extractCnicDigits(candidate.fatherCnic);
+            if (primaryCnic.length === 13 && candCnic.length === 13) {
+              return candCnic === primaryCnic;
+            }
+            const candHousehold = candidate.householdId?.trim() || '';
+            if (primaryHousehold && candHousehold) {
+              return candHousehold === primaryHousehold;
+            }
+            const candFatherName = normalizeFatherNameKey(candidate.fatherName);
+            if (primaryFatherName && candFatherName) {
+              return candFatherName === primaryFatherName;
+            }
+            return false;
+          };
           const phoneMatchedSiblingIds = rawUsers
             .filter((u) => {
               if (!isActiveStudentRecord(u)) return false;
-              if (
+              const matchesPhone =
                 normalizePhoneKey(u.phone) === familyPhoneKey ||
-                normalizePhoneKey(u.whatsappPhone) === familyPhoneKey
-              ) {
-                return true;
-              }
-              return rawUsers.some(
-                (p) =>
-                  p.role === 'parent' &&
-                  !p.isArchived &&
-                  p.status !== 'inactive' &&
-                  Array.isArray(p.studentIds) &&
-                  p.studentIds.includes(u.id) &&
-                  (normalizePhoneKey(p.phone) === familyPhoneKey ||
-                    normalizePhoneKey(p.whatsappPhone) === familyPhoneKey)
-              );
+                normalizePhoneKey(u.whatsappPhone) === familyPhoneKey ||
+                rawUsers.some(
+                  (p) =>
+                    p.role === 'parent' &&
+                    !p.isArchived &&
+                    p.status !== 'inactive' &&
+                    Array.isArray(p.studentIds) &&
+                    p.studentIds.includes(u.id) &&
+                    (normalizePhoneKey(p.phone) === familyPhoneKey ||
+                      normalizePhoneKey(p.whatsappPhone) === familyPhoneKey)
+                );
+              return matchesPhone && matchesVerifiedFamilyIdentity(u);
             })
             .map((s) => s.id);
 
@@ -4071,7 +4144,9 @@ export async function recordExpenseToErp(params: {
   const { expense } = params;
   const amt = roundMoney(sanitizeMoney(expense?.amount));
   if (!expense || expense.isDeleted || amt <= 0) return false;
-  if (expense.approvedBy === 'Rejected' || (expense as any).approvalStatus === 'rejected') {
+  const approvedByNorm = String(expense.approvedBy || '').trim().toLowerCase();
+  const approvalStatusNorm = String((expense as any).approvalStatus || '').trim().toLowerCase();
+  if (approvedByNorm === 'rejected' || approvalStatusNorm === 'rejected') {
     return false;
   }
   try {
@@ -4137,7 +4212,11 @@ export async function recordExpenseToErp(params: {
     if (!expAcc) return false;
 
     const threshold = bundle.settings?.expense_approval_threshold ?? 25000;
-    const isPendingApproval = expense.approvedBy === 'Pending Approval';
+    const isPendingApproval =
+      approvedByNorm === 'pending' ||
+      approvedByNorm === 'pending approval' ||
+      approvalStatusNorm === 'pending' ||
+      approvalStatusNorm === 'pending approval';
     const isPending = isPendingApproval || (amt > threshold && !params.isAdmin);
     if (isPending) {
       const createdEntry = await recordExpenseWithJournal(tenantId, {
@@ -4278,11 +4357,16 @@ export async function syncOperationsToErpGl(
     }
   }
 
+  const activeSyncUser = getActiveAuthUser();
+  const callerIsAdmin = Boolean(
+    activeSyncUser &&
+      ['superadmin', 'admin', 'principal'].includes(String(activeSyncUser.role).toLowerCase())
+  );
   for (const exp of allExpenses) {
     const ok = await recordExpenseToErp({
       tenantId,
       expense: exp,
-      isAdmin: true,
+      isAdmin: callerIsAdmin,
       preloadedBundle: bundle,
       seenIdemKeys,
     });
@@ -4378,8 +4462,37 @@ export const recordContraTransfer = async (data: {
 
 // Daily Closings API
 export const getAllDailyClosings = () => fetchAPI<DailyClosing[]>('/dailyClosings');
-export const saveDailyClosing = async (data: DailyClosing) =>
-  executeLocalWrite<DailyClosing>('dailyClosings', 'POST', data);
+export const saveDailyClosing = async (data: DailyClosing) => {
+  assertWriteRoleAllowed('dailyClosings', {
+    method: 'POST',
+    payload: data,
+    resourceId: data?.id,
+  });
+  const activeTenantId = getActiveTenantId();
+  const targetDate = toLocalYmd(data?.dateString || todayLocalYmd());
+  const existingClosed = reactiveStore
+    .getCollection<DailyClosing>('dailyClosings', activeTenantId)
+    .find(
+      (c) =>
+        assertTenantIsolation(c.tenantId, activeTenantId) &&
+        c.isClosed === true &&
+        ((data?.id && c.id === data.id) || (c.dateString && toLocalYmd(c.dateString) === targetDate))
+    );
+  if (existingClosed) {
+    const activeUser = getActiveAuthUser();
+    if (
+      !activeUser ||
+      (activeUser.role !== 'admin' &&
+        activeUser.role !== 'principal' &&
+        activeUser.role !== 'superadmin')
+    ) {
+      throw new Error(
+        `Access denied: Daily register for ${targetDate} is already closed. Only Admin, Principal, or SuperAdmin can overwrite a closed day.`
+      );
+    }
+  }
+  return executeLocalWrite<DailyClosing>('dailyClosings', 'POST', data);
+};
 export const reopenDailyClosing = async (id: string) => {
   assertWriteRoleAllowed('dailyClosings', {
     method: 'PATCH',
@@ -4961,13 +5074,34 @@ export const updateHomework = async (id: string, data: Partial<Homework>) => exe
 export const deleteFeeRecord = async (id: string) => {
   assertWriteRoleAllowed('feeRecords', { method: 'DELETE', resourceId: id });
   const activeUser = getActiveAuthUser();
-  if (activeUser && !hasUserPermission(activeUser as User, 'fees.collect')) {
-    throw new Error('Permission denied: missing "fees.collect" capability to delete fee records.');
-  }
   const activeTenantId = getActiveTenantId();
   const existing = reactiveStore
     .getCollection<FeeRecord>('feeRecords', activeTenantId)
     .find((f) => f.id === id && assertTenantIsolation(f.tenantId, activeTenantId));
+  const existingReceived = existing ? resolveReceivedAmount(existing) : 0;
+  const hasPositivePayment = Boolean(
+    existing &&
+      Array.isArray(existing.payments) &&
+      existing.payments.some((p) => sanitizeMoney(p?.amount) > 0)
+  );
+  const isPaidOrPartial = Boolean(
+    existing &&
+      (existingReceived > 0 ||
+        sanitizeMoney(existing.paid) > 0 ||
+        existing.status === 'paid' ||
+        existing.status === 'partial' ||
+        hasPositivePayment)
+  );
+  if (activeUser) {
+    if (isPaidOrPartial && !hasUserPermission(activeUser as User, 'fees.waive')) {
+      throw new Error(
+        'Permission denied: missing "fees.waive" capability to delete a paid or partially paid fee voucher.'
+      );
+    }
+    if (!hasUserPermission(activeUser as User, 'fees.collect') && !isPaidOrPartial) {
+      throw new Error('Permission denied: missing "fees.collect" capability to delete fee records.');
+    }
+  }
   assertLedgerDateOpenForTenant(todayLocalYmd(), activeTenantId);
   if (existing) {
     const latestPay =

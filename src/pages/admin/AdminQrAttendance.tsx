@@ -183,10 +183,13 @@ export function AdminQrAttendance() {
         : 0;
       const qrCount = rec
         ? (rec.records || []).filter(
-            (r) => r.status === 'present' && (r.scanMethod === 'qr' || r.scanMethod === 'usb')
+            (r) =>
+              (r.status === 'present' || r.status === 'late') &&
+              (r.scanMethod === 'qr' || r.scanMethod === 'usb')
           ).length
         : 0;
-      const pct = enrolled > 0 ? Math.min(100, Math.round((present / enrolled) * 100)) : 0;
+      const pct =
+        enrolled > 0 ? Math.min(100, Math.round(((present + late) / enrolled) * 100)) : 0;
       const status: 'locked' | 'live' | 'pending' = rec
         ? rec.isLocked === false
           ? 'live'
@@ -229,7 +232,9 @@ export function AdminQrAttendance() {
 
     const remaining = Math.max(0, totalEnrolled - totalPresent - totalLate - totalLeave);
     const arrivalRate =
-      totalEnrolled > 0 ? Math.round((totalPresent / totalEnrolled) * 100) : 0;
+      totalEnrolled > 0
+        ? Math.min(100, Math.round(((totalPresent + totalLate) / totalEnrolled) * 100))
+        : 0;
 
     return {
       totalEnrolled,
