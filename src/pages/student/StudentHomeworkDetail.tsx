@@ -7,7 +7,6 @@ import {
   createSubmission, updateSubmission 
 } from '@/lib/api';
 import { EVENTS, useEventListener } from '@/lib/events';
-import { reactiveStore } from '@/lib/reactiveStore';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { 
@@ -83,15 +82,7 @@ export function StudentHomeworkDetail() {
   }, [fetchData]);
 
   useEventListener(EVENTS.SUBMISSION_CHANGE, fetchData);
-
-  useEffect(() => {
-    const unsubscribe = reactiveStore.subscribe((resource) => {
-      if (resource === 'submissions' || resource === 'homework') {
-        fetchData();
-      }
-    });
-    return () => unsubscribe();
-  }, [fetchData]);
+  useEventListener(EVENTS.HOMEWORK_CHANGE, fetchData);
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {

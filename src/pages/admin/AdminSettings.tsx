@@ -15,6 +15,11 @@ import { resetTenantDataKeepUsers } from '../../lib/maintenance/resetDataKeepUse
 import { ALL_SYNCED_RESOURCES, getSupabaseSyncStatus, pushMutationToSupabase } from '../../lib/supabase/supabaseSync';
 import { isSupabaseConfigured } from '../../lib/supabase/client';
 import { reactiveStore } from '../../lib/reactiveStore';
+import {
+  connectionMonitor,
+  formatLastSyncedLabel,
+  type RealtimeStatusSnapshot,
+} from '../../lib/realtime';
 import { cn } from '../../lib/utils';
 import { useAuth } from '../../contexts/AuthContext/AuthContext';
 import {
@@ -842,6 +847,13 @@ export function AdminSettings() {
   const [lastBackupExportAt, setLastBackupExportAt] = useState<string | null>(() => {
     return localStorage.getItem(getTenantStorageKey(LAST_BACKUP_EXPORT_KEY, activeTenantId)) || null;
   });
+  const [rtStatus, setRtStatus] = useState<RealtimeStatusSnapshot>(() =>
+    connectionMonitor.getSnapshot()
+  );
+
+  useEffect(() => {
+    return connectionMonitor.subscribe(setRtStatus);
+  }, []);
 
   useEffect(() => {
     setSchoolName(
@@ -1115,10 +1127,17 @@ export function AdminSettings() {
     setIsSyncing(true);
     try {
       await reactiveStore.initSupabaseCloudSync(true);
-      const syncTs = new Date().toISOString();
-      localStorage.setItem(getTenantStorageKey(LAST_CLOUD_SYNC_KEY, activeTenantId), syncTs);
-      setLastCloudSyncAt(syncTs);
-      toast.success('Full 17-table Supabase Cloud sync completed!');
+      const snap = connectionMonitor.getSnapshot();
+      if (snap.lastError) {
+        toast.error(`Cloud sync error: ${snap.lastError}`);
+      } else if (snap.state === 'OFFLINE') {
+        toast.warning('Offline — pending edits remain queued locally.');
+      } else {
+        const syncTs = snap.lastSyncedAt || new Date().toISOString();
+        localStorage.setItem(getTenantStorageKey(LAST_CLOUD_SYNC_KEY, activeTenantId), syncTs);
+        setLastCloudSyncAt(syncTs);
+        toast.success('Cloud sync completed.');
+      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Supabase sync failed. Please check your connection.');
     } finally {
@@ -1530,59 +1549,90 @@ export function AdminSettings() {
         {activeTab === 'backup' && (
           <div className="space-y-5 min-w-0">
             {/* Cloud Sync Card */}
-            <div
-              className={cn(
-                'bg-white dark:bg-slate-900 rounded-2xl border p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0',
-                supabaseReady
-                  ? 'border-emerald-200/80 dark:border-emerald-900/60'
-                  : 'border-amber-200/80 dark:border-amber-900/60'
-              )}
-            >
-              <div className="flex items-start sm:items-center gap-3 min-w-0">
+            {(() => {
+              const cloudState = isSyncing ? 'SYNCING' : rtStatus.state;
+              const isLive = cloudState === 'LIVE';
+              const isSyncingNow = cloudState === 'SYNCING';
+              const isReconnecting = cloudState === 'RECONNECTING';
+              const effectiveLastSync = rtStatus.lastSyncedAt || lastCloudSyncAt;
+              return (
                 <div
                   className={cn(
-                    'w-9 h-9 rounded-xl flex items-center justify-center shrink-0',
-                    supabaseReady
-                      ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
-                      : 'bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400'
+                    'bg-white dark:bg-slate-900 rounded-2xl border p-4 sm:p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0',
+                    isLive
+                      ? 'border-emerald-200/80 dark:border-emerald-900/60'
+                      : isSyncingNow
+                        ? 'border-sky-200/80 dark:border-sky-900/60'
+                        : isReconnecting
+                          ? 'border-amber-200/80 dark:border-amber-900/60'
+                          : 'border-rose-200/80 dark:border-rose-900/60'
                   )}
                 >
-                  {supabaseReady ? <CheckCircle2 className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4" />}
-                </div>
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                      Cloud Sync
-                    </h2>
-                    <span
+                  <div className="flex items-start sm:items-center gap-3 min-w-0">
+                    <div
                       className={cn(
-                        'px-2 py-0.5 rounded-md text-[10px] font-bold uppercase',
-                        supabaseReady
-                          ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
-                          : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
+                        'w-9 h-9 rounded-xl flex items-center justify-center shrink-0',
+                        isLive
+                          ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
+                          : isSyncingNow
+                            ? 'bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400'
+                            : isReconnecting
+                              ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400'
+                              : 'bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400'
                       )}
                     >
-                      {supabaseReady ? 'Connected' : 'Offline'}
-                    </span>
+                      {isLive ? <CheckCircle2 className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4" />}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                          Cloud Sync
+                        </h2>
+                        <span
+                          className={cn(
+                            'px-2 py-0.5 rounded-md text-[10px] font-bold uppercase',
+                            isLive
+                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
+                              : isSyncingNow
+                                ? 'bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300'
+                                : isReconnecting
+                                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'
+                                  : 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300'
+                          )}
+                        >
+                          {isLive ? 'Live' : isSyncingNow ? 'Syncing' : isReconnecting ? 'Reconnecting' : 'Offline'}
+                        </span>
+                        {rtStatus.pendingOutboxCount > 0 && (
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 tabular-nums">
+                            {rtStatus.pendingOutboxCount} queued
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 inline-flex flex-wrap items-center gap-1.5 tabular-nums">
+                        <Clock className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                        {supabaseReady
+                          ? `Last sync: ${effectiveLastSync ? formatLastSyncedLabel(effectiveLastSync) : formatTimestampLabel(lastCloudSyncAt)}`
+                          : 'Supabase not configured · Local mode'}
+                      </p>
+                      {rtStatus.lastError && (
+                        <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-0.5 truncate">
+                          {rtStatus.lastError}
+                        </p>
+                      )}
+                    </div>
                   </div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 inline-flex flex-wrap items-center gap-1.5 tabular-nums">
-                    <Clock className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                    {supabaseReady
-                      ? `Last sync: ${formatTimestampLabel(lastCloudSyncAt)}`
-                      : 'Supabase not configured · Local mode'}
-                  </p>
+                  <Button
+                    type="button"
+                    disabled={isSyncing || !supabaseReady}
+                    onClick={handleSupabaseSync}
+                    className="min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-1.5 shrink-0 w-full sm:w-auto disabled:opacity-50"
+                  >
+                    <RefreshCw className={cn('h-3.5 w-3.5 shrink-0', isSyncing && 'animate-spin')} />
+                    {isSyncing ? 'Syncing...' : 'Sync Now'}
+                  </Button>
                 </div>
-              </div>
-              <Button
-                type="button"
-                disabled={isSyncing || !supabaseReady}
-                onClick={handleSupabaseSync}
-                className="min-h-[44px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-sm flex items-center justify-center gap-1.5 shrink-0 w-full sm:w-auto disabled:opacity-50"
-              >
-                <RefreshCw className={cn('h-3.5 w-3.5 shrink-0', isSyncing && 'animate-spin')} />
-                {isSyncing ? 'Syncing...' : 'Sync Now'}
-              </Button>
-            </div>
+              );
+            })()}
 
             {/* Backup & Restore Card */}
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 shadow-sm space-y-4 min-w-0">

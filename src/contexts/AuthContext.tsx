@@ -10,11 +10,13 @@ import { reactiveStore } from '../lib/reactiveStore';
 import { dispatchCustomEvent, EVENTS } from '../lib/events';
 import { Cookies } from '../lib/CookieManager';
 import { queryClient } from '../lib/queryClient';
+import { channelRegistry } from '../lib/realtime';
 import { setSupabaseAccessToken } from '../lib/supabase/client';
 import {
   getInMemoryServerJwt,
   isServerAuthEnabled,
   loginWithServerAuth,
+  logoutFromServerAuth,
   setInMemoryServerJwt,
 } from '../lib/security/serverAuthClient';
 import { AuthContext } from './AuthContext/AuthContext';
@@ -325,12 +327,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(() => {
     const prevTenantId = lastTenantIdRef.current;
+    // Release parent single-device lock on server BEFORE clearing the in-memory JWT
+    void logoutFromServerAuth();
     void import('../lib/notifications/fcmPushService')
       .then(({ unregisterDevicePushToken }) => unregisterDevicePushToken(prevTenantId))
       .catch(() => {});
     setUser(null);
     setInMemoryServerJwt(null);
     setSupabaseAccessToken(null);
+    channelRegistry.disposeAll();
     localStorage.removeItem('bls_user');
     localStorage.removeItem('bls_session');
     localStorage.removeItem('bls_last_path');
@@ -565,6 +570,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 if (verifyJson?.user && verifyJson.user.id === parsed.id) {
                   serverVerifiedUser = verifyJson.user;
                   setSupabaseAccessToken(serverJwt);
+                  channelRegistry.rebindAll();
                 }
               }
             } catch {
@@ -846,6 +852,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const srv = await loginWithServerAuth(schoolId, password, nextTenantId);
       if (srv.ok && srv.token) {
         setSupabaseAccessToken(srv.token);
+        channelRegistry.rebindAll();
         if (srv.user) {
           loggedInUser = {
             ...localLoggedInUser,

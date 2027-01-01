@@ -224,7 +224,7 @@ const PERIOD_PRESETS: Array<{ key: PeriodPresetKey; label: string }> = [
 
 export function AccountantErpHub() {
   const erp = useAccountingErp();
-  const { bundle, statements, isLoading, error: erpError, refresh, fromDate, toDate, setDateRange } = erp;
+  const { bundle, statements, isLoading, error: erpError, refresh, silentRefresh, fromDate, toDate, setDateRange } = erp;
   const financeLaunchKey = JSON.stringify(erp.activeTenant?.metadata?.financeLaunch ?? null);
   const launchConfig = useMemo(
     () => getFinanceLaunchConfig(erp.activeTenant),
@@ -255,13 +255,13 @@ export function AccountantErpHub() {
 
   const handleFeeChange = useCallback(() => {
     void loadOperationalCounts();
-    void refresh();
-  }, [loadOperationalCounts, refresh]);
+    void silentRefresh();
+  }, [loadOperationalCounts, silentRefresh]);
 
   const handleExpenseChange = useCallback(() => {
     void loadOperationalCounts();
-    void refresh();
-  }, [loadOperationalCounts, refresh]);
+    void silentRefresh();
+  }, [loadOperationalCounts, silentRefresh]);
 
   const handleFullRefresh = useCallback(async () => {
     await Promise.all([refresh(), loadOperationalCounts()]);

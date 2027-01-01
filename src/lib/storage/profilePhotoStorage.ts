@@ -71,8 +71,38 @@ export interface UploadProfilePhotoOptions {
 
 export interface UploadProfilePhotoResult {
   url: string;
+  path?: string;
   storedInCloud: boolean;
+  isPrivate?: boolean;
   sizeBytes?: number;
+}
+
+const isPrivatePhotosBucket = (): boolean =>
+  typeof import.meta !== 'undefined' &&
+  import.meta.env?.VITE_PROFILE_PHOTOS_PRIVATE === 'true';
+
+/**
+ * Generates a short-lived signed URL for a private `profile-photos` object path.
+ * Returns empty string if offline, unconfigured, or unauthorized.
+ */
+export async function resolveProfilePhotoSignedUrl(
+  objectPath: string,
+  expiresInSeconds = 3600
+): Promise<string> {
+  const cleaned = (objectPath || '').trim().replace(/^\/+/, '');
+  if (!cleaned) return '';
+  if (/^data:image\//i.test(cleaned)) return cleaned;
+  const client = getSupabaseClient();
+  if (!client || !isSupabaseConfigured()) return '';
+  try {
+    const { data, error } = await client.storage
+      .from(PROFILE_PHOTOS_BUCKET)
+      .createSignedUrl(cleaned, Math.max(60, Math.min(86_400, expiresInSeconds)));
+    if (error || !data?.signedUrl) return '';
+    return data.signedUrl;
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -132,12 +162,19 @@ export async function uploadProfilePhotoDataUrl(
     if (error) {
       return { url: cleaned, storedInCloud: false, sizeBytes: blob.size };
     }
+    if (isPrivatePhotosBucket()) {
+      const signedUrl = await resolveProfilePhotoSignedUrl(path, 3600);
+      if (!signedUrl) {
+        return { url: cleaned, path, storedInCloud: false, isPrivate: true, sizeBytes: blob.size };
+      }
+      return { url: signedUrl, path, storedInCloud: true, isPrivate: true, sizeBytes: blob.size };
+    }
     const { data } = client.storage.from(PROFILE_PHOTOS_BUCKET).getPublicUrl(path);
     const publicUrl = data?.publicUrl?.trim();
     if (!publicUrl || !/^https?:\/\//i.test(publicUrl)) {
-      return { url: cleaned, storedInCloud: false, sizeBytes: blob.size };
+      return { url: cleaned, path, storedInCloud: false, sizeBytes: blob.size };
     }
-    return { url: publicUrl, storedInCloud: true, sizeBytes: blob.size };
+    return { url: publicUrl, path, storedInCloud: true, isPrivate: false, sizeBytes: blob.size };
   } catch {
     return { url: cleaned, storedInCloud: false, sizeBytes: blob.size };
   }

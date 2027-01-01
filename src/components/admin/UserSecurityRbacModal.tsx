@@ -6,6 +6,7 @@ import { updateUser, recordActivityLog } from '@/lib/api';
 import { formatPkPhone, normalizeWaDigits } from '@/lib/phoneUtils';
 import { openWhatsApp } from '@/lib/whatsapp';
 import { hashCredentialSecret, validatePasswordStrength } from '@/lib/security/credentialCrypto';
+import { revokeUserSessionsOnServer } from '@/lib/security/serverAuthClient';
 import {
   ALL_PERMISSION_DEFINITIONS,
   DEFAULT_ROLE_PERMISSIONS,
@@ -377,12 +378,16 @@ export function UserSecurityRbacModal({
   const handleRevokeAllSessions = async () => {
     setIsRevokingSessions(true);
     try {
-      const cutoff = revokeAllUserSessions(targetUser.id, actorName, targetUser.tenantId);
+      const serverRes = await revokeUserSessionsOnServer(targetUser.id, targetUser.tenantId);
+      const localCutoff = revokeAllUserSessions(targetUser.id, actorName, targetUser.tenantId);
+      const cutoff = Math.max(localCutoff, serverRes.sessionRevokedBefore || 0);
       const updated = await updateUser(targetUser.id, { sessionRevokedBefore: cutoff });
       setEffectiveRevokedBefore(cutoff);
       setSessions(getUserTrackedSessions(targetUser.id, cutoff, targetUser.tenantId));
       toast.success(
-        `All active Windows, Android, and Web sessions revoked for ${targetUser.name}.`
+        targetUser.role === 'parent'
+          ? `Device lock released and all active sessions revoked for ${targetUser.name}.`
+          : `All active Windows, Android, and Web sessions revoked for ${targetUser.name}.`
       );
       onUserUpdated?.(updated);
     } catch (err) {

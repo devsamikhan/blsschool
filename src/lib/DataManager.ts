@@ -14,7 +14,7 @@ import {
   createHomework, getAllHomework,
   createSubmission, getSubmissionByHomeworkAndStudent,
   updateSubmission, getSubmissionsByHomework,
-  getAllFeeRecords, createFeeRecord, deleteFeeRecord, recordActivityLog,
+  getAllFeeRecords, createFeeRecord, updateFeeRecord, deleteFeeRecord, recordActivityLog,
   generateDefaultParentFourDigitPin,
 } from '@/lib/api';
 import {
@@ -26,6 +26,9 @@ import {
   generateAtomicVoucherNo,
   hasAnnualChargeBilledForYear,
   hasOtherChargeBilledForCycle,
+  recalculateFeeWithDiscountAndFine,
+  resolveReceivedAmount,
+  sanitizeMoney,
 } from '@/lib/financeEngine';
 import { formatPkPhone } from '@/lib/phoneUtils';
 import {
@@ -82,7 +85,12 @@ import {
   getTenantRecordById,
   normalizeTenantId,
 } from '@/lib/saas/tenantManager';
-import { getEffectiveBillingCycle, getFinanceLaunchConfig } from '@/lib/finance/launchConfig';
+import {
+  getEffectiveBillingCycle,
+  getFinanceLaunchConfig,
+  isAdvanceRecordLike,
+  resolveMonthNumber,
+} from '@/lib/finance/launchConfig';
 import { allocateAtomicCampusIdentifier } from '@/lib/supabase/supabaseSync';
 
 // ─────────────────────────────────────────
@@ -592,6 +600,151 @@ export const createUserWithRelations = async (data: {
 /**
  * User update karo
  */
+/**
+ * Keeps eligible unpaid/pending monthly tuition fee records synchronized when a
+ * student's profile monthlyFee, discountType, or name is updated (e.g. from Manual User).
+ *
+ * Strictly protects:
+ *   - Paid or partially paid invoices (resolveReceivedAmount > 0 or payment rows exist)
+ *   - Deleted, archived, or advance credit records
+ *   - Non-monthly charges (admission, annual, other, exam, fine)
+ *   - Historical months strictly prior to the active billing cycle
+ */
+export const syncPendingMonthlyFeesForStudent = async (params: {
+  student: User;
+  targetTenantId?: string;
+  now?: Date;
+}): Promise<{ updatedCount: number; skippedCount: number }> => {
+  const { student, now = new Date() } = params;
+  if (!student || student.role !== 'student' || !student.id) {
+    return { updatedCount: 0, skippedCount: 0 };
+  }
+
+  const targetTenantId = normalizeTenantId(
+    params.targetTenantId || student.tenantId || getActiveTenantId()
+  );
+  const activeTenantRec = getTenantRecordById(targetTenantId);
+  const effectiveCycle = getEffectiveBillingCycle(activeTenantRec, now);
+  const minCycleKey = effectiveCycle.yearNumber * 100 + effectiveCycle.monthNumber;
+
+  const hasExplicitMonthlyFee =
+    student.monthlyFee !== undefined &&
+    student.monthlyFee !== null &&
+    Number.isFinite(Number(student.monthlyFee)) &&
+    Number(student.monthlyFee) >= 0;
+
+  const allFees = await getAllFeeRecords();
+  let updatedCount = 0;
+  let skippedCount = 0;
+
+  for (const fee of allFees) {
+    if (!fee || fee.isDeleted) continue;
+    if (!assertTenantIsolation(fee.tenantId, targetTenantId)) continue;
+    if (String(fee.studentId || '').trim() !== String(student.id).trim()) continue;
+    if (isAdvanceRecordLike(fee)) continue;
+
+    const feeType = String(fee.feeType || 'monthly').trim().toLowerCase();
+    if (feeType !== 'monthly') continue;
+
+    const received = resolveReceivedAmount(fee);
+    const hasPayments =
+      Array.isArray(fee.payments) && fee.payments.some((p) => Number(p?.amount) !== 0);
+    if (received > 0.005 || hasPayments) {
+      skippedCount += 1;
+      continue;
+    }
+
+    const status = String(fee.status || '').trim().toLowerCase();
+    const isZeroAmountSettled = status === 'paid' && sanitizeMoney(fee.totalFee) <= 0.005;
+    if (
+      status !== 'pending' &&
+      status !== 'unpaid' &&
+      status !== 'overdue' &&
+      !isZeroAmountSettled
+    ) {
+      skippedCount += 1;
+      continue;
+    }
+
+    const feeYearNum = Number(String(fee.year || '').trim());
+    const feeMonthNum = resolveMonthNumber(fee.month);
+    if (!Number.isFinite(feeYearNum) || !feeMonthNum) {
+      skippedCount += 1;
+      continue;
+    }
+    if (feeYearNum * 100 + feeMonthNum < minCycleKey) {
+      skippedCount += 1;
+      continue;
+    }
+
+    const currentBase = sanitizeMoney(fee.baseFee ?? fee.totalFee ?? 0);
+    const nextBase = hasExplicitMonthlyFee ? sanitizeMoney(student.monthlyFee) : currentBase;
+    const hasStudentDiscountField =
+      student.discountType !== undefined && student.discountType !== null;
+    const nextDiscountType = hasStudentDiscountField
+      ? String(student.discountType).trim() || 'None'
+      : String(fee.concessionType || 'None').trim() || 'None';
+    const existingLateFine = sanitizeMoney(fee.lateFine ?? 0);
+
+    const recalc = recalculateFeeWithDiscountAndFine({
+      baseFee: nextBase,
+      discountType: nextDiscountType,
+      paid: 0,
+      lateFine: existingLateFine,
+    });
+    const nextLateFine = recalc.discountedBase <= 0 ? 0 : existingLateFine;
+    const nextStatus =
+      status === 'overdue' && recalc.balance > 0.005 ? 'overdue' : recalc.status;
+    const nextStudentName = student.name?.trim() || fee.studentName;
+    const nextClassId = String(student.classId ?? fee.classId ?? '').trim();
+
+    let nextClassName = fee.className;
+    if (nextClassId && nextClassId !== String(fee.classId || '').trim() && typeof getAllClasses === 'function') {
+      const classes = await getAllClasses().catch(() => []);
+      const matchedCls = classes.find((c) => c.id === nextClassId);
+      if (matchedCls) {
+        nextClassName = `${matchedCls.name}${matchedCls.section ? ` (${matchedCls.section})` : ''}`;
+      }
+    }
+
+    const changed =
+      Math.abs(sanitizeMoney(fee.baseFee) - recalc.baseFee) > 0.005 ||
+      Math.abs(sanitizeMoney(fee.totalFee) - recalc.totalFee) > 0.005 ||
+      Math.abs(sanitizeMoney(fee.balance) - recalc.balance) > 0.005 ||
+      Math.abs(sanitizeMoney(fee.concessionAmount) - recalc.concessionAmount) > 0.005 ||
+      Math.abs(sanitizeMoney(fee.lateFine) - nextLateFine) > 0.005 ||
+      String(fee.concessionType || 'None') !== nextDiscountType ||
+      String(fee.status || '') !== nextStatus ||
+      String(fee.studentName || '') !== nextStudentName ||
+      (nextClassId !== '' && String(fee.classId || '') !== nextClassId) ||
+      (nextClassName !== undefined && String(fee.className || '') !== String(nextClassName || ''));
+
+    if (!changed) continue;
+
+    const patchPayload: Partial<FeeRecord> = {
+      baseFee: recalc.baseFee,
+      concessionType: nextDiscountType,
+      concessionAmount: recalc.concessionAmount,
+      lateFine: nextLateFine,
+      totalFee: recalc.totalFee,
+      balance: recalc.balance,
+      status: nextStatus,
+      studentName: nextStudentName,
+    };
+    if (nextClassId && nextClassId !== String(fee.classId || '').trim()) {
+      patchPayload.classId = nextClassId;
+      if (nextClassName) {
+        patchPayload.className = nextClassName;
+      }
+    }
+
+    await updateFeeRecord(fee.id, patchPayload);
+    updatedCount += 1;
+  }
+
+  return { updatedCount, skippedCount };
+};
+
 export const updateUserWithRelations = async (
   userId: string,
   data: {
@@ -709,6 +862,24 @@ export const updateUserWithRelations = async (
       }
     } catch (e) {
       console.warn('[DataManager] Failed to sync teacherClasses relation on update:', e);
+    }
+  }
+
+  // 3. Agar Student hai aur fee/concession/name/class edit hua hai to unpaid pending current/future monthly fee records sync karo
+  if (
+    updatedUser.role === 'student' &&
+    (data.monthlyFee !== undefined ||
+      data.discountType !== undefined ||
+      data.name !== undefined ||
+      hasClassUpdate)
+  ) {
+    try {
+      await syncPendingMonthlyFeesForStudent({
+        student: updatedUser,
+        targetTenantId: normalizeTenantId(updatedUser.tenantId || getActiveTenantId()),
+      });
+    } catch (e) {
+      console.warn('[DataManager] Failed to sync pending monthly fee records on student update:', e);
     }
   }
 

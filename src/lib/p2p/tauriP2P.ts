@@ -477,6 +477,26 @@ class TauriP2PEngine {
     }
   }
 
+  public stop(): void {
+    if (this.pollInterval) {
+      clearInterval(this.pollInterval);
+      this.pollInterval = null;
+    }
+    if (this.p2pChannel) {
+      try { this.p2pChannel.close(); } catch { /* ignore */ }
+      this.p2pChannel = null;
+      this.p2pChannelTenantId = null;
+    }
+    if (this.webrtcHandler) {
+      webrtcManager.offPayload(this.webrtcHandler);
+      this.webrtcHandler = null;
+    }
+    this.nativeUnlisteners.forEach((unlisten) => {
+      try { unlisten(); } catch { /* ignore */ }
+    });
+    this.nativeUnlisteners = [];
+  }
+
   public subscribe(callback: (state: P2PNetworkState) => void) {
     this.listeners.add(callback);
     callback(this.state);

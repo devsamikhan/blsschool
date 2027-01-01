@@ -671,14 +671,19 @@ export function purgePreLaunchFinancialCachesOnce(
       if (!Array.isArray(entries)) continue;
       const keptEntries = entries.filter((entry) => {
         if (!entry || typeof entry !== 'object') return false;
-        const e = entry as { resource?: string; payload?: Record<string, unknown> };
+        const e = entry as {
+          resource?: string;
+          item?: Record<string, unknown>;
+          payload?: Record<string, unknown>;
+        };
         const res = String(e.resource || '').toLowerCase();
-        const payload = e.payload || {};
+        // OutboxEntry stores the record under `item`; keep `payload` fallback for legacy queues
+        const record = e.item ?? e.payload ?? {};
         if (res === 'feerecords' || res === 'fee_records') {
-          return isFeeRecordOnOrAfterLaunch(payload as Partial<FeeRecord>, config);
+          return isFeeRecordOnOrAfterLaunch(record as Partial<FeeRecord>, config);
         }
         if (res === 'expenses') {
-          return isExpenseOnOrAfterLaunch(payload as Partial<Expense>, config);
+          return isExpenseOnOrAfterLaunch(record as Partial<Expense>, config);
         }
         return true;
       });

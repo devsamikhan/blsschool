@@ -255,7 +255,9 @@ export function StudentCardsPage() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handleStorage = (e: StorageEvent) => {
-      setStorageTick((t) => t + 1);
+      if (e.key && (e.key.includes('bls_school_') || e.key.includes('users') || e.key.includes('classes'))) {
+        setStorageTick((t) => t + 1);
+      }
       if (!e.key || e.key.includes('users')) {
         invalidateUsers();
       }

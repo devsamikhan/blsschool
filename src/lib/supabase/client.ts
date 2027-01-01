@@ -58,12 +58,26 @@ export function getSupabaseAccessToken(): string | null {
  * Updates the Authorization Bearer JWT used by PostgREST and Realtime
  * when Phase D server-side auth (`bls-auth`) is active.
  * Pass `null` on logout to revert cleanly to the publishable/anon key.
+ * Cleanly disconnects channels on the previous client instance to prevent leaked WebSockets.
  */
 export function setSupabaseAccessToken(jwt: string | null): void {
   const normalized = jwt && jwt.trim() ? jwt.trim() : null;
   if (normalized === cachedAccessToken) return;
+  const previousClient = cachedClient;
   cachedAccessToken = normalized;
   cachedClient = null;
+  if (previousClient) {
+    try {
+      void previousClient.removeAllChannels().catch(() => {});
+    } catch {
+      /* ignore teardown warning */
+    }
+    try {
+      previousClient.realtime?.disconnect?.();
+    } catch {
+      /* ignore disconnect warning */
+    }
+  }
 }
 
 /**

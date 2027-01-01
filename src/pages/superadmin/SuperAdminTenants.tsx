@@ -43,6 +43,8 @@ import {
   type SaaSTierId,
 } from '@/lib/saas/tenantManager';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
+import { channelRegistry } from '@/lib/realtime';
+import { EVENTS, useEventListener } from '@/lib/events';
 import { DataTable, type Column } from '@/components/common/DataTable';
 import { SearchBar } from '@/components/common/SearchBar';
 import { AppModal } from '@/components/common/AppModal';
@@ -188,6 +190,27 @@ export function SuperAdminTenants() {
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { impersonateTenant } = useAuth();
+
+  useEffect(() => {
+    return channelRegistry.subscribe({
+      key: 'saas:global',
+      tables: ['saas_tenants', 'saas_plans', 'saas_invoices', 'app_releases'],
+      debounceMs: 250,
+      onChange: ({ table }) => {
+        if (table === 'saas_tenants' || table === '*') {
+          void queryClient.invalidateQueries({ queryKey: ['saas-tenants'] });
+        }
+        if (table === 'saas_plans' || table === '*') {
+          void queryClient.invalidateQueries({ queryKey: ['saas-plans'] });
+        }
+      },
+    });
+  }, [queryClient]);
+
+  useEventListener(EVENTS.SAAS_CHANGE, () => {
+    void queryClient.invalidateQueries({ queryKey: ['saas-tenants'] });
+    void queryClient.invalidateQueries({ queryKey: ['saas-plans'] });
+  });
 
   const initialStatus = searchParams.get('status') as FilterTab | null;
   const [statusFilter, setStatusFilter] = useState<FilterTab>(() =>

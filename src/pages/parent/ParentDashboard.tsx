@@ -684,7 +684,7 @@ export function ParentDashboard() {
   useEventListener(EVENTS.FEE_CHANGE, handleReactiveRefresh);
   useEventListener(EVENTS.HOMEWORK_CHANGE, handleReactiveRefresh);
   useEventListener(EVENTS.SUBMISSION_CHANGE, handleReactiveRefresh);
-  useEventListener('exam-results-change', handleReactiveRefresh);
+  useEventListener(EVENTS.EXAM_RESULT_CHANGE, handleReactiveRefresh);
   useEventListener(EVENTS.ANNOUNCEMENT_CHANGE, handleReactiveRefresh);
   useEventListener(EVENTS.USER_CHANGE, handleReactiveRefresh);
 

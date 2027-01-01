@@ -51,6 +51,7 @@ import {
 } from '../../lib/api';
 import {
   fetchAccountingBundle,
+  subscribeToAccountingRealtime,
   type ErpAccountingBundle,
 } from '../../lib/accounting/erpService';
 import { hasAccountingPermission } from '../../lib/accounting/erpTypes';
@@ -73,7 +74,7 @@ import {
   isFeeRecordOnOrAfterLaunch,
 } from '@/lib/finance/launchConfig';
 import { agentPolicyEngine } from '../../lib/agents/agentPolicyEngine';
-import { applyDeltaToList, useResourceDelta } from '../../lib/events';
+import { applyDeltaToList, useCollectionSync, useResourceDelta } from '../../lib/events';
 import { assertTenantIsolation, normalizeTenantId } from '../../lib/saas/tenantManager';
 import { Button } from '../../components/ui/button';
 import { cn } from '../../lib/utils';
@@ -234,6 +235,10 @@ export function AccountantDashboard() {
     };
   }, []);
 
+  useEffect(() => {
+    return subscribeToAccountingRealtime(targetTenantId, scheduleErpBundleRefresh);
+  }, [targetTenantId, scheduleErpBundleRefresh]);
+
   // Surgical row-level real-time patching (zero full-page reloads or skeleton flashes)
   useResourceDelta<FeeRecord>('feeRecords', (delta) => {
     const incomingTenant = delta.tenantId || delta.item?.tenantId;
@@ -274,6 +279,19 @@ export function AccountantDashboard() {
     }
     setStudents((prev) => applyDeltaToList(prev, delta));
   });
+
+  const handleCollectionSyncRefresh = useCallback(
+    (payload?: { tenantId?: string }) => {
+      if (payload?.tenantId && !assertTenantIsolation(payload.tenantId, targetTenantId)) return;
+      void fetchData(true);
+    },
+    [fetchData, targetTenantId]
+  );
+
+  useCollectionSync('feeRecords', handleCollectionSyncRefresh);
+  useCollectionSync('expenses', handleCollectionSyncRefresh);
+  useCollectionSync('dailyClosings', handleCollectionSyncRefresh);
+  useCollectionSync('users', handleCollectionSyncRefresh);
 
   useEffect(() => {
     const handleTenantReset = () => {

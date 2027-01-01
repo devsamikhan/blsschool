@@ -21,7 +21,12 @@ import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { FeeVoucherModal } from '@/components/FeeVoucherModal';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
 import { getAllClasses, getAllFeeRecordsWithDeleted, getAllUsers } from '@/lib/api';
-import { useResourceDelta, applyDeltaToList, type ResourceDeltaPayload } from '@/lib/events';
+import {
+  useResourceDelta,
+  useCollectionSync,
+  applyDeltaToList,
+  type ResourceDeltaPayload,
+} from '@/lib/events';
 import {
   buildWhatsAppReminderMessage,
   calculateStudentAdvanceWallet,
@@ -262,9 +267,20 @@ export function AccountantStudentLedger() {
     [targetTenantId]
   );
 
+  const handleCollectionSyncRefresh = useCallback(
+    (payload?: { tenantId?: string }) => {
+      if (payload?.tenantId && !assertTenantIsolation(payload.tenantId, targetTenantId)) return;
+      void loadLedger(true);
+    },
+    [loadLedger, targetTenantId]
+  );
+
   useResourceDelta<FeeRecord>('feeRecords', handleFeeDelta);
   useResourceDelta<User>('users', handleUserDelta);
   useResourceDelta<Class>('classes', handleClassDelta);
+  useCollectionSync('feeRecords', handleCollectionSyncRefresh);
+  useCollectionSync('users', handleCollectionSyncRefresh);
+  useCollectionSync('classes', handleCollectionSyncRefresh);
 
   useEffect(() => {
     const handleTenantReset = () => {

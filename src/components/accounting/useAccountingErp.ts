@@ -102,6 +102,7 @@ export interface UseAccountingErpResult {
   isLoading: boolean;
   error: string | null;
   refresh: () => Promise<void>;
+  silentRefresh: () => Promise<void>;
   fromDate: string;
   toDate: string;
   setDateRange: (fromDate: string, toDate: string) => void;
@@ -224,9 +225,10 @@ export function useAccountingErp(): UseAccountingErpResult {
   );
 
   const refresh = useCallback(() => runRefresh({ silent: false }), [runRefresh]);
+  const silentRefresh = useCallback(() => runRefresh({ silent: true }), [runRefresh]);
 
-  const silentRefreshRef = useRef<() => Promise<void>>(() => runRefresh({ silent: true }));
-  silentRefreshRef.current = () => runRefresh({ silent: true });
+  const silentRefreshRef = useRef<() => Promise<void>>(silentRefresh);
+  silentRefreshRef.current = silentRefresh;
 
   useEffect(() => {
     void runRefresh({ silent: false });
@@ -281,6 +283,7 @@ export function useAccountingErp(): UseAccountingErpResult {
     isLoading,
     error,
     refresh,
+    silentRefresh,
     fromDate,
     toDate,
     setDateRange,

@@ -17,6 +17,11 @@ import { cn } from '../../lib/utils';
 import { NotificationCenter } from './NotificationCenter';
 import { isSupabaseConfigured } from '../../lib/supabase/client';
 import { reactiveStore } from '../../lib/reactiveStore';
+import {
+  connectionMonitor,
+  formatLastSyncedLabel,
+  type RealtimeStatusSnapshot,
+} from '../../lib/realtime';
 import { SUPERADMIN_TENANT_ID } from '../../lib/saas/tenantManager';
 import { sanitizeUrl } from '@/lib/api';
 import {
@@ -77,8 +82,8 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const { theme, resolvedTheme, setTheme } = useTheme();
-  const [isOnline, setIsOnline] = useState(() =>
-    typeof navigator !== 'undefined' ? navigator.onLine : true
+  const [rtStatus, setRtStatus] = useState<RealtimeStatusSnapshot>(() =>
+    connectionMonitor.getSnapshot()
   );
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -98,14 +103,7 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
   }, [activeTenant?.id, activeTenant?.logoUrl]);
 
   useEffect(() => {
-    const handleOnline = () => setIsOnline(true);
-    const handleOffline = () => setIsOnline(false);
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
+    return connectionMonitor.subscribe(setRtStatus);
   }, []);
 
   useEffect(() => {
@@ -139,7 +137,16 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
     setIsSyncing(true);
     try {
       await reactiveStore.initSupabaseCloudSync(true);
-      toast.success('Synced.');
+      const snap = connectionMonitor.getSnapshot();
+      if (snap.lastError) {
+        toast.error(`Sync issue: ${snap.lastError}`);
+      } else if (snap.state === 'OFFLINE') {
+        toast.warning('Offline — changes stay queued locally.');
+      } else {
+        toast.success('Synced.');
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Cloud sync failed.');
     } finally {
       setIsSyncing(false);
     }
@@ -160,7 +167,23 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
     /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
   const homePath = effectiveRole ? `/${effectiveRole}/dashboard` : '/';
   const settingsPath = effectiveRole === 'admin' ? '/admin/settings' : '/settings';
-  const isCloudLive = isOnline && isSupabaseConfigured();
+  const effectiveSyncState = isSyncing ? 'SYNCING' : rtStatus.state;
+  const syncLabel =
+    effectiveSyncState === 'LIVE'
+      ? 'Live'
+      : effectiveSyncState === 'SYNCING'
+        ? 'Syncing'
+        : effectiveSyncState === 'RECONNECTING'
+          ? 'Reconnecting'
+          : 'Offline';
+  const syncTooltip = [
+    syncLabel,
+    rtStatus.lastSyncedAt ? `Last sync: ${formatLastSyncedLabel(rtStatus.lastSyncedAt)}` : 'Not synced yet',
+    rtStatus.pendingOutboxCount > 0 ? `${rtStatus.pendingOutboxCount} pending` : null,
+    rtStatus.lastError ? `Error: ${rtStatus.lastError}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
   const roleLabel = isSuperAdminImpersonating
     ? 'SuperAdmin'
     : formatRoleLabel(user?.role || 'admin');
@@ -262,33 +285,46 @@ export function Header({ toggleSidebar, onOpenCommandPalette }: HeaderProps) {
             <Search className="h-[18px] w-[18px]" aria-hidden="true" />
           </button>
 
-          {/* Minimal Live Sync Status Pill (no vendor jargon) */}
+          {/* Honest Real-Time Status Pill */}
           <button
             type="button"
             data-compact="true"
             disabled={isSyncing}
             onClick={() => void handleManualSync()}
-            title={isCloudLive ? 'Online — click to sync' : 'Offline'}
-            aria-label={isCloudLive ? 'Online — sync now' : 'Offline'}
+            title={`${syncTooltip} — click to sync`}
+            aria-label={`${syncTooltip} — sync now`}
             className={cn(
               'h-11 min-w-[44px] sm:h-9 sm:min-w-[36px] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px] [@media(pointer:coarse)]:h-11 px-2 sm:px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center justify-center gap-1.5 shrink-0 transition-colors disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/70',
-              isCloudLive
+              effectiveSyncState === 'LIVE'
                 ? 'bg-emerald-50/70 text-emerald-700 border-emerald-200/70 hover:bg-emerald-100/70 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/20 dark:hover:bg-emerald-500/15'
-                : 'bg-amber-50/80 text-amber-700 border-amber-200/80 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/20'
+                : effectiveSyncState === 'SYNCING'
+                  ? 'bg-sky-50/80 text-sky-700 border-sky-200/80 dark:bg-sky-500/10 dark:text-sky-300 dark:border-sky-500/20'
+                  : effectiveSyncState === 'RECONNECTING'
+                    ? 'bg-amber-50/80 text-amber-700 border-amber-200/80 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/20'
+                    : 'bg-rose-50/80 text-rose-700 border-rose-200/80 dark:bg-rose-500/10 dark:text-rose-300 dark:border-rose-500/20'
             )}
           >
-            {isCloudLive ? (
+            {effectiveSyncState === 'OFFLINE' ? (
+              <CloudOff className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
+            ) : (
               <span
                 className={cn(
-                  'h-2 w-2 rounded-full bg-emerald-500 shrink-0',
-                  isSyncing && 'animate-pulse'
+                  'h-2 w-2 rounded-full shrink-0',
+                  effectiveSyncState === 'LIVE'
+                    ? 'bg-emerald-500'
+                    : effectiveSyncState === 'SYNCING'
+                      ? 'bg-sky-500 animate-pulse'
+                      : 'bg-amber-500 animate-pulse'
                 )}
                 aria-hidden="true"
               />
-            ) : (
-              <CloudOff className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
             )}
-            <span className="hidden sm:inline">{isCloudLive ? (isSyncing ? 'Syncing' : 'Online') : 'Offline'}</span>
+            <span className="hidden sm:inline">{syncLabel}</span>
+            {rtStatus.pendingOutboxCount > 0 && (
+              <span className="inline-flex items-center justify-center rounded-full bg-amber-500 text-white text-[9px] font-bold min-w-[16px] h-4 px-1 tabular-nums">
+                {rtStatus.pendingOutboxCount}
+              </span>
+            )}
           </button>
 
           {/* Updates */}

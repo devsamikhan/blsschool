@@ -93,7 +93,12 @@ import {
 import { Button } from '../../components/ui/button';
 import { toast } from 'sonner';
 import { cn } from '../../lib/utils';
-import { useResourceDelta, applyDeltaToList, type ResourceDeltaPayload } from '../../lib/events';
+import {
+  useResourceDelta,
+  useCollectionSync,
+  applyDeltaToList,
+  type ResourceDeltaPayload,
+} from '../../lib/events';
 import { assertTenantIsolation, normalizeTenantId } from '../../lib/saas/tenantManager';
 import {
   getEffectiveBillingCycle,
@@ -735,9 +740,20 @@ export function AccountantFees() {
     void fetchData(false);
   }, [fetchData]);
 
+  const handleCollectionSyncRefresh = useCallback(
+    (payload?: { tenantId?: string }) => {
+      if (payload?.tenantId && !assertTenantIsolation(payload.tenantId, targetTenantId)) return;
+      void fetchData(true);
+    },
+    [fetchData, targetTenantId]
+  );
+
   useResourceDelta<FeeRecord>('feeRecords', handleFeeDelta);
   useResourceDelta<User>('users', handleUserDelta);
   useResourceDelta<Class>('classes', handleClassDelta);
+  useCollectionSync('feeRecords', handleCollectionSyncRefresh);
+  useCollectionSync('users', handleCollectionSyncRefresh);
+  useCollectionSync('classes', handleCollectionSyncRefresh);
 
   useEffect(() => {
     const handleTenantReset = () => {
@@ -985,6 +1001,37 @@ export function AccountantFees() {
     if (!liveCollectBreakdown) return 0;
     return Math.max(0, liveCollectBreakdown.balance - advanceApplied);
   }, [liveCollectBreakdown, advanceApplied]);
+
+  // Keep open Collect modal synchronized if background/realtime updates modify the selected invoice
+  useEffect(() => {
+    if (!selectedFee || isSubmitting) return;
+    const latest = fees.find((f) => f.id === selectedFee.id);
+    if (!latest || latest.isDeleted) {
+      setSelectedFee(null);
+      return;
+    }
+    const changed =
+      latest.baseFee !== selectedFee.baseFee ||
+      latest.totalFee !== selectedFee.totalFee ||
+      latest.balance !== selectedFee.balance ||
+      latest.concessionAmount !== selectedFee.concessionAmount ||
+      latest.concessionType !== selectedFee.concessionType ||
+      latest.lateFine !== selectedFee.lateFine ||
+      latest.status !== selectedFee.status ||
+      latest.studentName !== selectedFee.studentName ||
+      latest.classId !== selectedFee.classId ||
+      latest.className !== selectedFee.className ||
+      (latest.payments?.length ?? 0) !== (selectedFee.payments?.length ?? 0);
+    if (changed) {
+      if (
+        latest.feeType === 'monthly' &&
+        (latest.concessionType || 'None') !== (selectedFee.concessionType || 'None')
+      ) {
+        setSelectedDiscountPolicy(latest.concessionType || 'None');
+      }
+      setSelectedFee(latest);
+    }
+  }, [fees, selectedFee, isSubmitting]);
 
   // Auto-sync Payment Amount whenever netDueAfterCredit changes (Discount / Late Fine / Advance Credit)
   useEffect(() => {

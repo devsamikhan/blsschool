@@ -1,4 +1,5 @@
-import type { RealtimeChannel } from '@supabase/supabase-js';
+import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
+import { connectionMonitor } from '@/lib/realtime/connectionMonitor';
 import { getSupabaseClient, isSupabaseConfigured } from './client';
 import { dispatchCustomEvent, EVENTS, hasCollectionChanged } from '../events';
 import type { AppRelease } from '@/types';
@@ -229,6 +230,7 @@ const PRIORITIZED_SYNC_RESOURCES = [
 ];
 
 let realtimeChannel: RealtimeChannel | null = null;
+let realtimeChannelClient: SupabaseClient | null = null;
 let realtimeChannelSubscribed = false;
 let activeRealtimeTenantId: string | null = null;
 let realtimeHandlers: RealtimeHandlers | null = null;
@@ -307,14 +309,32 @@ const statusState: SupabaseSyncStatus = {
 };
 
 function notifyStatusChange() {
+  const pendingCount = readOutbox().length;
+  statusState.pendingOutboxCount = pendingCount;
+  connectionMonitor.update({
+    configured: statusState.enabled,
+    wsConnected: realtimeChannelSubscribed,
+    reconnecting: Boolean(reconnectTimer),
+    pendingOutboxCount: pendingCount,
+    lastSyncedAt: statusState.lastSyncedAt,
+    lastError: statusState.lastError,
+    tenantId: activeRealtimeTenantId,
+  });
   if (typeof window !== 'undefined') {
     window.dispatchEvent(
       new CustomEvent(EVENTS.AGENT_EVENT, {
         detail: { source: 'supabase-sync', status: { ...statusState } },
       })
     );
-    dispatchCustomEvent(EVENTS.AGENT_EVENT);
   }
+}
+
+export function isRealtimeHealthy(): boolean {
+  return (
+    isSupabaseConfigured() &&
+    (typeof navigator === 'undefined' || navigator.onLine !== false) &&
+    realtimeChannelSubscribed
+  );
 }
 
 export function getSupabaseSyncStatus(): SupabaseSyncStatus {
@@ -2120,8 +2140,10 @@ function scheduleRealtimeReconnect(
   epoch: number
 ): void {
   if (reconnectTimer || !realtimeHandlers || epoch !== realtimeEpoch) return;
-  const delay = RECONNECT_BACKOFF_MS[Math.min(reconnectAttempt, RECONNECT_BACKOFF_MS.length - 1)];
+  const baseDelay = RECONNECT_BACKOFF_MS[Math.min(reconnectAttempt, RECONNECT_BACKOFF_MS.length - 1)];
+  const delay = baseDelay + Math.floor(Math.random() * 500);
   reconnectAttempt += 1;
+  connectionMonitor.update({ reconnecting: true, wsConnected: false });
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     if (!realtimeHandlers || epoch !== realtimeEpoch || activeRealtimeTenantId !== tenantId) {
@@ -2148,9 +2170,11 @@ function subscribeLmsRealtimeChannel(
   }
 
   const prevChannel = realtimeChannel;
+  const prevClient = realtimeChannelClient || client;
   realtimeChannel = null;
+  realtimeChannelClient = null;
   if (prevChannel) {
-    void client.removeChannel(prevChannel).catch(() => {});
+    void prevClient.removeChannel(prevChannel).catch(() => {});
   }
 
   let channel = client.channel(`bls-lms-sync-${activeTenantId}-${++lmsRealtimeSeq}`);
@@ -2238,6 +2262,7 @@ function subscribeLmsRealtimeChannel(
     }
 
     realtimeChannel = channel;
+    realtimeChannelClient = client;
     channel.subscribe((status, err) => {
       if (channel !== realtimeChannel || epoch !== realtimeEpoch || !realtimeHandlers) {
         return;
@@ -2311,13 +2336,16 @@ export async function stopSupabaseRealtimeEngine(): Promise<void> {
     outboxRetryTimer = null;
   }
   realtimeHandlers = null;
+  recentlyPushedEchoes.clear();
   const channelToRemove = realtimeChannel;
+  const ownerClient = realtimeChannelClient;
   realtimeChannel = null;
+  realtimeChannelClient = null;
   activeRealtimeTenantId = null;
   statusState.connected = false;
   notifyStatusChange();
 
-  const client = getSupabaseClient();
+  const client = ownerClient || getSupabaseClient();
   if (channelToRemove && client) {
     try {
       await client.removeChannel(channelToRemove);
@@ -2343,6 +2371,16 @@ export async function startSupabaseRealtimeEngine(handlers: RealtimeHandlers): P
   }
 
   if (realtimeChannel && activeRealtimeTenantId !== activeTenantId) {
+    await stopSupabaseRealtimeEngine();
+    realtimeHandlers = handlers;
+  }
+
+  // Rebind channel if active client instance rotated (e.g. JWT auth token upgrade)
+  if (
+    realtimeChannel &&
+    activeRealtimeTenantId === activeTenantId &&
+    realtimeChannelClient !== client
+  ) {
     await stopSupabaseRealtimeEngine();
     realtimeHandlers = handlers;
   }

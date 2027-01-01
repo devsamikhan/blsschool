@@ -73,6 +73,7 @@ import {
 } from '@/lib/saas/tenantManager';
 import { pushMutationToSupabase } from '@/lib/supabase/supabaseSync';
 import { recordActivityLog } from '@/lib/api';
+import { syncPendingMonthlyFeesForStudent } from '@/lib/DataManager';
 import { timingSafeEqual } from '@/lib/security/credentialCrypto';
 
 export type PermissionGroup =
@@ -1024,6 +1025,21 @@ export function executeApprovedRequestAction(
       executedAt: nowIso,
     };
     writeTenantStorage(approvalsKey, nextApprovals);
+  }
+
+  if (
+    updatedUser.role === 'student' &&
+    (req.actionType === 'fee_concession_change' ||
+      'monthlyFee' in patch ||
+      'discountType' in patch ||
+      'name' in patch)
+  ) {
+    void syncPendingMonthlyFeesForStudent({
+      student: updatedUser,
+      targetTenantId: resolvedTenant,
+    }).catch((err) => {
+      console.warn('[RBAC] Failed to sync pending monthly fees after approval:', err);
+    });
   }
 
   return { executed: true, updatedUser };

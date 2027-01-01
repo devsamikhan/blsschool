@@ -1,5 +1,5 @@
-import type { RealtimeChannel } from '@supabase/supabase-js';
 import { roundMoney, sanitizeMoney, todayLocalYmd } from '@/lib/financeEngine';
+import { channelRegistry } from '@/lib/realtime/channelRegistry';
 import {
   getFinanceLaunchConfig,
   isDateOnOrAfterLaunch,
@@ -827,168 +827,40 @@ const REALTIME_TABLES = [
   'fee_invoices',
   'payments',
   'expense_entries',
-  'bank_accounts',
+  'income_entries',
+  'refunds',
+  'vendors',
   'vendor_bills',
+  'vendor_payments',
+  'bank_accounts',
+  'bank_transactions',
+  'bank_reconciliations',
   'payroll_runs',
+  'payroll_items',
+  'assets',
+  'depreciation_entries',
+  'budgets',
+  'budget_lines',
+  'fee_structures',
   'accounting_periods',
+  'accounting_audit_logs',
 ] as const;
 
 /**
- * Subscribes to real-time Postgres changes across core ERP accounting tables
- * for a tenant with exponential-backoff reconnect and tab visibility refresh,
- * and returns an unsubscribe cleanup callback.
+ * Subscribes to real-time Postgres changes across Accounting ERP tables
+ * via the central reference-counted `channelRegistry` (one shared WebSocket
+ * channel per tenant across AccountantDashboard, AccountantErpHub, etc.).
  */
-let realtimeChannelSeq = 0;
-const ERP_RECONNECT_BACKOFF_MS = [2_000, 5_000, 15_000, 30_000] as const;
-
 export function subscribeToAccountingRealtime(tenantId: string, onUpdate: () => void): () => void {
-  const supabase = getSupabaseClient();
-  if (!supabase) return () => {};
-
-  let isDisposed = false;
-  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  let reconnectAttempt = 0;
-  let hasSubscribedOnce = false;
-  let isChannelConnected = false;
-  let activeChannel: RealtimeChannel | null = null;
-  const filter = `tenant_id=eq.${tenantId}`;
-
-  const scheduleUpdate = () => {
-    if (isDisposed) return;
-    if (debounceTimer) clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => {
-      if (!isDisposed) onUpdate();
-    }, 200);
-  };
-
-  const scheduleReconnect = () => {
-    if (isDisposed || reconnectTimer) return;
-    const delay =
-      ERP_RECONNECT_BACKOFF_MS[Math.min(reconnectAttempt, ERP_RECONNECT_BACKOFF_MS.length - 1)];
-    reconnectAttempt += 1;
-    reconnectTimer = setTimeout(() => {
-      reconnectTimer = null;
-      if (!isDisposed) {
-        connectChannel(true);
-      }
-    }, delay);
-  };
-
-  const connectChannel = (isReconnect: boolean) => {
-    if (isDisposed) return;
-    if (reconnectTimer) {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = null;
-    }
-
-    const previousChannel = activeChannel;
-    activeChannel = null;
-    isChannelConnected = false;
-    if (previousChannel) {
-      void supabase.removeChannel(previousChannel).catch(() => {});
-    }
-
-    const channelName = `bls-erp-sync-${tenantId}-${++realtimeChannelSeq}`;
-    const channel = supabase.channel(channelName);
-    activeChannel = channel;
-
-    try {
-      for (const table of REALTIME_TABLES) {
-        channel.on(
-          'postgres_changes',
-          { event: '*', schema: 'public', table, filter },
-          scheduleUpdate
-        );
-      }
-
-      channel.subscribe((status) => {
-        if (isDisposed || channel !== activeChannel) return;
-        if (status === 'SUBSCRIBED') {
-          const recovered = isReconnect || hasSubscribedOnce;
-          hasSubscribedOnce = true;
-          isChannelConnected = true;
-          reconnectAttempt = 0;
-          if (reconnectTimer) {
-            clearTimeout(reconnectTimer);
-            reconnectTimer = null;
-          }
-          if (recovered) {
-            scheduleUpdate();
-          }
-        } else if (
-          status === 'CHANNEL_ERROR' ||
-          status === 'TIMED_OUT' ||
-          status === 'CLOSED'
-        ) {
-          isChannelConnected = false;
-          console.warn(`[ERP Realtime] Channel ${channelName} status: ${status}`);
-          scheduleReconnect();
-        } else {
-          isChannelConnected = false;
-        }
-      });
-    } catch (err) {
-      isChannelConnected = false;
-      console.warn('[ERP Realtime] Subscription fallback to manual refresh:', err);
-      scheduleReconnect();
-    }
-  };
-
-  const handleVisibilityChange = () => {
-    if (isDisposed || typeof document === 'undefined') return;
-    if (document.visibilityState === 'visible') {
-      scheduleUpdate();
-      if (!isChannelConnected || reconnectTimer) {
-        if (reconnectTimer) {
-          clearTimeout(reconnectTimer);
-          reconnectTimer = null;
-        }
-        reconnectAttempt = 0;
-        connectChannel(true);
-      }
-    }
-  };
-
-  const handleOnline = () => {
-    if (isDisposed) return;
-    scheduleUpdate();
-    if (!isChannelConnected || reconnectTimer) {
-      if (reconnectTimer) {
-        clearTimeout(reconnectTimer);
-        reconnectTimer = null;
-      }
-      reconnectAttempt = 0;
-      connectChannel(true);
-    }
-  };
-
-  if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-  }
-  if (typeof window !== 'undefined') {
-    window.addEventListener('online', handleOnline);
-  }
-
-  connectChannel(false);
-
-  return () => {
-    isDisposed = true;
-    isChannelConnected = false;
-    if (debounceTimer) clearTimeout(debounceTimer);
-    if (reconnectTimer) clearTimeout(reconnectTimer);
-    if (typeof document !== 'undefined') {
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-    }
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('online', handleOnline);
-    }
-    const channelToRemove = activeChannel;
-    activeChannel = null;
-    if (channelToRemove) {
-      void supabase.removeChannel(channelToRemove).catch(() => {});
-    }
-  };
+  const normalizedTenant = tenantId.trim();
+  if (!normalizedTenant) return () => {};
+  return channelRegistry.subscribe({
+    key: `erp:${normalizedTenant}`,
+    tables: REALTIME_TABLES,
+    filter: `tenant_id=eq.${normalizedTenant}`,
+    debounceMs: 200,
+    onChange: () => onUpdate(),
+  });
 }
 
 // ============================================================================

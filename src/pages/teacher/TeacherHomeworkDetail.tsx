@@ -7,7 +7,6 @@ import {
   getAllClasses, getAllUsers, createParentNotification
 } from '../../lib/api';
 import { checkSubmission } from '../../lib/DataManager';
-import { reactiveStore } from '../../lib/reactiveStore';
 import { EVENTS, useEventListener } from '../../lib/events';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
@@ -90,15 +89,7 @@ export function TeacherHomeworkDetail() {
   }, [fetchData]);
 
   useEventListener(EVENTS.SUBMISSION_CHANGE, fetchData);
-
-  useEffect(() => {
-    const unsubscribe = reactiveStore.subscribe((resource) => {
-      if (resource === 'submissions' || resource === 'homework') {
-        fetchData();
-      }
-    });
-    return () => unsubscribe();
-  }, [fetchData]);
+  useEventListener(EVENTS.HOMEWORK_CHANGE, fetchData);
 
   const openCheckingPanel = (submission: Submission) => {
     const studentUser = students.find((s) => s.id === submission.studentId) || null;

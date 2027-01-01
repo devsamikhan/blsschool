@@ -121,6 +121,7 @@ export function StudentFees() {
   }, [fetchData]);
 
   useEventListener(EVENTS.FEE_CHANGE, fetchData);
+  useEventListener(EVENTS.USER_CHANGE, fetchData);
 
   const childById = useMemo(() => {
     const map = new Map<string, User>();

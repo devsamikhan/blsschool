@@ -17,6 +17,7 @@ export const EVENTS = {
   ACTIVITY_LOG_CHANGE: 'activity-log-storage-change',
   PARENT_NOTIFICATION_CHANGE: 'parent-notification-change',
   EXAM_RESULT_CHANGE: 'exam-results-change',
+  SAAS_CHANGE: 'saas-change',
   AGENT_EVENT: 'bls-agent-event',
 };
 
@@ -81,25 +82,29 @@ export function dispatchCustomEvent(eventName: string) {
 }
 
 export function useEventListener(eventName: string, callback: () => void) {
+  const callbackRef = useRef(callback);
+  callbackRef.current = callback;
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    const invoke = () => callbackRef.current();
     // Listen in current tab
-    window.addEventListener(eventName, callback);
+    window.addEventListener(eventName, invoke);
 
     // Listen from other tabs via BroadcastChannel
     const activeChannel = getEventsChannel();
     const handleBroadcast = (e: MessageEvent) => {
       if (e.data?.eventName === eventName) {
-        callback();
+        callbackRef.current();
       }
     };
     activeChannel?.addEventListener('message', handleBroadcast);
 
     return () => {
-      window.removeEventListener(eventName, callback);
+      window.removeEventListener(eventName, invoke);
       activeChannel?.removeEventListener('message', handleBroadcast);
     };
-  }, [eventName, callback]);
+  }, [eventName]);
 }
 
 export const RESOURCE_DELTA_EVENT_PREFIX = 'bls-delta:';
@@ -127,9 +132,26 @@ export function dispatchResourceDelta<T = any>(payload: ResourceDeltaPayload<T>)
   }
 }
 
+function readActiveTabTenantId(): string | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const impersonated = localStorage.getItem('bls_impersonated_tenant_id');
+    if (impersonated && impersonated.trim()) return impersonated.trim();
+    const rawUser = localStorage.getItem('bls_user');
+    if (!rawUser) return null;
+    const parsed = JSON.parse(rawUser) as { tenantId?: string };
+    return typeof parsed?.tenantId === 'string' && parsed.tenantId.trim()
+      ? parsed.tenantId.trim()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Subscribe to row-level deltas for a single resource.
- * Listeners for one resource never wake up when unrelated resources mutate.
+ * Listeners for one resource never wake up when unrelated resources mutate,
+ * and cross-tenant broadcasts from sibling tabs are filtered out.
  */
 export function useResourceDelta<T = any>(
   resource: string,
@@ -142,9 +164,16 @@ export function useResourceDelta<T = any>(
     if (typeof window === 'undefined' || !resource) return;
     const eventName = `${RESOURCE_DELTA_EVENT_PREFIX}${resource}`;
 
+    const isSameTenant = (delta: ResourceDeltaPayload<T>): boolean => {
+      if (!delta?.tenantId) return true;
+      const tabTenant = readActiveTabTenantId();
+      if (!tabTenant || tabTenant === 'platform-superadmin') return true;
+      return delta.tenantId === tabTenant;
+    };
+
     const handleLocal = (e: Event) => {
       const detail = (e as CustomEvent<ResourceDeltaPayload<T>>).detail;
-      if (detail && detail.resource === resource) {
+      if (detail && detail.resource === resource && isSameTenant(detail)) {
         callbackRef.current(detail);
       }
     };
@@ -154,7 +183,10 @@ export function useResourceDelta<T = any>(
     const activeChannel = getEventsChannel();
     const handleBroadcast = (e: MessageEvent) => {
       if (e.data?.deltaEventName === eventName && e.data?.delta) {
-        callbackRef.current(e.data.delta as ResourceDeltaPayload<T>);
+        const delta = e.data.delta as ResourceDeltaPayload<T>;
+        if (isSameTenant(delta)) {
+          callbackRef.current(delta);
+        }
       }
     };
     activeChannel?.addEventListener('message', handleBroadcast);
@@ -236,6 +268,19 @@ function hasItemChanged(a: unknown, b: unknown): boolean {
     recA.paid !== recB.paid ||
     recA.balance !== recB.balance ||
     recA.totalFee !== recB.totalFee ||
+    recA.baseFee !== recB.baseFee ||
+    recA.monthlyFee !== recB.monthlyFee ||
+    recA.discountType !== recB.discountType ||
+    recA.concessionType !== recB.concessionType ||
+    recA.concessionAmount !== recB.concessionAmount ||
+    recA.lateFine !== recB.lateFine ||
+    recA.studentName !== recB.studentName ||
+    recA.className !== recB.className ||
+    recA.feeType !== recB.feeType ||
+    recA.regNo !== recB.regNo ||
+    recA.fatherName !== recB.fatherName ||
+    recA.phone !== recB.phone ||
+    recA.whatsappPhone !== recB.whatsappPhone ||
     recA.name !== recB.name ||
     recA.isArchived !== recB.isArchived ||
     recA.isDeleted !== recB.isDeleted ||
@@ -251,6 +296,47 @@ function hasItemChanged(a: unknown, b: unknown): boolean {
     return true;
   }
   return false;
+}
+
+export const COLLECTION_SYNC_EVENT_PREFIX = 'bls-collection-sync:';
+
+export interface CollectionSyncPayload {
+  resource: string;
+  tenantId?: string;
+}
+
+export function dispatchCollectionSync(resource: string, tenantId?: string): void {
+  if (typeof window === 'undefined') return;
+  const eventName = `${COLLECTION_SYNC_EVENT_PREFIX}${resource}`;
+  window.dispatchEvent(
+    new CustomEvent<CollectionSyncPayload>(eventName, {
+      detail: { resource, tenantId },
+    })
+  );
+}
+
+export function useCollectionSync(
+  resource: string,
+  callback: (payload: CollectionSyncPayload) => void
+): void {
+  const savedCallback = useRef(callback);
+
+  useEffect(() => {
+    savedCallback.current = callback;
+  }, [callback]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const eventName = `${COLLECTION_SYNC_EVENT_PREFIX}${resource}`;
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<CollectionSyncPayload>).detail || { resource };
+      savedCallback.current(detail);
+    };
+    window.addEventListener(eventName, handler);
+    return () => {
+      window.removeEventListener(eventName, handler);
+    };
+  }, [resource]);
 }
 
 /**

@@ -27,6 +27,7 @@ import {
   isAdvanceFeeRecord,
   isContraTransfer,
   isFeeOverdue,
+  recalculateFeeWithDiscountAndFine,
   resolveReceivedAmount,
   roundMoney,
   sanitizeMoney,
@@ -3742,6 +3743,19 @@ export const updateFeeRecord = async (id: string, data: Partial<FeeRecord>) => {
     throw new Error('Permission denied: missing "fees.waive" capability to record negative refund entries.');
   }
 
+  const isUnpaidProfileOrMetaSync = Boolean(
+    existing &&
+      !existing.isDeleted &&
+      String(existing.feeType || 'monthly').trim().toLowerCase() === 'monthly' &&
+      !isExistingPaid &&
+      existingReceived <= 0.005 &&
+      (!existing.payments || existing.payments.length === 0) &&
+      data.payments === undefined &&
+      (data as any).paidAmount === undefined &&
+      data.paid === undefined &&
+      data.isDeleted === undefined
+  );
+
   if (activeUser) {
     const isMarkingPaidDirectlyWithoutLedger = Boolean(
       existing &&
@@ -3758,6 +3772,73 @@ export const updateFeeRecord = async (id: string, data: Partial<FeeRecord>) => {
     const isDeletingPaidVoucher = Boolean(
       existing && data.isDeleted === true && existingReceived > 0
     );
+
+    const allowedSyncKeys = new Set([
+      'baseFee',
+      'concessionType',
+      'concessionAmount',
+      'lateFine',
+      'totalFee',
+      'balance',
+      'status',
+      'studentName',
+      'classId',
+      'className',
+    ]);
+    const dataKeys = Object.keys(data);
+    const hasOnlyProfileSyncKeys =
+      isUnpaidProfileOrMetaSync &&
+      dataKeys.length > 0 &&
+      dataKeys.every((k) => allowedSyncKeys.has(k));
+
+    let isAuthoritativeStudentProfileSync = false;
+    if (hasOnlyProfileSyncKeys && existing && hasUserPermission(activeUser as User, 'users.edit')) {
+      const stu = reactiveStore
+        .getCollection<User>('users', activeTenantId)
+        .find(
+          (u) =>
+            u.id === existing.studentId &&
+            u.role === 'student' &&
+            assertTenantIsolation(u.tenantId, activeTenantId)
+        );
+      if (stu) {
+        const hasStuMonthly =
+          stu.monthlyFee !== undefined &&
+          stu.monthlyFee !== null &&
+          Number.isFinite(Number(stu.monthlyFee)) &&
+          Number(stu.monthlyFee) >= 0;
+        const expectedBase = hasStuMonthly
+          ? sanitizeMoney(stu.monthlyFee)
+          : sanitizeMoney(existing.baseFee ?? existing.totalFee ?? 0);
+        const expectedDiscount =
+          stu.discountType !== undefined && stu.discountType !== null
+            ? String(stu.discountType).trim() || 'None'
+            : String(existing.concessionType || 'None').trim() || 'None';
+        const expectedLateFine = sanitizeMoney(
+          data.lateFine !== undefined ? data.lateFine : (existing.lateFine ?? 0)
+        );
+        const recalc = recalculateFeeWithDiscountAndFine({
+          baseFee: expectedBase,
+          discountType: expectedDiscount,
+          paid: 0,
+          lateFine: expectedLateFine,
+        });
+        const expectedTotal = recalc.totalFee;
+        const matchesStudentTotals =
+          (data.baseFee === undefined ||
+            Math.abs(sanitizeMoney(data.baseFee) - expectedBase) <= 0.005) &&
+          (data.totalFee === undefined ||
+            Math.abs(sanitizeMoney(data.totalFee) - expectedTotal) <= 0.005) &&
+          (data.balance === undefined ||
+            Math.abs(sanitizeMoney(data.balance) - recalc.balance) <= 0.005) &&
+          (data.concessionAmount === undefined ||
+            Math.abs(sanitizeMoney(data.concessionAmount) - recalc.concessionAmount) <= 0.005);
+        if (matchesStudentTotals) {
+          isAuthoritativeStudentProfileSync = true;
+        }
+      }
+    }
+
     const isWaiveOrDiscount = Boolean(
       (data.concessionAmount !== undefined &&
         Number(data.concessionAmount) > Number(existing?.concessionAmount ?? 0)) ||
@@ -3773,11 +3854,13 @@ export const updateFeeRecord = async (id: string, data: Partial<FeeRecord>) => {
         isMarkingPaidDirectlyWithoutLedger ||
         isDeletingPaidVoucher
     );
-    if (isWaiveOrDiscount && !hasWaive) {
-      throw new Error('Permission denied: missing "fees.waive" capability to waive, discount, force-pay, or delete a paid fee voucher.');
-    }
-    if (!hasUserPermission(activeUser as User, 'fees.collect') && !isWaiveOrDiscount) {
-      throw new Error('Permission denied: missing "fees.collect" capability to modify fee records.');
+    if (!isAuthoritativeStudentProfileSync) {
+      if (isWaiveOrDiscount && !hasWaive) {
+        throw new Error('Permission denied: missing "fees.waive" capability to waive, discount, force-pay, or delete a paid fee voucher.');
+      }
+      if (!hasUserPermission(activeUser as User, 'fees.collect') && !isWaiveOrDiscount) {
+        throw new Error('Permission denied: missing "fees.collect" capability to modify fee records.');
+      }
     }
   }
 
@@ -3796,7 +3879,7 @@ export const updateFeeRecord = async (id: string, data: Partial<FeeRecord>) => {
         activeTenantId
       );
     }
-  } else {
+  } else if (!isUnpaidProfileOrMetaSync) {
     assertLedgerDateOpenForTenant(todayLocalYmd(), activeTenantId);
   }
 
@@ -4615,11 +4698,36 @@ export const bulkPromoteClassWithRollover = async (params: {
 
     const pendingStudentFees = pendingFeesByStudentId.get(s.id) || [];
     for (const fee of pendingStudentFees) {
+      const feePatch: Partial<FeeRecord> = {};
       if (fee.classId !== params.targetClassId || fee.className !== targetClassLabel) {
-        await updateFeeRecord(fee.id, {
-          classId: params.targetClassId,
-          className: targetClassLabel,
+        feePatch.classId = params.targetClassId;
+        feePatch.className = targetClassLabel;
+      }
+      const received = resolveReceivedAmount(fee);
+      const hasPayments =
+        Array.isArray(fee.payments) && fee.payments.some((p) => Number(p?.amount) !== 0);
+      const feeType = String(fee.feeType || 'monthly').trim().toLowerCase();
+      if (userPatch.monthlyFee !== undefined && feeType === 'monthly' && received <= 0.005 && !hasPayments) {
+        const nextDiscount = String(s.discountType || fee.concessionType || 'None').trim() || 'None';
+        const existingFine = sanitizeMoney(fee.lateFine ?? 0);
+        const recalc = recalculateFeeWithDiscountAndFine({
+          baseFee: sanitizeMoney(userPatch.monthlyFee),
+          discountType: nextDiscount,
+          paid: 0,
+          lateFine: existingFine,
         });
+        const nextLateFine = recalc.discountedBase <= 0 ? 0 : existingFine;
+        feePatch.baseFee = recalc.baseFee;
+        feePatch.concessionType = nextDiscount;
+        feePatch.concessionAmount = recalc.concessionAmount;
+        feePatch.lateFine = nextLateFine;
+        feePatch.totalFee = recalc.totalFee;
+        feePatch.balance = recalc.balance;
+        feePatch.status =
+          fee.status === 'overdue' && recalc.balance > 0.005 ? 'overdue' : recalc.status;
+      }
+      if (Object.keys(feePatch).length > 0) {
+        await updateFeeRecord(fee.id, feePatch);
       }
     }
 

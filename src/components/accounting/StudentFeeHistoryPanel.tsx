@@ -834,7 +834,14 @@ export const StudentFeeHistoryPanel: React.FC<StudentFeeHistoryPanelProps> = ({
     void loadHistory();
   }, [loadHistory]);
 
+  const handleUserProfileChanged = useCallback(() => {
+    setFeeRecordsTick((t) => t + 1);
+    void loadStudents();
+    void loadHistory();
+  }, [loadStudents, loadHistory]);
+
   useEventListener(EVENTS.FEE_CHANGE, handleFeeCollectionChanged);
+  useEventListener(EVENTS.USER_CHANGE, handleUserProfileChanged);
 
   // Chronological sorting
   const sortedInvoices = useMemo(() => {

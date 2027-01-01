@@ -238,10 +238,12 @@ export function PrincipalExamResults() {
 
   useEventListener(EVENTS.EXAM_RESULT_CHANGE, fetchData);
   useEventListener(EVENTS.ATTENDANCE_CHANGE, fetchData);
+  useEventListener(EVENTS.USER_CHANGE, fetchData);
+  useEventListener(EVENTS.CLASS_CHANGE, fetchData);
 
   useEffect(() => {
     const handleStorage = (e: StorageEvent) => {
-      if (!e.key || e.key.includes('exam') || e.key.includes('bls_')) {
+      if (e.key && (e.key.includes('exam_term_locks') || e.key.includes('exam_results'))) {
         fetchData();
       }
     };

@@ -51,6 +51,12 @@ import {
   type AppReleaseRecord,
 } from '@/lib/updater/updateService';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
+import {
+  channelRegistry,
+  connectionMonitor,
+  type RealtimeStatusSnapshot,
+} from '@/lib/realtime';
+import { dispatchCustomEvent, EVENTS, useEventListener } from '@/lib/events';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -81,10 +87,45 @@ export function SuperAdminDashboard() {
 
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [lastSyncedAt, setLastSyncedAt] = useState<Date>(() => new Date());
+  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
+  const [rtStatus, setRtStatus] = useState<RealtimeStatusSnapshot>(() =>
+    connectionMonitor.getSnapshot()
+  );
   const [isCompactChart, setIsCompactChart] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 480 : false
   );
+
+  useEffect(() => {
+    return connectionMonitor.subscribe(setRtStatus);
+  }, []);
+
+  useEffect(() => {
+    return channelRegistry.subscribe({
+      key: 'saas:global',
+      tables: ['saas_tenants', 'saas_plans', 'saas_invoices', 'app_releases'],
+      debounceMs: 250,
+      onChange: ({ table }) => {
+        if (table === 'saas_tenants' || table === '*') {
+          void queryClient.invalidateQueries({ queryKey: ['saas-tenants'] });
+        }
+        if (table === 'saas_plans' || table === '*') {
+          void queryClient.invalidateQueries({ queryKey: ['saas-plans'] });
+        }
+        if (table === 'saas_invoices' || table === '*') {
+          void queryClient.invalidateQueries({ queryKey: ['saas-invoices'] });
+        }
+        if (table === 'app_releases' || table === '*') {
+          void queryClient.invalidateQueries({ queryKey: ['saas-releases-dashboard'] });
+        }
+        setLastSyncedAt(new Date());
+        dispatchCustomEvent(EVENTS.SAAS_CHANGE);
+      },
+    });
+  }, [queryClient]);
+
+  useEventListener(EVENTS.SAAS_CHANGE, () => {
+    setLastSyncedAt(new Date());
+  });
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -116,6 +157,12 @@ export function SuperAdminDashboard() {
   });
 
   const isLoading = tenantsLoading || plansLoading || invoicesLoading || releasesLoading;
+
+  useEffect(() => {
+    if (!isLoading && !lastSyncedAt) {
+      setLastSyncedAt(new Date());
+    }
+  }, [isLoading, lastSyncedAt]);
 
   const effectivePlans = useMemo(
     () => (plans.length > 0 ? plans : getDefaultSaasPlans()),
@@ -478,10 +525,26 @@ export function SuperAdminDashboard() {
           </Button>
           <span className="min-[420px]:col-span-2 sm:col-span-1 inline-flex items-center justify-center sm:justify-start gap-1.5 px-2.5 py-2 text-[11px] font-medium text-slate-500 dark:text-slate-400 self-center tabular-nums">
             <span className="relative flex h-2 w-2 shrink-0">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+              {rtStatus.state === 'LIVE' && (
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+              )}
+              <span
+                className={cn(
+                  'relative inline-flex rounded-full h-2 w-2',
+                  rtStatus.state === 'LIVE'
+                    ? 'bg-emerald-500'
+                    : rtStatus.state === 'SYNCING'
+                      ? 'bg-sky-500'
+                      : rtStatus.state === 'RECONNECTING'
+                        ? 'bg-amber-500'
+                        : 'bg-rose-500'
+                )}
+              />
             </span>
-            Last synced {lastSyncedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+            {rtStatus.state === 'LIVE' ? 'Live' : rtStatus.state === 'SYNCING' ? 'Syncing' : rtStatus.state === 'RECONNECTING' ? 'Reconnecting' : 'Offline'}
+            {lastSyncedAt
+              ? ` · ${lastSyncedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+              : ''}
           </span>
         </div>
       </div>

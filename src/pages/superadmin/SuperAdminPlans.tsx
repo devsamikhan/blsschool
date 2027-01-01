@@ -41,6 +41,8 @@ import { Switch } from '@/components/ui/switch';
 import { Skeleton } from '@/components/ui/SkeletonLoader';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { cn } from '@/lib/utils';
+import { channelRegistry } from '@/lib/realtime';
+import { EVENTS, useEventListener } from '@/lib/events';
 import type { SaaSInvoice, SaaSModuleKey, SaaSPlan } from '@/types';
 
 const MODULE_OPTIONS: Array<{ key: SaaSModuleKey; label: string; shortLabel: string }> = [
@@ -84,6 +86,30 @@ function slugifyPlanId(input: string): string {
 export function SuperAdminPlans() {
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
+
+  useEffect(() => {
+    return channelRegistry.subscribe({
+      key: 'saas:global',
+      tables: ['saas_tenants', 'saas_plans', 'saas_invoices', 'app_releases'],
+      debounceMs: 250,
+      onChange: ({ table }) => {
+        if (table === 'saas_plans' || table === '*') {
+          void queryClient.invalidateQueries({ queryKey: ['saas-plans'] });
+        }
+        if (table === 'saas_invoices' || table === '*') {
+          void queryClient.invalidateQueries({ queryKey: ['saas-invoices'] });
+        }
+        if (table === 'saas_tenants' || table === '*') {
+          void queryClient.invalidateQueries({ queryKey: ['saas-tenants'] });
+        }
+      },
+    });
+  }, [queryClient]);
+
+  useEventListener(EVENTS.SAAS_CHANGE, () => {
+    void queryClient.invalidateQueries({ queryKey: ['saas-plans'] });
+    void queryClient.invalidateQueries({ queryKey: ['saas-invoices'] });
+  });
 
   const initialStatusParam = searchParams.get('status') as InvoiceFilterStatus | null;
   const initialTabParam = searchParams.get('tab');

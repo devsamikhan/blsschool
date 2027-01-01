@@ -32,7 +32,14 @@ import {
   buildRosterCsvFilename,
   downloadRosterCsv,
 } from '@/lib/users/rosterCsvExport';
-import { EVENTS, useEventListener, useResourceDelta, applyDeltaToList, type ResourceDeltaPayload } from '@/lib/events';
+import {
+  EVENTS,
+  useEventListener,
+  useResourceDelta,
+  useCollectionSync,
+  applyDeltaToList,
+  type ResourceDeltaPayload,
+} from '@/lib/events';
 import { reactiveStore } from '@/lib/reactiveStore';
 import { useActivation } from '@/contexts/ActivationContext';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
@@ -682,8 +689,18 @@ export function UserManagement() {
     void fetchUsers(false);
   }, [fetchUsers]);
 
+  const handleCollectionSyncRefresh = useCallback(
+    (payload?: { tenantId?: string }) => {
+      if (payload?.tenantId && !assertTenantIsolation(payload.tenantId, targetTenantId)) return;
+      void fetchUsers(true);
+    },
+    [fetchUsers, targetTenantId]
+  );
+
   useResourceDelta<User>('users', handleUserDelta);
   useResourceDelta<Class>('classes', handleClassDelta);
+  useCollectionSync('users', handleCollectionSyncRefresh);
+  useCollectionSync('classes', handleCollectionSyncRefresh);
   useEventListener(EVENTS.ACTIVITY_LOG_CHANGE, refreshApprovalBadge);
 
   useEffect(() => {
@@ -724,7 +741,10 @@ export function UserManagement() {
     try {
       let updated = 0;
       for (const stu of targetStudents) {
-        await updateUser(stu.id, { classId: bulkTargetClassId });
+        await updateUserWithRelations(stu.id, {
+          name: stu.name,
+          classId: bulkTargetClassId,
+        });
         updated += 1;
       }
       await recordActivityLog({

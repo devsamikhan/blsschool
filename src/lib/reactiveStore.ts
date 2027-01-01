@@ -8,7 +8,13 @@
  * ============================================================
  */
 
-import { dispatchCustomEvent, dispatchResourceDelta, EVENTS, hasCollectionChanged } from './events';
+import {
+  dispatchCollectionSync,
+  dispatchCustomEvent,
+  dispatchResourceDelta,
+  EVENTS,
+  hasCollectionChanged,
+} from './events';
 import { dummyUsers } from '../data/users';
 import {
   ALL_SYNCED_RESOURCES,
@@ -27,6 +33,7 @@ import {
   getFinanceLaunchConfig,
   purgePreLaunchFinancialCachesOnce,
 } from './finance/launchConfig';
+import { connectionMonitor } from './realtime';
 
 export interface DeltaMutation<T = any> {
   id: string;
@@ -153,6 +160,7 @@ class ReactiveStore {
   private lastRawBlsUser: string | null | undefined = undefined;
   private cachedIsSuperAdmin: boolean = false;
   private subscribers: Set<StoreSubscriber> = new Set();
+  private subscribersByResource: Map<string, Set<StoreSubscriber>> = new Map();
   private lamportClock: number = 1;
   private idSeq: number = 0;
   private deviceId: string = 'node-' + Math.random().toString(36).substring(2, 9);
@@ -539,6 +547,12 @@ class ReactiveStore {
     const prevItems = this.getCollection<T>(resource, tenantId);
     const changed = hasCollectionChanged(prevItems, items);
     this.commitCollection(resource, tenantId, items, { skipNotify: !changed });
+    if (changed) {
+      dispatchCollectionSync(resource, tenantId);
+      if (tenantId === this.getActiveTenantId()) {
+        this.dispatchResourceEvent(resource);
+      }
+    }
     return changed;
   }
 
@@ -985,6 +999,8 @@ class ReactiveStore {
               d.mutationType === 'DELETE' ? undefined : d.item
             );
           }
+        } else {
+          dispatchCollectionSync(resource, targetTenantId);
         }
         this.dispatchResourceEvent(resource);
       }
@@ -1114,10 +1130,15 @@ class ReactiveStore {
         },
       });
     })().catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
       console.warn('[ReactiveStore] Supabase bootstrap warning:', err);
+      connectionMonitor.recordSyncError(msg);
       if (epoch === this.supabaseBootEpoch) {
         this.supabaseBootPromise = null;
         this.supabaseBootTenantId = null;
+      }
+      if (forceRefresh) {
+        throw err instanceof Error ? err : new Error(msg);
       }
     });
 
@@ -1516,6 +1537,8 @@ class ReactiveStore {
           for (const p of appliedPayloads) {
             this.emitResourceDelta(resource, p.mutationType, p.id, activeTenantId, p.item);
           }
+        } else {
+          dispatchCollectionSync(resource, activeTenantId);
         }
         this.dispatchResourceEvent(resource);
       }
@@ -1539,6 +1562,28 @@ class ReactiveStore {
     return () => this.subscribers.delete(subscriber);
   }
 
+  /**
+   * Targeted subscription for a single normalized resource — unrelated
+   * collection writes will never wake this callback.
+   */
+  public subscribeResource(rawResource: string, subscriber: StoreSubscriber) {
+    const resource = normalizeResource(rawResource);
+    let bucket = this.subscribersByResource.get(resource);
+    if (!bucket) {
+      bucket = new Set();
+      this.subscribersByResource.set(resource, bucket);
+    }
+    bucket.add(subscriber);
+    return () => {
+      const current = this.subscribersByResource.get(resource);
+      if (!current) return;
+      current.delete(subscriber);
+      if (current.size === 0) {
+        this.subscribersByResource.delete(resource);
+      }
+    };
+  }
+
   private notifySubscribers(rawResource: string, data: any[]) {
     const resource = normalizeResource(rawResource);
     this.subscribers.forEach((cb) => {
@@ -1548,6 +1593,16 @@ class ReactiveStore {
         console.error('[ReactiveStore] Subscriber callback error:', e);
       }
     });
+    const scoped = this.subscribersByResource.get(resource);
+    if (scoped) {
+      scoped.forEach((cb) => {
+        try {
+          cb(resource, data);
+        } catch (e) {
+          console.error('[ReactiveStore] Resource subscriber callback error:', e);
+        }
+      });
+    }
   }
 
   private emitResourceDelta(

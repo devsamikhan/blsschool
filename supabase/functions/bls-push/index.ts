@@ -1,11 +1,28 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.49.1";
 
-const CORS_HEADERS: Record<string, string> = {
-  "Access-Control-Allow-Origin": Deno.env.get("BLS_ALLOWED_ORIGIN") || "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-bls-push-secret",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-};
+const ALLOWED_ORIGINS = (Deno.env.get("BLS_ALLOWED_ORIGIN") || "")
+  .split(",")
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+function buildCorsHeaders(req?: Request): Record<string, string> {
+  const origin = req?.headers.get("origin")?.trim() || "";
+  const allowOrigin =
+    ALLOWED_ORIGINS.length === 0
+      ? "*"
+      : origin && ALLOWED_ORIGINS.includes(origin)
+        ? origin
+        : ALLOWED_ORIGINS[0];
+  return {
+    "Access-Control-Allow-Origin": allowOrigin,
+    "Vary": "Origin",
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-bls-push-secret",
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+  };
+}
+
+const CORS_HEADERS: Record<string, string> = buildCorsHeaders();
 
 interface ServiceAccount {
   project_id: string;
@@ -42,11 +59,15 @@ const STAFF_SEND_ROLES = new Set([
   "teacher",
 ]);
 
-function jsonResponse(body: Record<string, unknown>, status = 200): Response {
+function _jsonResponse(
+  body: Record<string, unknown>,
+  status = 200,
+  req?: Request
+): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
-      ...CORS_HEADERS,
+      ...buildCorsHeaders(req),
       "Content-Type": "application/json",
       "Cache-Control": "no-store",
     },
@@ -226,11 +247,14 @@ function getServiceAccount(): ServiceAccount | null {
 }
 
 Deno.serve(async (req: Request) => {
+  const jsonResponse = (body: Record<string, unknown>, status = 200) =>
+    _jsonResponse(body, status, req);
+  const jsonResponseForReq = jsonResponse;
   if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: CORS_HEADERS });
+    return new Response("ok", { headers: buildCorsHeaders(req) });
   }
   if (req.method !== "POST") {
-    return jsonResponse({ ok: false, error: "Method not allowed" }, 405);
+    return jsonResponseForReq({ ok: false, error: "Method not allowed" }, 405);
   }
 
   // Authenticate caller: accept either constant-time x-bls-push-secret OR verified HS256 JWT.

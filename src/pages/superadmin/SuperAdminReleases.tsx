@@ -47,6 +47,8 @@ import {
 import { assertSuperAdminSessionOrHeadless } from '@/lib/saas/tenantManager';
 import { isSupabaseConfigured } from '@/lib/supabase/client';
 import { useAuth } from '@/contexts/AuthContext/AuthContext';
+import { channelRegistry } from '@/lib/realtime';
+import { EVENTS, useEventListener } from '@/lib/events';
 import { AppModal } from '@/components/common/AppModal';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
@@ -125,6 +127,25 @@ export function SuperAdminReleases() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
+
+  useEffect(() => {
+    return channelRegistry.subscribe({
+      key: 'saas:global',
+      tables: ['saas_tenants', 'saas_plans', 'saas_invoices', 'app_releases'],
+      debounceMs: 250,
+      onChange: ({ table }) => {
+        if (table === 'app_releases' || table === '*') {
+          void queryClient.invalidateQueries({ queryKey: ['saas-app-releases-all'] });
+          void queryClient.invalidateQueries({ queryKey: ['saas-releases-dashboard'] });
+        }
+      },
+    });
+  }, [queryClient]);
+
+  useEventListener(EVENTS.SAAS_CHANGE, () => {
+    void queryClient.invalidateQueries({ queryKey: ['saas-app-releases-all'] });
+    void queryClient.invalidateQueries({ queryKey: ['saas-releases-dashboard'] });
+  });
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [platformFilter, setPlatformFilter] = useState<ReleasePlatform>('all');

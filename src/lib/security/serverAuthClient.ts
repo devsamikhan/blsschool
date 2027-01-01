@@ -127,6 +127,54 @@ async function callEdgeFunction<T>(
   }
 }
 
+const CLIENT_DEVICE_ID_KEY = 'bls_client_device_id';
+
+export function getOrCreateClientDeviceId(): string {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const existing = localStorage.getItem(CLIENT_DEVICE_ID_KEY)?.trim();
+      if (existing && existing.length >= 6) return existing;
+      const generated =
+        typeof globalThis.crypto !== 'undefined' &&
+        typeof globalThis.crypto.randomUUID === 'function'
+          ? `dev-${globalThis.crypto.randomUUID()}`
+          : `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+      localStorage.setItem(CLIENT_DEVICE_ID_KEY, generated);
+      return generated;
+    }
+  } catch {
+    // Ignore storage access restrictions
+  }
+  return `dev-ephemeral-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function detectClientDeviceMeta(): {
+  deviceLabel: string;
+  platform: 'windows' | 'android' | 'web';
+} {
+  const isTauri =
+    typeof globalThis !== 'undefined' &&
+    ('__TAURI_INTERNALS__' in globalThis || '__TAURI__' in globalThis);
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  if (/android/i.test(ua)) {
+    const isCapacitor = typeof globalThis !== 'undefined' && 'Capacitor' in globalThis;
+    return {
+      deviceLabel: isCapacitor ? 'BLS Android App' : 'Android Mobile Browser',
+      platform: 'android',
+    };
+  }
+  if (isTauri || /windows/i.test(ua)) {
+    return {
+      deviceLabel: isTauri ? 'BLS Windows Desktop' : 'Windows Desktop Browser',
+      platform: 'windows',
+    };
+  }
+  if (/macintosh|mac os x/i.test(ua)) return { deviceLabel: 'macOS Web Browser', platform: 'web' };
+  if (/iphone|ipad|ipod/i.test(ua)) return { deviceLabel: 'iOS Safari Browser', platform: 'web' };
+  if (/linux/i.test(ua)) return { deviceLabel: 'Linux Web Browser', platform: 'web' };
+  return { deviceLabel: 'Web Client', platform: 'web' };
+}
+
 export async function loginWithServerAuth(
   identifier: string,
   password: string,
@@ -135,13 +183,23 @@ export async function loginWithServerAuth(
   if (!isServerAuthEnabled()) {
     return { ok: false, unavailable: true };
   }
+  const deviceId = getOrCreateClientDeviceId();
+  const { deviceLabel, platform } = detectClientDeviceMeta();
   const res = await callEdgeFunction<{
     token?: string;
     expiresAt?: number;
     user?: User;
     error?: string;
     code?: string;
-  }>('bls-auth', 'POST', { action: 'login', identifier, password, tenantId });
+  }>('bls-auth', 'POST', {
+    action: 'login',
+    identifier,
+    password,
+    tenantId,
+    deviceId,
+    deviceLabel,
+    platform,
+  });
 
   if (res.networkError || res.status === 503 || res.status === 404) {
     return { ok: false, unavailable: true, error: res.data?.error };
@@ -158,19 +216,84 @@ export async function loginWithServerAuth(
   };
 }
 
+export async function logoutFromServerAuth(): Promise<void> {
+  const token = getInMemoryServerJwt();
+  if (!isServerAuthEnabled() || !token) return;
+  try {
+    await callEdgeFunction('bls-auth', 'POST', { action: 'logout' }, token);
+  } catch {
+    // Non-blocking best-effort release of parent single-device lock
+  }
+}
+
+export async function revokeUserSessionsOnServer(
+  targetUserId: string,
+  targetTenantId?: string
+): Promise<{ ok: boolean; revokedCount?: number; sessionRevokedBefore?: number; error?: string }> {
+  const token = getInMemoryServerJwt();
+  if (!isServerAuthEnabled() || !token) {
+    return { ok: false };
+  }
+  const res = await callEdgeFunction<{
+    ok?: boolean;
+    revokedCount?: number;
+    sessionRevokedBefore?: number;
+    error?: string;
+  }>(
+    'bls-auth',
+    'POST',
+    {
+      action: 'revoke_user_sessions',
+      targetUserId,
+      targetTenantId,
+    },
+    token
+  );
+  if (res.status !== 200 || !res.data?.ok) {
+    return { ok: false, error: res.data?.error };
+  }
+  return {
+    ok: true,
+    revokedCount: res.data.revokedCount,
+    sessionRevokedBefore: res.data.sessionRevokedBefore,
+  };
+}
+
 export async function changePasswordOnServer(
-  newPassword: string
+  newPassword: string,
+  options?: {
+    currentPassword?: string;
+    targetUserId?: string;
+    targetTenantId?: string;
+  }
 ): Promise<ServerAuthResult> {
   const token = getInMemoryServerJwt();
   if (!isServerAuthEnabled() || !token) {
     return { ok: false, unavailable: true };
+  }
+  const { deviceLabel, platform } = detectClientDeviceMeta();
+  const payload: Record<string, unknown> = {
+    action: 'change_password',
+    newPassword,
+    deviceId: getOrCreateClientDeviceId(),
+    deviceLabel,
+    platform,
+  };
+  if (options?.currentPassword) {
+    payload.currentPassword = options.currentPassword;
+  }
+  if (options?.targetUserId) {
+    payload.targetUserId = options.targetUserId;
+  }
+  if (options?.targetTenantId) {
+    payload.targetTenantId = options.targetTenantId;
   }
   const res = await callEdgeFunction<{
     token?: string;
     expiresAt?: number;
     user?: User;
     error?: string;
-  }>('bls-auth', 'POST', { action: 'change_password', newPassword }, token);
+  }>('bls-auth', 'POST', payload, token);
 
   if (res.networkError || res.status === 503 || res.status === 404) {
     return { ok: false, unavailable: true };

@@ -174,7 +174,9 @@ export function TeacherCardsPage() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onStorage = (e: StorageEvent) => {
-      setStorageTick((t) => t + 1);
+      if (e.key && (e.key.includes('bls_school_') || e.key.includes('users'))) {
+        setStorageTick((t) => t + 1);
+      }
       if (!e.key || e.key.includes('users')) {
         invalidateUsers();
       }
